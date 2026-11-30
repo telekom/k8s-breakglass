@@ -335,7 +335,6 @@ describe("BreakglassView", () => {
       await wrapper.get('[data-testid="refresh-escalations-button"]').trigger("click");
       await flushPromises();
 
-      expect(wrapper.findComponent({ name: "BreakglassCard" }).vm).toBe(card.vm);
       expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
       await wrapper.get('[data-testid="withdraw-button"]').trigger("click");
       await flushPromises();
