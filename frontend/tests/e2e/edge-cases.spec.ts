@@ -3,7 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { test, expect } from "@playwright/test";
-import { AuthHelper, TEST_USERS, waitForScaleModal } from "./helpers";
+import {
+  AuthHelper,
+  TEST_USERS,
+  findAvailableEscalationCard,
+  selectScaleDropdownOption,
+  waitForScaleModal,
+} from "./helpers";
 
 // This file contains UI edge case tests that cover less common interactions
 // and error scenarios that users might encounter.
@@ -85,24 +91,23 @@ test.describe("Session Card Interactions", () => {
     await page.waitForLoadState("networkidle");
 
     const escalationCards = page.locator('[data-testid="escalation-card"]');
-    const count = await escalationCards.count();
-
-    if (count > 0) {
-      // Each card should indicate if it's available or has active session
-      const firstCard = escalationCards.first();
-
-      // Card should have either request button or active session indicator
-      const requestButton = firstCard.locator('[data-testid="request-access-button"]');
-      const activeSession = firstCard.locator('[data-testid="active-session"]');
-      const pendingSession = firstCard.locator('[data-testid="pending-session"]');
-
-      const hasRequestButton = await requestButton.isVisible().catch(() => false);
-      const hasActive = await activeSession.isVisible().catch(() => false);
-      const hasPending = await pendingSession.isVisible().catch(() => false);
-
-      // One of these should be true
-      expect(hasRequestButton || hasActive || hasPending).toBe(true);
+    const firstCard = escalationCards.first();
+    await expect(firstCard).toBeVisible();
+    const picker = firstCard.getByTestId("cluster-select");
+    if (await picker.isVisible()) {
+      const cluster = await picker
+        .locator('scale-dropdown-select-item:not([value=""])')
+        .first()
+        .getAttribute("value");
+      const id = await picker.getAttribute("id");
+      if (!id || !cluster) throw new Error("Escalation has no selectable target cluster");
+      await selectScaleDropdownOption(page, `[id="${id}"]`, cluster);
     }
+    await expect(
+      firstCard.locator(
+        '[data-testid="request-access-button"], [data-testid="drop-button"], [data-testid="withdraw-button"]',
+      ),
+    ).toBeVisible();
   });
 
   test("escalation card shows cluster information", async ({ page }) => {
@@ -151,45 +156,25 @@ test.describe("Modal Interactions", () => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    const escalationCards = page.locator('[data-testid="escalation-card"]');
-    const count = await escalationCards.count();
-
-    if (count > 0) {
-      // Find card with request button
-      const requestButton = escalationCards.first().locator('[data-testid="request-access-button"]');
-      if (await requestButton.isVisible()) {
-        await requestButton.click();
-        await waitForScaleModal(page, '[data-testid="request-modal"]');
-
-        // Press escape
-        await page.keyboard.press("Escape");
-
-        // Modal should close
-        await expect(page.locator('[data-testid="request-modal"]')).not.toBeVisible({ timeout: 5000 });
-      }
-    }
+    const card = await findAvailableEscalationCard(page, { autoCleanup: false });
+    if (!card) throw new Error("No requestable escalation found");
+    await card.getByTestId("request-access-button").click();
+    await waitForScaleModal(page, '[data-testid="request-modal"]');
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="request-modal"]')).not.toBeVisible({ timeout: 5000 });
   });
 
   test("modal prevents background scroll", async ({ page }) => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    const escalationCards = page.locator('[data-testid="escalation-card"]');
-    const count = await escalationCards.count();
-
-    if (count > 0) {
-      const requestButton = escalationCards.first().locator('[data-testid="request-access-button"]');
-      if (await requestButton.isVisible()) {
-        await requestButton.click();
-        await waitForScaleModal(page, '[data-testid="request-modal"]');
-
-        // Try to scroll - should be blocked or unchanged when modal is open
-        await page.mouse.wheel(0, 100);
-
-        // Close modal
-        await page.click('[data-testid="cancel-request-button"]');
-      }
-    }
+    const card = await findAvailableEscalationCard(page, { autoCleanup: false });
+    if (!card) throw new Error("No requestable escalation found");
+    await card.getByTestId("request-access-button").click();
+    await waitForScaleModal(page, '[data-testid="request-modal"]');
+    await page.mouse.wheel(0, 100);
+    await page.click('[data-testid="cancel-request-button"]');
+    await expect(page.getByTestId("request-modal")).toHaveCount(0);
   });
 });
 
@@ -302,33 +287,10 @@ test.describe("Accessibility", () => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    const escalationCards = page.locator('[data-testid="escalation-card"]');
-    const count = await escalationCards.count();
-
-    if (count > 0) {
-      const requestButton = escalationCards.first().locator('[data-testid="request-access-button"]');
-      if (await requestButton.isVisible()) {
-        await requestButton.click();
-        await waitForScaleModal(page, '[data-testid="request-modal"]');
-
-        // Check that form inputs have accessible labels
-        // Scale components render labels internally - check for visible label text in the DOM
-        // The reason input should have an associated label visible to screen readers
-        const reasonInput = page.locator('[data-testid="reason-input"]');
-        if (await reasonInput.isVisible()) {
-          // Scale textarea renders a visible "Reason" label inside the component
-          // Check that the label is rendered in the page (not as an attribute)
-          const reasonLabel = page.getByText("Reason", { exact: true });
-          const hasLabel = (await reasonLabel.count()) > 0;
-
-          // Also check for accessible textbox by role
-          const accessibleTextbox = page.getByRole("textbox", { name: /reason/i });
-          const hasAccessibleTextbox = (await accessibleTextbox.count()) > 0;
-
-          // Either visible label or ARIA-accessible textbox should exist
-          expect(hasLabel || hasAccessibleTextbox).toBeTruthy();
-        }
-      }
-    }
+    const card = await findAvailableEscalationCard(page, { autoCleanup: false });
+    if (!card) throw new Error("No requestable escalation found");
+    await card.getByTestId("request-access-button").click();
+    await waitForScaleModal(page, '[data-testid="request-modal"]');
+    await expect(page.getByRole("textbox", { name: "Reason", exact: true })).toBeVisible();
   });
 });
