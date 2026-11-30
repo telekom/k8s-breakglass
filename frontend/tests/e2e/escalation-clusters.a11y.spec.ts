@@ -75,6 +75,13 @@ for (const scope of ["explicit", "pattern"]) {
     const card = page.getByTestId("escalation-card");
     await expect(card).toHaveCount(1);
     await expect(card.getByTestId("summary-card-title")).toHaveText("Administrator");
+    const scopeItems = card.getByTestId("cluster-scope-list").getByRole("listitem");
+    await expect(scopeItems).toHaveText(["prod-a", "prod-b"]);
+    await card.getByRole("button", { name: "Show all 3 clusters", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(scopeItems).toHaveText(["prod-a", "prod-b", "prod-c"]);
+    await card.getByRole("button", { name: "Show fewer clusters", exact: true }).click();
+    await expect(scopeItems).toHaveText(["prod-a", "prod-b"]);
     const picker = '[data-testid="cluster-select"]';
     const selectedLabel = card.getByTestId("cluster-select").locator('[part="combobox-value"]');
     await selectScaleDropdownOption(page, picker, "prod-b");

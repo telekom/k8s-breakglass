@@ -48,6 +48,7 @@ const scheduleHourPart = ref("00");
 const scheduleMinutePart = ref("00");
 const showAllRequesterGroups = ref(false);
 const showAllApprovalGroups = ref(false);
+const showAllClusters = ref(false);
 const hourOptions = Array.from({ length: 24 }, (_, idx) => String(idx).padStart(2, "0"));
 const minuteOptions = Array.from({ length: 60 }, (_, idx) => String(idx).padStart(2, "0"));
 const minScheduleDate = computed(() => (minDateTime.value.includes("T") ? minDateTime.value.split("T")[0] : ""));
@@ -65,6 +66,7 @@ function closeRequestModal() {
   scheduleDateTimeLocal.value = "";
   showAllRequesterGroups.value = false;
   showAllApprovalGroups.value = false;
+  showAllClusters.value = false;
 }
 
 useModalBehavior(showRequestModal, closeRequestModal);
@@ -246,6 +248,11 @@ const selectedTarget = computed(() => {
 });
 const sessionPending = computed(() => selectedTarget.value?.sessionPending);
 const sessionActive = computed(() => selectedTarget.value?.sessionActive);
+const MAX_VISIBLE_CLUSTERS = 2;
+const clusterOptions = computed(() => props.breakglass.clusterOptions || []);
+const visibleClusters = computed(() =>
+  showAllClusters.value ? clusterOptions.value : clusterOptions.value.slice(0, MAX_VISIBLE_CLUSTERS),
+);
 
 function clusterOptionLabel(cluster: string): string {
   const target = props.breakglass.clusterTargets?.find((target) => target.cluster === cluster);
@@ -507,6 +514,31 @@ function drop() {
 
     <template #body>
       <div v-if="needsClusterChoice" class="session-section">
+        <template v-if="clusterOptions.length">
+          <div class="session-section__header">
+            <span class="label">Target clusters</span>
+            <scale-tag size="small" variant="neutral">
+              {{ clusterOptions.length }} {{ clusterOptions.length === 1 ? "cluster" : "clusters" }}
+            </scale-tag>
+          </div>
+          <div class="session-pill-list" data-testid="cluster-scope-list" role="list" aria-label="Target clusters">
+            <span v-for="name in visibleClusters" :key="name" role="listitem">
+              <scale-tag size="small" variant="neutral"
+                ><span class="cluster-name">{{ name }}</span></scale-tag
+              >
+            </span>
+          </div>
+          <scale-button
+            v-if="clusterOptions.length > MAX_VISIBLE_CLUSTERS"
+            size="small"
+            variant="secondary"
+            class="inline-action"
+            data-testid="toggle-cluster-scope"
+            @click="showAllClusters = !showAllClusters"
+          >
+            {{ showAllClusters ? "Show fewer clusters" : `Show all ${clusterOptions.length} clusters` }}
+          </scale-button>
+        </template>
         <!-- Scale snapshots slotted labels; rebuild when target/session labels change. -->
         <scale-dropdown-select
           :id="`cluster-select-${cardUid}`"
@@ -825,6 +857,11 @@ function drop() {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-xs);
+}
+
+.cluster-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .inline-action {

@@ -81,18 +81,46 @@ describe("BreakglassCard cluster picker", () => {
   }
 
   it("requires a picked cluster and emits it as the session target", async () => {
-    const wrapper = await openPicker(["prod-a", "prod-b"]);
+    const wrapper = await openPicker(["prod-a", "prod-b", "prod-c"]);
     expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
     expect(wrapper.emitted("request")).toBeUndefined();
 
     wrapper
       .get('[data-testid="cluster-select"]')
-      .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }));
+      .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-c" } }));
     await nextTick();
     await wrapper.get('[data-testid="request-access-button"]').trigger("click");
-    expect(wrapper.get('[data-testid="request-target-cluster"]').text()).toContain("prod-b");
+    expect(wrapper.get('[data-testid="request-target-cluster"]').text()).toContain("prod-c");
     await wrapper.get('[data-testid="submit-request-button"]').trigger("click");
-    expect(wrapper.emitted("request")?.[0]?.[4]).toBe("prod-b");
+    expect(wrapper.emitted("request")?.[0]?.[4]).toBe("prod-c");
+  });
+
+  it("shows both clusters directly without an expand control", async () => {
+    const wrapper = await openPicker(["prod-a", "prod-b"]);
+    expect(
+      wrapper
+        .get('[data-testid="cluster-scope-list"]')
+        .findAll('[role="listitem"]')
+        .map((item) => item.text()),
+    ).toEqual(["prod-a", "prod-b"]);
+    expect(wrapper.find('[data-testid="toggle-cluster-scope"]').exists()).toBe(false);
+  });
+
+  it("expands and collapses larger scopes without selecting a target", async () => {
+    const wrapper = await openPicker(["prod-a", "prod-b", "prod-c"]);
+    const names = () =>
+      wrapper
+        .get('[data-testid="cluster-scope-list"]')
+        .findAll('[role="listitem"]')
+        .map((item) => item.text());
+    expect(names()).toEqual(["prod-a", "prod-b"]);
+    await wrapper.get('[data-testid="toggle-cluster-scope"]').trigger("click");
+    expect(names()).toEqual(["prod-a", "prod-b", "prod-c"]);
+    expect(wrapper.get('[data-testid="toggle-cluster-scope"]').text()).toBe("Show fewer clusters");
+    expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="toggle-cluster-scope"]').trigger("click");
+    expect(names()).toEqual(["prod-a", "prod-b"]);
+    expect(wrapper.get('[data-testid="toggle-cluster-scope"]').text()).toBe("Show all 3 clusters");
   });
 
   it("explains that no registered cluster matches", async () => {

@@ -58,8 +58,15 @@ for (const viewport of [
       const card = page.getByTestId("escalation-card");
       await expect(card).toHaveCount(1);
       await expect(card.getByTestId("summary-card-title")).toHaveText("Multi-cluster administrators");
+      const scope = card.getByTestId("cluster-scope-list").getByRole("listitem");
+      await expect(scope).toHaveText(["prod-a", "prod-b"]);
       const name = `escalation-clusters-${viewport.name}-${theme}`;
       await expect(page).toHaveScreenshot(`${name}-unselected.png`, { fullPage: true });
+      await card.getByRole("button", { name: "Show all 3 clusters", exact: true }).click();
+      await expect(scope).toHaveText(["prod-a", "prod-b", "prod-c"]);
+      await expect(page).toHaveScreenshot(`${name}-scope-expanded.png`, { fullPage: true });
+      await card.getByRole("button", { name: "Show fewer clusters", exact: true }).click();
+      await expect(scope).toHaveText(["prod-a", "prod-b"]);
 
       const picker = '[data-testid="cluster-select"]';
       await openScaleDropdown(page, picker);

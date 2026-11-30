@@ -95,6 +95,10 @@ The UI shows one card per escalation. When it targets multiple clusters, select
 a target on the card to see that cluster's session and request, withdraw, or
 drop access. The selector marks targets with active or pending sessions. For a
 single target, the cluster name is shown on the card.
+Multi-cluster cards also show their target names without opening the selector:
+up to two names are visible initially, and larger scopes have a
+**Show all N clusters** / **Show fewer clusters** control. Expanding the scope
+does not select a target or change session actions.
 The [UI validation gates](./ui-validation.md) exercise target-specific actions
 against two real spoke clusters and capture the selector/session states in the
 screenshot stage.

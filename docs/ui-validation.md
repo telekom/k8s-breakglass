@@ -52,7 +52,8 @@ Screenshot generation remains in update mode, but the comparison is now between
 the two freshly rendered revisions, not against an overwritten baseline.
 
 The targeted escalation captures cover the initial grouped card, open picker,
-selected active/pending targets, and a target-specific request dialog with
+collapsed/expanded target-name lists, selected active/pending targets, and a
+target-specific request dialog with
 disabled-submit help visible. They run on desktop and mobile in light, dark,
 high-contrast light, and high-contrast dark modes, and assert the corresponding
 public UI state before each capture.

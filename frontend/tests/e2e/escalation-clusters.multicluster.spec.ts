@@ -92,6 +92,8 @@ test("one card isolates requests, grants, drops and withdrawals across two real 
   await new AuthHelper(page).loginViaKeycloak(TEST_USERS.uiE2eReqSession, "Main IDP (Employees)");
   const card = page.locator(`[data-escalation-name="${policy}"]`);
   await expect(card).toHaveCount(1);
+  await expect(card.getByTestId("cluster-scope-list").getByRole("listitem")).toHaveText([...clusters]);
+  await expect(card.getByTestId("toggle-cluster-scope")).toHaveCount(0);
   const picker = `[data-escalation-name="${policy}"] [data-testid="cluster-select"]`;
   for (const cluster of clusters) {
     await expect(card.locator(`scale-dropdown-select-item[value="${cluster}"]`).first()).toBeAttached();
