@@ -122,6 +122,8 @@ Every utility is published as an immutable,
 
 ## Development & Maintenance
 
+- **[UI validation and screenshot deltas](./ui-validation.md)** - Real multi-cluster browser coverage and inline PR screenshot comparisons
+
 - **[CI Concurrency Fixtures](./ci-validation.md)** - Deterministic live-fallback deduplication regression checks
 
 - **[Technical Debt](./TECHNICAL_DEBT.md)** - Known TODOs, future enhancements, and maintenance tracking
