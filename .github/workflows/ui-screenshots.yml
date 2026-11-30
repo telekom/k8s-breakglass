@@ -15,11 +15,15 @@ on:
     paths:
       - 'frontend/**'
       - '.github/workflows/ui-screenshots.yml'
+      - '.github/workflows/ui-screenshot-comment.yml'
+      - 'hack/screenshot_diff.py'
+      - 'hack/test_screenshot_diff.py'
+      - 'hack/screenshot-diff-requirements.txt'
+      - 'hack/ui-screenshot-comment*.cjs'
   workflow_dispatch: {}
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
@@ -35,6 +39,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -51,7 +58,9 @@ jobs:
 
       - name: Run screenshot tests (update mode to generate screenshots)
         id: screenshot_tests
-        run: npm run test:screenshots:update
+        run: |
+          find tests/screenshots/__screenshots__ -maxdepth 1 -type f -name '*.png' -delete
+          npm run test:screenshots:update
         continue-on-error: true
 
       - name: Create screenshot gallery
@@ -172,80 +181,6 @@ jobs:
           path: frontend/playwright-report/
           retention-days: 7
 
-      - name: Comment PR with screenshots
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const fs = require('fs');
-            const path = require('path');
-            
-            // Count screenshots
-            const galleryDir = 'frontend/screenshot-gallery';
-            let screenshotCount = 0;
-            let lightCount = 0;
-            let darkCount = 0;
-            let highContrastCount = 0;
-            
-            if (fs.existsSync(galleryDir)) {
-              const files = fs.readdirSync(galleryDir).filter(f => f.endsWith('.png'));
-              screenshotCount = files.length;
-              highContrastCount = files.filter(f => f.includes('-high-contrast')).length;
-              darkCount = files.filter(f => f.includes('-dark') && !f.includes('-high-contrast')).length;
-              lightCount = files.filter(f => f.includes('-light') && !f.includes('-high-contrast')).length;
-            }
-            
-            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            
-            let body = `## 📸 UI Screenshots\n\n`;
-            body += `Captured **${screenshotCount}** screenshots (${lightCount} light, ${darkCount} dark, ${highContrastCount} high-contrast mode)\n\n`;
-            body += `### 📥 Download\n`;
-            body += `- [View Screenshots Gallery](${runUrl}) - Download the \`ui-screenshots\` artifact\n`;
-            body += `- [View Playwright Report](${runUrl}) - Download the \`playwright-report\` artifact\n\n`;
-            body += `### Pages Captured\n`;
-            body += `| Page | Light | Dark | High Contrast |\n`;
-            body += `|------|:-----:|:----:|:-------------:|\n`;
-            body += `| Home | ✅ | ✅ | ✅ |\n`;
-            body += `| Session Browser | ✅ | ✅ | ✅ |\n`;
-            body += `| Pending Approvals | ✅ | ✅ | ✅ |\n`;
-            body += `| My Requests | ✅ | ✅ | ✅ |\n`;
-            body += `| Session Review | ✅ | ✅ | ✅ |\n`;
-            body += `| Debug Sessions | ✅ | ✅ | ✅ |\n`;
-            body += `| Create Debug Session | ✅ | ✅ | ✅ |\n`;
-            body += `| 404 Not Found | ✅ | ✅ | ✅ |\n`;
-            body += `| Mobile Views | ✅ | ✅ | ✅ |\n`;
-            body += `| Tablet Views | ✅ | ✅ | ✅ |\n\n`;
-            body += `---\n`;
-            body += `*Screenshots are generated automatically on each PR that modifies frontend code.*`;
-            
-            // Find existing comment
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-            
-            const botComment = comments.find(comment => 
-              comment.user.type === 'Bot' && 
-              comment.body.includes('📸 UI Screenshots')
-            );
-            
-            if (botComment) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: botComment.id,
-                body: body
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body: body
-              });
-            }
-
       - name: Summary
         if: always()
         run: |
@@ -262,3 +197,69 @@ jobs:
         run: |
           echo "::error::Playwright screenshot generation failed. Diagnostic artifacts and the step summary were uploaded above."
           exit 1
+
+  base-screenshots:
+    name: Capture Base UI Screenshots
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.15.0'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Capture the exact base revision
+        run: |
+          find tests/screenshots/__screenshots__ -maxdepth 1 -type f -name '*.png' -delete
+          npm run test:screenshots:update
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshots-base
+          path: frontend/tests/screenshots/__screenshots__/*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  screenshot-diff:
+    name: Compare Base and Head Screenshots
+    if: github.event_name == 'pull_request'
+    needs: [screenshots, base-screenshots]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-screenshots-base
+          path: screenshot-base
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-screenshots
+          path: screenshot-head
+      - name: Compare pixels and exercise report publication
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/screenshot-diff-venv"
+          "$RUNNER_TEMP/screenshot-diff-venv/bin/pip" install -r hack/screenshot-diff-requirements.txt
+          "$RUNNER_TEMP/screenshot-diff-venv/bin/python" -m unittest discover -s hack -p test_screenshot_diff.py
+          node --test hack/ui-screenshot-comment.test.cjs
+          "$RUNNER_TEMP/screenshot-diff-venv/bin/python" hack/screenshot_diff.py \
+            screenshot-base screenshot-head screenshot-diffs --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshot-diffs
+          path: screenshot-diffs/
+          if-no-files-found: error
+          retention-days: 30

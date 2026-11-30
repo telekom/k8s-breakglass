@@ -25,8 +25,8 @@ const emit = defineEmits<{
     ticketSystemID: string,
     cluster: string,
   ];
-  drop: [];
-  withdraw: [];
+  drop: [target: Breakglass];
+  withdraw: [target: Breakglass];
 }>();
 
 // Unique id suffix for this card instance to avoid duplicate DOM ids in v-for
@@ -34,7 +34,6 @@ const cardUid = useId();
 
 const requestReason = ref("");
 const ticketSystemID = ref("");
-// Target cluster for a pattern escalation (breakglass.clusterOptions is set).
 const selectedCluster = ref("");
 const needsClusterChoice = computed(() => Array.isArray(props.breakglass.clusterOptions));
 const selectedDuration = ref<number | null>(null);
@@ -49,6 +48,7 @@ const scheduleHourPart = ref("00");
 const scheduleMinutePart = ref("00");
 const showAllRequesterGroups = ref(false);
 const showAllApprovalGroups = ref(false);
+const showAllClusters = ref(false);
 const hourOptions = Array.from({ length: 24 }, (_, idx) => String(idx).padStart(2, "0"));
 const minuteOptions = Array.from({ length: 60 }, (_, idx) => String(idx).padStart(2, "0"));
 const minScheduleDate = computed(() => (minDateTime.value.includes("T") ? minDateTime.value.split("T")[0] : ""));
@@ -58,7 +58,6 @@ function closeRequestModal() {
   showRequestModal.value = false;
   requestReason.value = "";
   ticketSystemID.value = "";
-  selectedCluster.value = "";
   selectedDuration.value = null;
   durationInput.value = "";
   scheduledStartTime.value = null;
@@ -67,6 +66,7 @@ function closeRequestModal() {
   scheduleDateTimeLocal.value = "";
   showAllRequesterGroups.value = false;
   showAllApprovalGroups.value = false;
+  showAllClusters.value = false;
 }
 
 useModalBehavior(showRequestModal, closeRequestModal);
@@ -76,7 +76,7 @@ watch(
   () => {
     requestReason.value = "";
     ticketSystemID.value = "";
-    selectedCluster.value = "";
+    if (!props.breakglass.clusterOptions?.includes(selectedCluster.value)) selectedCluster.value = "";
     selectedDuration.value = null;
     durationInput.value = "";
     scheduledStartTime.value = null;
@@ -234,8 +234,32 @@ function clearScheduledSelection() {
 const requiresReason = computed(() => Boolean(props.breakglass?.requestReason?.mandatory));
 const isReasonMissing = computed(() => requiresReason.value && !(requestReason.value || "").toString().trim());
 
-const sessionPending = computed(() => props.breakglass.sessionPending);
-const sessionActive = computed(() => props.breakglass.sessionActive);
+const selectedTarget = computed(() => {
+  if (!needsClusterChoice.value) return props.breakglass;
+  if (!props.breakglass.clusterOptions?.includes(selectedCluster.value)) return undefined;
+  return (
+    props.breakglass.clusterTargets?.find((target) => target.cluster === selectedCluster.value) || {
+      ...props.breakglass,
+      cluster: selectedCluster.value,
+      sessionActive: undefined,
+      sessionPending: undefined,
+    }
+  );
+});
+const sessionPending = computed(() => selectedTarget.value?.sessionPending);
+const sessionActive = computed(() => selectedTarget.value?.sessionActive);
+const MAX_VISIBLE_CLUSTERS = 2;
+const clusterOptions = computed(() => props.breakglass.clusterOptions || []);
+const visibleClusters = computed(() =>
+  showAllClusters.value ? clusterOptions.value : clusterOptions.value.slice(0, MAX_VISIBLE_CLUSTERS),
+);
+
+function clusterOptionLabel(cluster: string): string {
+  const target = props.breakglass.clusterTargets?.find((target) => target.cluster === cluster);
+  if (target?.sessionActive) return `${cluster} (active)`;
+  if (target?.sessionPending) return `${cluster} (pending)`;
+  return cluster;
+}
 
 const requesterGroups = computed(() => {
   const provided = Array.isArray(props.breakglass?.requestingGroups)
@@ -306,6 +330,7 @@ const statusTone = computed<StatusTone>(() => {
 });
 
 const statusLabel = computed(() => {
+  if (!selectedTarget.value) return "Select a cluster";
   if (sessionActive.value) return "Active session";
   if (sessionPending.value) return "Pending request";
   return "Available";
@@ -323,6 +348,7 @@ const statusDetail = computed(() => {
 });
 
 const ctaCopy = computed(() => {
+  if (!selectedTarget.value) return "Select a target cluster to manage access.";
   if (sessionPending.value) {
     return "Request pending approval. We'll notify you if anything changes.";
   }
@@ -445,7 +471,6 @@ function request() {
   emit("request", sanitizedReason, parsedDuration, scheduledStartTime.value, ticketSystemID.value, cluster);
   requestReason.value = "";
   ticketSystemID.value = "";
-  selectedCluster.value = "";
   selectedDuration.value = null;
   durationInput.value = "";
   scheduledStartTime.value = null;
@@ -453,11 +478,11 @@ function request() {
 }
 
 function withdraw() {
-  emit("withdraw");
+  if (selectedTarget.value) emit("withdraw", selectedTarget.value);
 }
 
 function drop() {
-  emit("drop");
+  if (selectedTarget.value) emit("drop", selectedTarget.value);
 }
 </script>
 
@@ -488,6 +513,54 @@ function drop() {
     </template>
 
     <template #body>
+      <div v-if="needsClusterChoice" class="session-section">
+        <template v-if="clusterOptions.length">
+          <div class="session-section__header">
+            <span class="label">Target clusters</span>
+            <scale-tag size="small" variant="neutral">
+              {{ clusterOptions.length }} {{ clusterOptions.length === 1 ? "cluster" : "clusters" }}
+            </scale-tag>
+          </div>
+          <div class="session-pill-list" data-testid="cluster-scope-list" role="list" aria-label="Target clusters">
+            <span v-for="name in visibleClusters" :key="name" role="listitem">
+              <scale-tag size="small" variant="neutral"
+                ><span class="cluster-name">{{ name }}</span></scale-tag
+              >
+            </span>
+          </div>
+          <scale-button
+            v-if="clusterOptions.length > MAX_VISIBLE_CLUSTERS"
+            size="small"
+            variant="secondary"
+            class="inline-action"
+            data-testid="toggle-cluster-scope"
+            @click="showAllClusters = !showAllClusters"
+          >
+            {{ showAllClusters ? "Show fewer clusters" : `Show all ${clusterOptions.length} clusters` }}
+          </scale-button>
+        </template>
+        <!-- Scale snapshots slotted labels; rebuild when target/session labels change. -->
+        <scale-dropdown-select
+          :id="`cluster-select-${cardUid}`"
+          :key="JSON.stringify(breakglass.clusterOptions?.map(clusterOptionLabel))"
+          data-testid="cluster-select"
+          label="Target cluster"
+          :value="selectedCluster"
+          @scale-change="selectedCluster = extractScaleValue($event)"
+        >
+          <scale-dropdown-select-item value="">Select a cluster</scale-dropdown-select-item>
+          <scale-dropdown-select-item v-for="name in breakglass.clusterOptions" :key="name" :value="name">{{
+            clusterOptionLabel(name)
+          }}</scale-dropdown-select-item>
+        </scale-dropdown-select>
+        <p v-if="!breakglass.clusterOptions?.length" class="helper error" data-testid="cluster-select-empty">
+          No registered cluster matches this escalation.
+        </p>
+      </div>
+      <div v-else-if="breakglass.cluster" class="session-section" data-testid="target-cluster">
+        <span class="label">Target cluster</span>
+        <scale-tag size="small" variant="neutral">{{ breakglass.cluster }}</scale-tag>
+      </div>
       <div class="session-section">
         <div class="session-section__header">
           <span class="label">Granted group</span>
@@ -569,36 +642,25 @@ function drop() {
         <scale-button v-else-if="sessionActive" variant="secondary" data-testid="drop-button" @click="drop"
           >Drop session</scale-button
         >
-        <scale-button v-else data-testid="request-access-button" @click="openRequest">Request access</scale-button>
+        <scale-button v-else-if="selectedTarget" data-testid="request-access-button" @click="openRequest"
+          >Request access</scale-button
+        >
       </div>
     </template>
   </SessionSummaryCard>
 
   <scale-modal
     v-if="showRequestModal"
+    class="request-modal"
     heading="Request breakglass"
     size="default"
     data-testid="request-modal"
     :opened="showRequestModal"
     @scale-close="closeRequestModal"
   >
-    <div v-if="needsClusterChoice" class="cluster-selector">
-      <scale-dropdown-select
-        :id="`cluster-select-${cardUid}`"
-        data-testid="cluster-select"
-        label="Target cluster"
-        :value="selectedCluster"
-        @scale-change="selectedCluster = extractScaleValue($event)"
-      >
-        <scale-dropdown-select-item v-for="name in breakglass.clusterOptions" :key="name" :value="name">{{
-          name
-        }}</scale-dropdown-select-item>
-      </scale-dropdown-select>
-      <p v-if="!breakglass.clusterOptions?.length" class="helper error" data-testid="cluster-select-empty">
-        No registered cluster matches this escalation.
-      </p>
-    </div>
-
+    <p v-if="selectedTarget?.cluster" data-testid="request-target-cluster">
+      Target cluster: <strong>{{ selectedTarget.cluster }}</strong>
+    </p>
     <div class="duration-selector">
       <scale-text-field
         id="duration-input"
@@ -748,7 +810,7 @@ function drop() {
       <scale-button variant="secondary" data-testid="cancel-request-button" @click="closeRequestModal"
         >Cancel</scale-button
       >
-      <DisabledReason :reason="isReasonMissing ? 'Enter a reason to submit the request.' : ''">
+      <DisabledReason :reason="isReasonMissing ? 'Enter a reason to submit the request.' : ''" placement="bottom">
         <scale-button :disabled="isReasonMissing" data-testid="submit-request-button" @click="request">
           Confirm Request
         </scale-button>
@@ -795,6 +857,11 @@ function drop() {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-xs);
+}
+
+.cluster-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .inline-action {
@@ -845,6 +912,11 @@ function drop() {
 }
 
 /* Modal internal styles */
+.request-modal {
+  /* Keep bottom help inside Scale's clipping window instead of flipping over Cancel. */
+  --spacing-actions: var(--space-lg) var(--space-xl) var(--space-3xl);
+}
+
 .duration-selector,
 .schedule-section,
 .reason-field {

@@ -93,7 +93,7 @@ describe("BreakglassView", () => {
     vi.clearAllMocks();
   });
 
-  const createWrapper = async (queryParams: Record<string, string> = {}) => {
+  const createWrapper = async (queryParams: Record<string, string> = {}, stubCard = true) => {
     const query = new URLSearchParams(queryParams).toString();
     await router.push(query ? `/?${query}` : "/");
     await router.isReady();
@@ -104,8 +104,12 @@ describe("BreakglassView", () => {
         stubs: {
           PageHeader: true,
           LoadingState: true,
-          EmptyState: true,
-          BreakglassCard: true,
+          EmptyState: {
+            name: "EmptyState",
+            props: ["variant", "description"],
+            template: '<section><slot name="actions" /></section>',
+          },
+          BreakglassCard: stubCard,
           "scale-text-field": true,
           "scale-button": true,
         },
@@ -238,6 +242,110 @@ describe("BreakglassView", () => {
       );
     });
 
+    it("groups a policy's explicit and pattern targets without mixing other policies", async () => {
+      const pending = { metadata: { name: "pending-a" }, spec: { cluster: "prod-a", grantedGroup: "admin" } };
+      const active = { metadata: { name: "active-b" }, spec: { cluster: "prod-b", grantedGroup: "admin" } };
+      mockGetBreakglasses.mockResolvedValueOnce([
+        { escalationName: "global", escalationUID: "uid-1", cluster: "prod-a", to: "admin", sessionPending: pending },
+        {
+          escalationName: "global",
+          escalationUID: "uid-1",
+          cluster: "",
+          to: "admin",
+          clusterOptions: ["prod-b", "prod-c"],
+        },
+        { escalationName: "global", escalationUID: "uid-1", cluster: "prod-b", to: "admin", sessionActive: active },
+        { escalationName: "other", escalationUID: "uid-2", cluster: "prod-a", to: "admin" },
+      ]);
+      const wrapper = await createWrapper({ search: "prod-c" });
+      const cards = wrapper.findAllComponents({ name: "BreakglassCard" });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]!.props("breakglass")).toMatchObject({
+        escalationName: "global",
+        clusterOptions: ["prod-a", "prod-b", "prod-c"],
+        clusterTargets: [
+          { cluster: "prod-a", sessionPending: pending },
+          { cluster: "prod-b", sessionActive: active },
+        ],
+      });
+    });
+
+    it("groups two concrete clusters under one escalation", async () => {
+      mockGetBreakglasses.mockResolvedValueOnce([
+        { escalationName: "global", escalationUID: "uid-1", cluster: "prod-a", to: "admin" },
+        { escalationName: "global", escalationUID: "uid-1", cluster: "prod-b", to: "admin" },
+      ]);
+      const wrapper = await createWrapper();
+      const cards = wrapper.findAllComponents({ name: "BreakglassCard" });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]!.props("breakglass")).toMatchObject({
+        clusterOptions: ["prod-a", "prod-b"],
+        clusterTargets: [{ cluster: "prod-a" }, { cluster: "prod-b" }],
+      });
+    });
+
+    it("keeps policies with different UIDs separate", async () => {
+      mockGetBreakglasses.mockResolvedValueOnce([
+        { escalationName: "global", escalationUID: "uid-1", cluster: "prod-a", to: "admin" },
+        { escalationName: "global", escalationUID: "uid-2", cluster: "prod-b", to: "admin" },
+      ]);
+      const wrapper = await createWrapper();
+      expect(wrapper.findAllComponents({ name: "BreakglassCard" })).toHaveLength(2);
+    });
+
+    it("routes selected cluster session actions to the selected session", async () => {
+      const session = { metadata: { name: "pending-b" }, spec: { cluster: "prod-b", grantedGroup: "admin" } };
+      const target = { escalationName: "global", cluster: "prod-b", to: "admin", sessionPending: session };
+      mockGetBreakglasses.mockResolvedValue([{ escalationName: "global", cluster: "prod-a", to: "admin" }, target]);
+      const wrapper = await createWrapper();
+      const card = wrapper.findComponent({ name: "BreakglassCard" });
+      await card.vm.$emit("withdraw", target);
+      await flushPromises();
+      expect(mockWithdrawMyRequest).toHaveBeenCalledWith(session);
+      await wrapper.findComponent({ name: "BreakglassCard" }).vm.$emit("drop", target);
+      await flushPromises();
+      expect(mockDropBreakglass).toHaveBeenCalledWith(target);
+    });
+
+    it("keeps the selected cluster and updates its session through a real refresh", async () => {
+      const targets = ["prod-a", "prod-b"].map((cluster) => ({
+        escalationName: "global",
+        cluster,
+        to: "admin",
+        duration: 3600,
+        from: "ops",
+        approvalGroups: [],
+        selfApproval: true,
+      }));
+      mockGetBreakglasses.mockResolvedValueOnce(targets).mockResolvedValueOnce([
+        targets[0],
+        {
+          ...targets[1],
+          sessionPending: { metadata: { name: "pending-b" }, spec: { cluster: "prod-b", grantedGroup: "admin" } },
+        },
+      ]);
+      const wrapper = await createWrapper({}, false);
+      wrapper
+        .get('[data-testid="cluster-select"]')
+        .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }));
+      await flushPromises();
+      const card = wrapper.findComponent({ name: "BreakglassCard" });
+      expect(card.find('[data-testid="request-access-button"]').exists()).toBe(true);
+
+      await wrapper.get('[data-testid="refresh-escalations-button"]').trigger("click");
+      await flushPromises();
+
+      expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
+      await wrapper.get('[data-testid="withdraw-button"]').trigger("click");
+      await flushPromises();
+      expect(mockWithdrawMyRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: { name: "pending-b" },
+          spec: { cluster: "prod-b", grantedGroup: "admin" },
+        }),
+      );
+    });
+
     it("offers distinct policies for the same cluster and grant, while merging requester groups within one policy", async () => {
       mockGetBreakglasses.mockResolvedValueOnce([
         { escalationName: "firstline", cluster: "prod", to: "emergency", from: "fixed-core" },
@@ -300,6 +408,26 @@ describe("BreakglassView", () => {
   });
 
   describe("Error Handling", () => {
+    it("shows loading instead of an empty access list while retrying a failed initial load", async () => {
+      let resolveRetry!: (value: []) => void;
+      mockGetBreakglasses.mockRejectedValueOnce(new Error("Network error")).mockReturnValueOnce(
+        new Promise<[]>((resolve) => {
+          resolveRetry = resolve;
+        }),
+      );
+      const wrapper = await createWrapper();
+      expect(wrapper.findComponent({ name: "EmptyState" }).props("variant")).toBe("error");
+
+      await wrapper.get("scale-button").trigger("click");
+
+      expect(wrapper.findComponent({ name: "LoadingState" }).exists()).toBe(true);
+      expect(wrapper.findComponent({ name: "EmptyState" }).exists()).toBe(false);
+      resolveRetry([]);
+      await flushPromises();
+      expect(wrapper.findComponent({ name: "LoadingState" }).exists()).toBe(false);
+      expect(wrapper.findComponent({ name: "EmptyState" }).exists()).toBe(true);
+    });
+
     it("calls pushError when getBreakglasses throws", async () => {
       const { pushError } = await import("@/services/toast");
       mockGetBreakglasses.mockRejectedValueOnce(new Error("Network error"));

@@ -89,6 +89,13 @@ updates:
       prefix: "deps(go)"
     open-pull-requests-limit: 10
 
+  - package-ecosystem: "pip"
+    directory: "/hack"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps(ci)"
+
   - package-ecosystem: "npm"
     directory: "/frontend"
     cooldown:

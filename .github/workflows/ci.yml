@@ -2486,6 +2486,7 @@ jobs:
             api-skip: '^Test(OIDC|Debug|Escalation)'
           - shard: artifacts-local
           - shard: artifacts-s3
+          - shard: ui
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2913,6 +2914,45 @@ jobs:
           KAFKA_TEST: "true"
           # Enable audit webhook tests
           AUDIT_WEBHOOK_TEST: "true"
+
+      - name: Set up Node.js for multi-cluster UI
+        if: matrix.shard == 'ui'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.15.0'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install multi-cluster UI test dependencies
+        if: matrix.shard == 'ui'
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run real multi-cluster UI regression
+        if: matrix.shard == 'ui'
+        run: |
+          echo '127.0.0.1 e2e-keycloak' | sudo tee -a /etc/hosts
+          kubectl --kubeconfig "$E2E_HUB_KUBECONFIG" create -f e2e/fixtures/escalations/ui-multicluster.yaml
+          kubectl --kubeconfig "$E2E_HUB_KUBECONFIG" wait \
+            --for=condition=Ready breakglassescalation/ui-multicluster-targets \
+            -n breakglass-system --timeout=90s
+          cd frontend
+          npx playwright test --config=playwright.multicluster.config.ts
+        env:
+          BREAKGLASS_UI_URL: http://localhost:8080
+          BREAKGLASS_API_URL: http://localhost:8080
+
+      - name: Upload multi-cluster UI evidence
+        if: ${{ always() && matrix.shard == 'ui' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-multicluster
+          path: |
+            frontend/playwright-report-multicluster/
+            frontend/test-results-multicluster/
+          retention-days: 7
 
       - name: Run OIDC E2E tests (hub cluster)
         if: matrix.shard == 'api-oidc'
