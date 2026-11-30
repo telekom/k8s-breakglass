@@ -95,6 +95,9 @@ The UI shows one card per escalation. When it targets multiple clusters, select
 a target on the card to see that cluster's session and request, withdraw, or
 drop access. The selector marks targets with active or pending sessions. For a
 single target, the cluster name is shown on the card.
+The [UI validation gates](./ui-validation.md) exercise target-specific actions
+against two real spoke clusters and capture the selector/session states in the
+screenshot stage.
 
 CI exercises this contract against the real kind/Keycloak environment:
 `frontend/tests/e2e/escalation-display-name.spec.ts` checks card titles, searches
