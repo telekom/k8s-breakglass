@@ -777,7 +777,7 @@ function drop() {
       <scale-button variant="secondary" data-testid="cancel-request-button" @click="closeRequestModal"
         >Cancel</scale-button
       >
-      <DisabledReason :reason="isReasonMissing ? 'Enter a reason to submit the request.' : ''">
+      <DisabledReason :reason="isReasonMissing ? 'Enter a reason to submit the request.' : ''" placement="bottom">
         <scale-button :disabled="isReasonMissing" data-testid="submit-request-button" @click="request">
           Confirm Request
         </scale-button>

@@ -3,8 +3,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { test, expect } from "@playwright/test";
-import { fillScaleTextField, mockLogin, selectScaleDropdownOption, waitForScaleModal } from "./helpers";
+import {
+  fillScaleTextarea,
+  fillScaleTextField,
+  mockLogin,
+  selectScaleDropdownOption,
+  waitForScaleModal,
+} from "./helpers";
 import type { SessionCR } from "@/model/breakglass";
+
+test.use({ viewport: { width: 390, height: 844 } });
 
 for (const scope of ["explicit", "pattern"]) {
   test(`one escalation card manages each ${scope} cluster independently`, async ({ page }) => {
@@ -28,6 +36,7 @@ for (const scope of ["explicit", "pattern"]) {
                 allowed: { clusters: scope === "explicit" ? clusters : ["prod-*"], groups: ["ops"] },
                 escalatedGroup: "admin",
                 maxValidFor: "1h",
+                requestReason: { mandatory: true },
               },
               ...(scope === "pattern" ? { clusterOptions: clusters } : {}),
             },
@@ -80,6 +89,7 @@ for (const scope of ["explicit", "pattern"]) {
     await waitForScaleModal(page, '[data-testid="request-modal"]');
     await expect(page.getByTestId("request-target-cluster")).toHaveText("Target cluster: prod-c");
     await fillScaleTextField(page, '[data-testid="duration-select"]', "30m");
+    await fillScaleTextarea(page, '[data-testid="reason-input"]', "Investigating an incident");
     const request = page.waitForRequest(
       (req) => new URL(req.url()).pathname === "/api/breakglassSessions" && req.method() === "POST",
     );
@@ -100,5 +110,12 @@ for (const scope of ["explicit", "pattern"]) {
     await expect(card.getByTestId("request-access-button")).toBeVisible();
     await expect(card.getByTestId("withdraw-button")).toHaveCount(0);
     await expect(card.getByTestId("drop-button")).toHaveCount(0);
+    await card.getByTestId("request-access-button").click();
+    await waitForScaleModal(page, '[data-testid="request-modal"]');
+    const modal = page.getByTestId("request-modal");
+    await modal.getByTestId("disabled-reason").focus();
+    await expect(modal.locator("scale-tooltip")).toHaveAttribute("opened", "");
+    await modal.getByTestId("cancel-request-button").click();
+    await expect(modal).toHaveCount(0);
   });
 }
