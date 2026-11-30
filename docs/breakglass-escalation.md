@@ -93,7 +93,8 @@ When the display label falls back to the resource name, that identity appears on
 Changing a display label does not change the cluster/group request target.
 The UI shows one card per escalation. When it targets multiple clusters, select
 a target on the card to see that cluster's session and request, withdraw, or
-drop access. For a single target, the cluster name is shown on the card.
+drop access. The selector marks targets with active or pending sessions. For a
+single target, the cluster name is shown on the card.
 
 CI exercises this contract against the real kind/Keycloak environment:
 `frontend/tests/e2e/escalation-display-name.spec.ts` checks card titles, searches

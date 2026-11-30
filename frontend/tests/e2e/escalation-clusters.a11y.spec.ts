@@ -66,6 +66,7 @@ for (const scope of ["explicit", "pattern"]) {
     const card = page.getByTestId("escalation-card");
     await expect(card).toHaveCount(1);
     await expect(card.getByTestId("summary-card-title")).toHaveText("Administrator");
+    await expect(card.locator('scale-dropdown-select-item[value="prod-b"]')).toHaveText("prod-b (active)");
     const picker = '[data-testid="cluster-select"]';
     await selectScaleDropdownOption(page, picker, "prod-b");
     await expect(card.getByTestId("drop-button")).toBeVisible();
@@ -88,6 +89,7 @@ for (const scope of ["explicit", "pattern"]) {
       duration: 1800,
     });
     await expect(card.getByTestId("withdraw-button")).toBeVisible();
+    await expect(card.locator('scale-dropdown-select-item[value="prod-c"]')).toHaveText("prod-c (pending)");
     await expect(card).toHaveCount(1);
     await card.getByTestId("withdraw-button").click();
     await expect(card.getByTestId("request-access-button")).toBeVisible();

@@ -247,6 +247,13 @@ const selectedTarget = computed(() => {
 const sessionPending = computed(() => selectedTarget.value?.sessionPending);
 const sessionActive = computed(() => selectedTarget.value?.sessionActive);
 
+function clusterOptionLabel(cluster: string): string {
+  const target = props.breakglass.clusterTargets?.find((target) => target.cluster === cluster);
+  if (target?.sessionActive) return `${cluster} (active)`;
+  if (target?.sessionPending) return `${cluster} (pending)`;
+  return cluster;
+}
+
 const requesterGroups = computed(() => {
   const provided = Array.isArray(props.breakglass?.requestingGroups)
     ? props.breakglass.requestingGroups
@@ -509,7 +516,7 @@ function drop() {
         >
           <scale-dropdown-select-item value="">Select a cluster</scale-dropdown-select-item>
           <scale-dropdown-select-item v-for="name in breakglass.clusterOptions" :key="name" :value="name">{{
-            name
+            clusterOptionLabel(name)
           }}</scale-dropdown-select-item>
         </scale-dropdown-select>
         <p v-if="!breakglass.clusterOptions?.length" class="helper error" data-testid="cluster-select-empty">

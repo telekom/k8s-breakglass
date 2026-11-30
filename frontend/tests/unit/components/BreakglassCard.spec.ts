@@ -123,9 +123,9 @@ describe("BreakglassCard cluster picker", () => {
       global: { stubs: SCALE_STUBS },
     });
     const select = async (value: string) => {
-      wrapper.get('[data-testid="cluster-select"]').element.dispatchEvent(
-        new CustomEvent("scale-change", { bubbles: true, detail: { value } }),
-      );
+      wrapper
+        .get('[data-testid="cluster-select"]')
+        .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value } }));
       await nextTick();
     };
     await select("prod-a");
@@ -144,9 +144,9 @@ describe("BreakglassCard cluster picker", () => {
 
   it("preserves the selected cluster on refresh only while it remains available", async () => {
     const wrapper = await openPicker(["prod-a", "prod-b"]);
-    wrapper.get('[data-testid="cluster-select"]').element.dispatchEvent(
-      new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }),
-    );
+    wrapper
+      .get('[data-testid="cluster-select"]')
+      .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }));
     await nextTick();
     await wrapper.setProps({
       breakglass: makeBreakglass({

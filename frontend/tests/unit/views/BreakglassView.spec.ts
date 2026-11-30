@@ -104,7 +104,11 @@ describe("BreakglassView", () => {
         stubs: {
           PageHeader: true,
           LoadingState: true,
-          EmptyState: true,
+          EmptyState: {
+            name: "EmptyState",
+            props: ["variant", "description"],
+            template: '<section><slot name="actions" /></section>',
+          },
           BreakglassCard: stubCard,
           "scale-text-field": true,
           "scale-button": true,
@@ -292,10 +296,7 @@ describe("BreakglassView", () => {
     it("routes selected cluster session actions to the selected session", async () => {
       const session = { metadata: { name: "pending-b" }, spec: { cluster: "prod-b", grantedGroup: "admin" } };
       const target = { escalationName: "global", cluster: "prod-b", to: "admin", sessionPending: session };
-      mockGetBreakglasses.mockResolvedValue([
-        { escalationName: "global", cluster: "prod-a", to: "admin" },
-        target,
-      ]);
+      mockGetBreakglasses.mockResolvedValue([{ escalationName: "global", cluster: "prod-a", to: "admin" }, target]);
       const wrapper = await createWrapper();
       const card = wrapper.findComponent({ name: "BreakglassCard" });
       await card.vm.$emit("withdraw", target);
@@ -324,9 +325,9 @@ describe("BreakglassView", () => {
         },
       ]);
       const wrapper = await createWrapper({}, false);
-      wrapper.get('[data-testid="cluster-select"]').element.dispatchEvent(
-        new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }),
-      );
+      wrapper
+        .get('[data-testid="cluster-select"]')
+        .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }));
       await flushPromises();
       const card = wrapper.findComponent({ name: "BreakglassCard" });
       expect(card.find('[data-testid="request-access-button"]').exists()).toBe(true);
@@ -339,7 +340,10 @@ describe("BreakglassView", () => {
       await wrapper.get('[data-testid="withdraw-button"]').trigger("click");
       await flushPromises();
       expect(mockWithdrawMyRequest).toHaveBeenCalledWith(
-        expect.objectContaining({ metadata: { name: "pending-b" }, spec: { cluster: "prod-b", grantedGroup: "admin" } }),
+        expect.objectContaining({
+          metadata: { name: "pending-b" },
+          spec: { cluster: "prod-b", grantedGroup: "admin" },
+        }),
       );
     });
 
@@ -405,6 +409,26 @@ describe("BreakglassView", () => {
   });
 
   describe("Error Handling", () => {
+    it("shows loading instead of an empty access list while retrying a failed initial load", async () => {
+      let resolveRetry!: (value: []) => void;
+      mockGetBreakglasses.mockRejectedValueOnce(new Error("Network error")).mockReturnValueOnce(
+        new Promise<[]>((resolve) => {
+          resolveRetry = resolve;
+        }),
+      );
+      const wrapper = await createWrapper();
+      expect(wrapper.findComponent({ name: "EmptyState" }).props("variant")).toBe("error");
+
+      await wrapper.get("scale-button").trigger("click");
+
+      expect(wrapper.findComponent({ name: "LoadingState" }).exists()).toBe(true);
+      expect(wrapper.findComponent({ name: "EmptyState" }).exists()).toBe(false);
+      resolveRetry([]);
+      await flushPromises();
+      expect(wrapper.findComponent({ name: "LoadingState" }).exists()).toBe(false);
+      expect(wrapper.findComponent({ name: "EmptyState" }).exists()).toBe(true);
+    });
+
     it("calls pushError when getBreakglasses throws", async () => {
       const { pushError } = await import("@/services/toast");
       mockGetBreakglasses.mockRejectedValueOnce(new Error("Network error"));

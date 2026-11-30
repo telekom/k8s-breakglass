@@ -40,7 +40,7 @@ const state = reactive<{
 });
 
 async function fetchAll() {
-  state.loading = !state.refreshing;
+  state.loading = !state.refreshing || state.breakglasses.length === 0;
   state.error = "";
   try {
     // getBreakglasses() returns merged escalation/session info
