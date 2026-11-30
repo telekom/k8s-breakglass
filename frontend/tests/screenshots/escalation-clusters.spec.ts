@@ -81,7 +81,7 @@ for (const viewport of [
       const modal = page.getByTestId("request-modal");
       await modal.getByTestId("disabled-reason").focus();
       await expect(modal.locator("scale-tooltip")).toHaveAttribute("opened", "");
-      await expect(page).toHaveScreenshot(`${name}-request.png`, { fullPage: true });
+      await expect(page).toHaveScreenshot(`${name}-request.png`, { fullPage: false });
       await modal.getByTestId("cancel-request-button").click();
       await expect(modal).toHaveCount(0);
     });

@@ -11,6 +11,7 @@ spec:
   displayName: Multi-cluster UI regression
   escalatedGroup: breakglass-pods-admin
   maxValidFor: 10m
+  approvalTimeout: 5m
   retainFor: 5m
   blockSelfApproval: true
   allowed:

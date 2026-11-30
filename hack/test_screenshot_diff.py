@@ -60,6 +60,15 @@ class ScreenshotDiffTest(unittest.TestCase):
         self.assertEqual(len(changes), 11)
         self.assertEqual(len(list(self.output.glob("*.png"))), 8)
 
+    def test_substantial_deltas_are_prioritized_over_alphabetical_pixel_noise(self):
+        self.image(self.base, "a-small.png")
+        self.image(self.base, "z-large.png")
+        small = Image.new("RGB", (10, 10), "white")
+        small.putpixel((0, 0), (0, 0, 0))
+        small.save(self.head / "a-small.png")
+        self.image(self.head, "z-large.png", color="black")
+        self.assertEqual(self.compare()["changes"][0]["name"], "z-large.png")
+
     def test_unsafe_inputs_are_rejected(self):
         self.image(self.base)
         self.image(self.head)

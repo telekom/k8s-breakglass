@@ -69,7 +69,7 @@ def compare(base, head, output, base_sha, head_sha):
         kind = "added" if not paths[0] else "removed" if not paths[1] else "changed"
         changes.append({"name": name, "kind": kind, "changedPixels": changed_pixels})
 
-    changes.sort(key=lambda item: (item["kind"] != "changed", item["name"]))
+    changes.sort(key=lambda item: (item["kind"] != "changed", -item["changedPixels"], item["name"]))
     output.mkdir(parents=True, exist_ok=True)
     for index, change in enumerate(changes[:MAX_PREVIEWS]):
         name = change["name"]
