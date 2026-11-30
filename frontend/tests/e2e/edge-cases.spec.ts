@@ -95,10 +95,7 @@ test.describe("Session Card Interactions", () => {
     await expect(firstCard).toBeVisible();
     const picker = firstCard.getByTestId("cluster-select");
     if (await picker.isVisible()) {
-      const cluster = await picker
-        .locator('scale-dropdown-select-item:not([value=""])')
-        .first()
-        .getAttribute("value");
+      const cluster = await picker.locator('scale-dropdown-select-item:not([value=""])').first().getAttribute("value");
       const id = await picker.getAttribute("id");
       if (!id || !cluster) throw new Error("Escalation has no selectable target cluster");
       await selectScaleDropdownOption(page, `[id="${id}"]`, cluster);

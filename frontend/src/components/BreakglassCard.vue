@@ -509,8 +509,8 @@ function drop() {
       <div v-if="needsClusterChoice" class="session-section">
         <!-- Scale snapshots slotted labels; rebuild when target/session labels change. -->
         <scale-dropdown-select
-          :key="JSON.stringify(breakglass.clusterOptions?.map(clusterOptionLabel))"
           :id="`cluster-select-${cardUid}`"
+          :key="JSON.stringify(breakglass.clusterOptions?.map(clusterOptionLabel))"
           data-testid="cluster-select"
           label="Target cluster"
           :value="selectedCluster"
