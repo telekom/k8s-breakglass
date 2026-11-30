@@ -43,7 +43,7 @@
     "@telekom/scale-components": "3.0.0-beta.162",
     "@telekom/scale-components-neutral": "3.0.0-beta.162",
     "axios": "^1.21.1",
-    "humanize-duration": "^3.35.1",
+    "humanize-duration": "^3.36.0",
     "jose": "^6.2.18",
     "oidc-client-ts": "^3.5.0",
     "pinia": "^4.1.0",
@@ -51,7 +51,7 @@
     "vue-router": "^5.5.3"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.65.1",
     "@tsconfig/node22": "^22.0.7",
     "@types/cors": "^2.8.19",
@@ -60,7 +60,7 @@
     "@typescript/native": "npm:typescript@~7.0.2",
     "@vitejs/plugin-legacy": "^8.2.4",
     "@vitejs/plugin-vue": "^6.0.11",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vue/eslint-config-prettier": "^10.2.0",
     "@vue/eslint-config-typescript": "^14.9.0",
     "@vue/test-utils": "^2.6.0",
@@ -83,7 +83,7 @@
     "terser": "^5.51.4",
     "typescript": "npm:@typescript/typescript6@~6.0.2",
     "vite": "^8.4.0",
-    "vitest": "^5.1.1",
+    "vitest": "^5.1.2",
     "vue-eslint-parser": "^10.4.2",
     "vue-tsc": "^3.3.14"
   }
