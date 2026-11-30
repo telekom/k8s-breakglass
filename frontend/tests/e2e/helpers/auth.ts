@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /**
  * Matches only Keycloak OIDC login endpoints and explicitly excludes app-owned

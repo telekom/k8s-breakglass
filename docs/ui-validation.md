@@ -22,6 +22,9 @@ access is read-only except for the disposable policy fixture installed by CI.
 Session cleanup uses the authenticated REST API.
 Authentication detection requires a positive app indicator; a missing login
 button during an OIDC redirect is not treated as a successful login.
+Its focused regression runs against real browser DOM states in the mock-browser
+lane, keeping Playwright infrastructure outside the Vue application's TypeScript
+project.
 
 With the multi-cluster environment already running and its environment sourced:
 
