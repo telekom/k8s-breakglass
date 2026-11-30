@@ -66,12 +66,14 @@ for (const scope of ["explicit", "pattern"]) {
     const card = page.getByTestId("escalation-card");
     await expect(card).toHaveCount(1);
     await expect(card.getByTestId("summary-card-title")).toHaveText("Administrator");
-    await expect(card.locator('scale-dropdown-select-item[value="prod-b"]')).toHaveText("prod-b (active)");
     const picker = '[data-testid="cluster-select"]';
+    const selectedLabel = card.getByTestId("cluster-select").locator('[part="combobox-value"]');
     await selectScaleDropdownOption(page, picker, "prod-b");
+    await expect(selectedLabel).toHaveText("prod-b (active)");
     await expect(card.getByTestId("drop-button")).toBeVisible();
     await card.getByTestId("drop-button").click();
     await expect(card.getByTestId("request-access-button")).toBeVisible();
+    await expect(selectedLabel).toHaveText("prod-b");
 
     await selectScaleDropdownOption(page, picker, "prod-c");
     await card.getByTestId("request-access-button").click();
@@ -89,10 +91,11 @@ for (const scope of ["explicit", "pattern"]) {
       duration: 1800,
     });
     await expect(card.getByTestId("withdraw-button")).toBeVisible();
-    await expect(card.locator('scale-dropdown-select-item[value="prod-c"]')).toHaveText("prod-c (pending)");
+    await expect(selectedLabel).toHaveText("prod-c (pending)");
     await expect(card).toHaveCount(1);
     await card.getByTestId("withdraw-button").click();
     await expect(card.getByTestId("request-access-button")).toBeVisible();
+    await expect(selectedLabel).toHaveText("prod-c");
     await selectScaleDropdownOption(page, picker, "prod-a");
     await expect(card.getByTestId("request-access-button")).toBeVisible();
     await expect(card.getByTestId("withdraw-button")).toHaveCount(0);
