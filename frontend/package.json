@@ -48,7 +48,7 @@
     "oidc-client-ts": "^3.5.0",
     "pinia": "^4.1.0",
     "vue": "^3.5.46",
-    "vue-router": "^5.5.1"
+    "vue-router": "^5.5.3"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
@@ -82,7 +82,7 @@
     "stylelint-config-html": "^2.0.0",
     "terser": "^5.51.4",
     "typescript": "npm:@typescript/typescript6@~6.0.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.0",
     "vitest": "^5.1.1",
     "vue-eslint-parser": "^10.4.2",
     "vue-tsc": "^3.3.14"
