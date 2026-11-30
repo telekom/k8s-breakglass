@@ -88,7 +88,7 @@ test.afterEach(async ({ page }) => {
 test("one card isolates requests, grants, drops and withdrawals across two real spokes", async ({ page, browser }) => {
   const spokeA = kubeconfig("E2E_SPOKE_A_KUBECONFIG");
   const spokeB = kubeconfig("E2E_SPOKE_B_KUBECONFIG");
-  await new AuthHelper(page).loginViaKeycloak(TEST_USERS.uiE2eReqSession);
+  await new AuthHelper(page).loginViaKeycloak(TEST_USERS.uiE2eReqSession, "Main IDP (Employees)");
   const card = page.locator(`[data-escalation-name="${policy}"]`);
   await expect(card).toHaveCount(1);
   const picker = `[data-escalation-name="${policy}"] [data-testid="cluster-select"]`;
@@ -135,7 +135,7 @@ test("one card isolates requests, grants, drops and withdrawals across two real 
   });
   try {
     const approver = await approverContext.newPage();
-    await new AuthHelper(approver).loginViaKeycloak(TEST_USERS.uiE2eApprover);
+    await new AuthHelper(approver).loginViaKeycloak(TEST_USERS.uiE2eApprover, "Main IDP (Employees)");
     await approver.goto(`/session/${sessionA.metadata!.name}/approve`);
     await expect(approver.getByTestId("requester")).toContainText(TEST_USERS.uiE2eReqSession.email);
     const reason = approver.getByTestId("approval-reason-input");

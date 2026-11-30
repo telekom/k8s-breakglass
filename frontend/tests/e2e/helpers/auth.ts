@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { Page } from "@playwright/test";
+import { expect, Page } from "@playwright/test";
 
 /**
  * Matches only Keycloak OIDC login endpoints and explicitly excludes app-owned
@@ -359,8 +359,9 @@ export class AuthHelper {
    * and waits for redirect back to the app.
    *
    * @param user - The test user to log in as
+   * @param identityProvider - Explicit provider button label for multi-provider environments
    */
-  async loginViaKeycloak(user: TestUser): Promise<void> {
+  async loginViaKeycloak(user: TestUser, identityProvider?: string): Promise<void> {
     // Navigate to app
     await this.page.goto("/");
 
@@ -372,6 +373,11 @@ export class AuthHelper {
     if (isAuthenticated) {
       // Already logged in, no need to go through login flow
       return;
+    }
+
+    if (identityProvider) {
+      await this.page.getByRole("button", { name: identityProvider, exact: true }).click();
+      await expect(this.page.getByRole("button", { name: "Log In", exact: true })).toBeEnabled();
     }
 
     // Click login button to initiate OIDC flow

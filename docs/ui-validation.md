@@ -12,7 +12,8 @@ The UI has three complementary acceptance gates:
 - **Multi-Cluster E2E Tests (ui)** runs the real browser against the existing
   hub plus two spoke clusters. It must not be replaced with API interception.
 
-The multi-cluster browser regression creates sessions through the UI, checks
+The multi-cluster browser regression explicitly selects the employee identity
+provider in both browser contexts, creates sessions through the UI, checks
 their persisted policy/user/cluster identity, approves only spoke A through a
 second authenticated browser, and probes authorization on both actual spoke
 API servers. Dropping A must revoke its grant without changing the pending B
