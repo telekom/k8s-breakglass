@@ -619,6 +619,7 @@ function drop() {
 
   <scale-modal
     v-if="showRequestModal"
+    class="request-modal"
     heading="Request breakglass"
     size="default"
     data-testid="request-modal"
@@ -874,6 +875,11 @@ function drop() {
 }
 
 /* Modal internal styles */
+.request-modal {
+  /* Keep bottom help inside Scale's clipping window instead of flipping over Cancel. */
+  --spacing-actions: var(--space-lg) var(--space-xl) var(--space-3xl);
+}
+
 .duration-selector,
 .schedule-section,
 .reason-field {
