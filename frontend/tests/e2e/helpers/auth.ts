@@ -312,10 +312,7 @@ export class AuthHelper {
       }
     }
 
-    // Also check if login button is NOT visible
-    const loginButton = this.page.locator('scale-button:has-text("Log In"), button:has-text("Log In")').first();
-    const loginVisible = await loginButton.isVisible().catch(() => false);
-    return !loginVisible;
+    return false;
   }
 
   /**

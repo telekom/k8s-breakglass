@@ -20,6 +20,8 @@ API servers. Dropping A must revoke its grant without changing the pending B
 request; withdrawing B must target B's recorded session. Kubernetes client
 access is read-only except for the disposable policy fixture installed by CI.
 Session cleanup uses the authenticated REST API.
+Authentication detection requires a positive app indicator; a missing login
+button during an OIDC redirect is not treated as a successful login.
 
 With the multi-cluster environment already running and its environment sourced:
 

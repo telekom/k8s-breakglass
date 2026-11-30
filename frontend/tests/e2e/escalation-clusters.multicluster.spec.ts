@@ -70,9 +70,10 @@ function canCreatePods(config: string): boolean {
     { encoding: "utf8", timeout: 15000 },
   );
   if (result.error) throw result.error;
-  expect(result.stdout.trim(), result.stderr).toMatch(/^(yes|no)$/);
-  expect(result.status).toBe(result.stdout.trim() === "yes" ? 0 : 1);
-  return result.stdout.trim() === "yes";
+  const answer = result.stdout.trim().split(/\s+/, 1)[0];
+  expect(answer, result.stderr).toMatch(/^(yes|no)$/);
+  expect(result.status).toBe(answer === "yes" ? 0 : 1);
+  return answer === "yes";
 }
 
 test.afterEach(async ({ page }) => {
