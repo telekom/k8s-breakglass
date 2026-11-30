@@ -25,8 +25,8 @@ const emit = defineEmits<{
     ticketSystemID: string,
     cluster: string,
   ];
-  drop: [];
-  withdraw: [];
+  drop: [target: Breakglass];
+  withdraw: [target: Breakglass];
 }>();
 
 // Unique id suffix for this card instance to avoid duplicate DOM ids in v-for
@@ -34,7 +34,6 @@ const cardUid = useId();
 
 const requestReason = ref("");
 const ticketSystemID = ref("");
-// Target cluster for a pattern escalation (breakglass.clusterOptions is set).
 const selectedCluster = ref("");
 const needsClusterChoice = computed(() => Array.isArray(props.breakglass.clusterOptions));
 const selectedDuration = ref<number | null>(null);
@@ -58,7 +57,6 @@ function closeRequestModal() {
   showRequestModal.value = false;
   requestReason.value = "";
   ticketSystemID.value = "";
-  selectedCluster.value = "";
   selectedDuration.value = null;
   durationInput.value = "";
   scheduledStartTime.value = null;
@@ -76,7 +74,7 @@ watch(
   () => {
     requestReason.value = "";
     ticketSystemID.value = "";
-    selectedCluster.value = "";
+    if (!props.breakglass.clusterOptions?.includes(selectedCluster.value)) selectedCluster.value = "";
     selectedDuration.value = null;
     durationInput.value = "";
     scheduledStartTime.value = null;
@@ -234,8 +232,20 @@ function clearScheduledSelection() {
 const requiresReason = computed(() => Boolean(props.breakglass?.requestReason?.mandatory));
 const isReasonMissing = computed(() => requiresReason.value && !(requestReason.value || "").toString().trim());
 
-const sessionPending = computed(() => props.breakglass.sessionPending);
-const sessionActive = computed(() => props.breakglass.sessionActive);
+const selectedTarget = computed(() => {
+  if (!needsClusterChoice.value) return props.breakglass;
+  if (!props.breakglass.clusterOptions?.includes(selectedCluster.value)) return undefined;
+  return (
+    props.breakglass.clusterTargets?.find((target) => target.cluster === selectedCluster.value) || {
+      ...props.breakglass,
+      cluster: selectedCluster.value,
+      sessionActive: undefined,
+      sessionPending: undefined,
+    }
+  );
+});
+const sessionPending = computed(() => selectedTarget.value?.sessionPending);
+const sessionActive = computed(() => selectedTarget.value?.sessionActive);
 
 const requesterGroups = computed(() => {
   const provided = Array.isArray(props.breakglass?.requestingGroups)
@@ -306,6 +316,7 @@ const statusTone = computed<StatusTone>(() => {
 });
 
 const statusLabel = computed(() => {
+  if (!selectedTarget.value) return "Select a cluster";
   if (sessionActive.value) return "Active session";
   if (sessionPending.value) return "Pending request";
   return "Available";
@@ -323,6 +334,7 @@ const statusDetail = computed(() => {
 });
 
 const ctaCopy = computed(() => {
+  if (!selectedTarget.value) return "Select a target cluster to manage access.";
   if (sessionPending.value) {
     return "Request pending approval. We'll notify you if anything changes.";
   }
@@ -445,7 +457,6 @@ function request() {
   emit("request", sanitizedReason, parsedDuration, scheduledStartTime.value, ticketSystemID.value, cluster);
   requestReason.value = "";
   ticketSystemID.value = "";
-  selectedCluster.value = "";
   selectedDuration.value = null;
   durationInput.value = "";
   scheduledStartTime.value = null;
@@ -453,11 +464,11 @@ function request() {
 }
 
 function withdraw() {
-  emit("withdraw");
+  if (selectedTarget.value) emit("withdraw", selectedTarget.value);
 }
 
 function drop() {
-  emit("drop");
+  if (selectedTarget.value) emit("drop", selectedTarget.value);
 }
 </script>
 
@@ -488,6 +499,27 @@ function drop() {
     </template>
 
     <template #body>
+      <div v-if="needsClusterChoice" class="session-section">
+        <scale-dropdown-select
+          :id="`cluster-select-${cardUid}`"
+          data-testid="cluster-select"
+          label="Target cluster"
+          :value="selectedCluster"
+          @scale-change="selectedCluster = extractScaleValue($event)"
+        >
+          <scale-dropdown-select-item value="">Select a cluster</scale-dropdown-select-item>
+          <scale-dropdown-select-item v-for="name in breakglass.clusterOptions" :key="name" :value="name">{{
+            name
+          }}</scale-dropdown-select-item>
+        </scale-dropdown-select>
+        <p v-if="!breakglass.clusterOptions?.length" class="helper error" data-testid="cluster-select-empty">
+          No registered cluster matches this escalation.
+        </p>
+      </div>
+      <div v-else-if="breakglass.cluster" class="session-section" data-testid="target-cluster">
+        <span class="label">Target cluster</span>
+        <scale-tag size="small" variant="neutral">{{ breakglass.cluster }}</scale-tag>
+      </div>
       <div class="session-section">
         <div class="session-section__header">
           <span class="label">Granted group</span>
@@ -569,7 +601,9 @@ function drop() {
         <scale-button v-else-if="sessionActive" variant="secondary" data-testid="drop-button" @click="drop"
           >Drop session</scale-button
         >
-        <scale-button v-else data-testid="request-access-button" @click="openRequest">Request access</scale-button>
+        <scale-button v-else-if="selectedTarget" data-testid="request-access-button" @click="openRequest"
+          >Request access</scale-button
+        >
       </div>
     </template>
   </SessionSummaryCard>
@@ -582,23 +616,9 @@ function drop() {
     :opened="showRequestModal"
     @scale-close="closeRequestModal"
   >
-    <div v-if="needsClusterChoice" class="cluster-selector">
-      <scale-dropdown-select
-        :id="`cluster-select-${cardUid}`"
-        data-testid="cluster-select"
-        label="Target cluster"
-        :value="selectedCluster"
-        @scale-change="selectedCluster = extractScaleValue($event)"
-      >
-        <scale-dropdown-select-item v-for="name in breakglass.clusterOptions" :key="name" :value="name">{{
-          name
-        }}</scale-dropdown-select-item>
-      </scale-dropdown-select>
-      <p v-if="!breakglass.clusterOptions?.length" class="helper error" data-testid="cluster-select-empty">
-        No registered cluster matches this escalation.
-      </p>
-    </div>
-
+    <p v-if="selectedTarget?.cluster" data-testid="request-target-cluster">
+      Target cluster: <strong>{{ selectedTarget.cluster }}</strong>
+    </p>
     <div class="duration-selector">
       <scale-text-field
         id="duration-input"

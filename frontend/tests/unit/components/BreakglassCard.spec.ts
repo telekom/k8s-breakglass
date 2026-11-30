@@ -77,19 +77,20 @@ describe("BreakglassCard cluster picker", () => {
       },
       global: { stubs: SCALE_STUBS },
     });
-    await wrapper.find('[data-testid="request-access-button"]').trigger("click");
     return wrapper;
   }
 
   it("requires a picked cluster and emits it as the session target", async () => {
     const wrapper = await openPicker(["prod-a", "prod-b"]);
-    await wrapper.get('[data-testid="submit-request-button"]').trigger("click");
+    expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
     expect(wrapper.emitted("request")).toBeUndefined();
 
     wrapper
       .get('[data-testid="cluster-select"]')
       .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }));
     await nextTick();
+    await wrapper.get('[data-testid="request-access-button"]').trigger("click");
+    expect(wrapper.get('[data-testid="request-target-cluster"]').text()).toContain("prod-b");
     await wrapper.get('[data-testid="submit-request-button"]').trigger("click");
     expect(wrapper.emitted("request")?.[0]?.[4]).toBe("prod-b");
   });
@@ -97,8 +98,68 @@ describe("BreakglassCard cluster picker", () => {
   it("explains that no registered cluster matches", async () => {
     const wrapper = await openPicker([]);
     expect(wrapper.find('[data-testid="cluster-select-empty"]').exists()).toBe(true);
-    await wrapper.get('[data-testid="submit-request-button"]').trigger("click");
+    expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
     expect(wrapper.emitted("request")).toBeUndefined();
+  });
+
+  it("shows and acts on the selected cluster's session only", async () => {
+    const pending = makeBreakglass({
+      cluster: "prod-a",
+      sessionPending: { metadata: { name: "pending-a" }, spec: { cluster: "prod-a", grantedGroup: "admin-group" } },
+    });
+    const active = makeBreakglass({
+      cluster: "prod-b",
+      sessionActive: { metadata: { name: "active-b" }, spec: { cluster: "prod-b", grantedGroup: "admin-group" } },
+    });
+    const wrapper = mount(BreakglassCard, {
+      props: {
+        breakglass: makeBreakglass({
+          cluster: "",
+          clusterOptions: ["prod-a", "prod-b", "prod-c"],
+          clusterTargets: [pending, active],
+        }),
+        time: Date.now(),
+      },
+      global: { stubs: SCALE_STUBS },
+    });
+    const select = async (value: string) => {
+      wrapper.get('[data-testid="cluster-select"]').element.dispatchEvent(
+        new CustomEvent("scale-change", { bubbles: true, detail: { value } }),
+      );
+      await nextTick();
+    };
+    await select("prod-a");
+    expect(wrapper.text()).toContain("Pending request");
+    await wrapper.get('[data-testid="withdraw-button"]').trigger("click");
+    expect(wrapper.emitted("withdraw")?.[0]).toEqual([pending]);
+    await select("prod-b");
+    expect(wrapper.text()).toContain("Active session");
+    await wrapper.get('[data-testid="drop-button"]').trigger("click");
+    expect(wrapper.emitted("drop")?.[0]).toEqual([active]);
+    await select("prod-c");
+    expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="drop-button"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="withdraw-button"]').exists()).toBe(false);
+  });
+
+  it("preserves the selected cluster on refresh only while it remains available", async () => {
+    const wrapper = await openPicker(["prod-a", "prod-b"]);
+    wrapper.get('[data-testid="cluster-select"]').element.dispatchEvent(
+      new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-b" } }),
+    );
+    await nextTick();
+    await wrapper.setProps({
+      breakglass: makeBreakglass({
+        cluster: "",
+        clusterOptions: ["prod-a", "prod-b"],
+        requestReason: { mandatory: false },
+      }),
+    });
+    expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(true);
+    await wrapper.setProps({
+      breakglass: makeBreakglass({ cluster: "", clusterOptions: ["prod-a"], requestReason: { mandatory: false } }),
+    });
+    expect(wrapper.find('[data-testid="request-access-button"]').exists()).toBe(false);
   });
 
   it("keeps the card cluster for a concrete escalation", async () => {
@@ -106,6 +167,7 @@ describe("BreakglassCard cluster picker", () => {
       props: { breakglass: makeBreakglass({ requestReason: { mandatory: false } }), time: Date.now() },
       global: { stubs: SCALE_STUBS },
     });
+    expect(wrapper.get('[data-testid="target-cluster"]').text()).toContain("dev");
     await wrapper.find('[data-testid="request-access-button"]').trigger("click");
     expect(wrapper.find('[data-testid="cluster-select"]').exists()).toBe(false);
     await wrapper.get('[data-testid="submit-request-button"]').trigger("click");

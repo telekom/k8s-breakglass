@@ -91,6 +91,9 @@ group; the card exposes its resource name through `data-escalation-name` and all
 deduplicated resource names/display labels through `data-escalation-identities`.
 When the display label falls back to the resource name, that identity appears only once.
 Changing a display label does not change the cluster/group request target.
+The UI shows one card per escalation. When it targets multiple clusters, select
+a target on the card to see that cluster's session and request, withdraw, or
+drop access. For a single target, the cluster name is shown on the card.
 
 CI exercises this contract against the real kind/Keycloak environment:
 `frontend/tests/e2e/escalation-display-name.spec.ts` checks card titles, searches
