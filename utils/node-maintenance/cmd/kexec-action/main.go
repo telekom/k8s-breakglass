@@ -72,11 +72,11 @@ func main() {
 	}
 	req, err := parseRequest(os.Args[1:])
 	if err != nil {
-		log.Error(err.Error())
+		log.Error(err.Error()) // #nosec G706 -- textHandler escapes CR/LF and the JSON handler encodes msg.
 		os.Exit(2)
 	}
 	if err := run(hostSystem{}, req, os.Stdout); err != nil {
-		log.Error(err.Error())
+		log.Error(err.Error()) // #nosec G706 -- textHandler escapes CR/LF and the JSON handler encodes msg.
 		os.Exit(1)
 	}
 }

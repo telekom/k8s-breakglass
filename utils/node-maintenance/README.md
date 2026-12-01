@@ -313,6 +313,7 @@ installed versions in `/usr/share/breakglass/installed-packages` and the SBOM.
 
 The Go helpers write their error line to stderr. `LOG_FORMAT=json` writes it as
 a JSON object (`level`, `ts`, `logger`, `msg`); the default `text` keeps the
-`<name>: <message>` line. `LOG_LEVEL` (`debug`, `info`, `warn`, `error`)
+`<name>: <message>` line, with CR and LF in the message escaped as `\r` and
+`\n` so one error is always one line. `LOG_LEVEL` (`debug`, `info`, `warn`, `error`)
 filters the lines. An invalid value exits with code 2. See
 `docs/logging-reference.md` in the repository.

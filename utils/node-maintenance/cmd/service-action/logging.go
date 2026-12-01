@@ -73,12 +73,17 @@ type textHandler struct {
 func (h *textHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level }
 
 func (h *textHandler) Handle(_ context.Context, r slog.Record) error {
-	line := r.Message + "\n"
+	line := oneLine(r.Message) + "\n"
 	if h.prefix != "" {
 		line = h.prefix + ": " + line
 	}
 	_, err := io.WriteString(h.w, line)
 	return err
+}
+
+// oneLine escapes CR and LF so a message cannot forge extra log lines.
+func oneLine(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r", `\r`), "\n", `\n`)
 }
 
 func (h *textHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
