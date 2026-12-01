@@ -13,7 +13,6 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
 	"go.uber.org/zap"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -82,14 +81,8 @@ func Setup(
 		if err != nil {
 			return fmt.Errorf("create client for session creator checks: %w", err)
 		}
-		creator, err := resolveSessionCreator(ctx, clientset)
-		if err != nil {
-			return err
-		}
-		breakglassv1alpha1.SetTrustedSessionCreator(creator)
 		breakglassv1alpha1.SetSessionCreatorReviews(clientset.AuthorizationV1().SubjectAccessReviews())
-		log.Infow("Direct session creation limited to the breakglass service identity and holders of the session creator verb",
-			"serviceIdentity", creator, "verb", breakglassv1alpha1.SessionCreatorVerb)
+		log.Infow("Direct session creation requires the session creator RBAC verb", "verb", breakglassv1alpha1.SessionCreatorVerb)
 	}
 
 	if err := indexer.RegisterCommonFieldIndexes(ctx, mgr.GetFieldIndexer(), log); err != nil {
@@ -284,18 +277,4 @@ func buildWebhookMetricsOptions(wc *cli.WebhookConfig, enableHTTP2 bool, enableC
 	}
 
 	return metricsServerOptions, nil
-}
-
-// resolveSessionCreator returns the username this process authenticates as.
-// The API creates sessions with the same credentials, so the session webhooks
-// trust exactly this identity to set requester fields.
-func resolveSessionCreator(ctx context.Context, clientset kubernetes.Interface) (string, error) {
-	review, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
-	if err != nil {
-		return "", fmt.Errorf("resolve breakglass service identity via SelfSubjectReview: %w", err)
-	}
-	if review.Status.UserInfo.Username == "" {
-		return "", fmt.Errorf("resolve breakglass service identity: SelfSubjectReview returned no username")
-	}
-	return review.Status.UserInfo.Username, nil
 }

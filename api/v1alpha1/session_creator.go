@@ -20,20 +20,10 @@ import (
 // directly and so set their requester fields. Ordinary create is not enough.
 const SessionCreatorVerb = "set-requester"
 
-// trustedSessionCreator is the username of the breakglass service itself. Only
-// it derives session requester identity from an authenticated request.
-var trustedSessionCreator atomic.Pointer[string]
-
 var sessionCreatorReviews atomic.Pointer[authorizationv1client.SubjectAccessReviewInterface]
 
-// SetTrustedSessionCreator records the username the breakglass service uses to
-// create sessions. The webhook manager resolves it with a SelfSubjectReview.
-func SetTrustedSessionCreator(username string) {
-	trustedSessionCreator.Store(&username)
-}
-
 // SetSessionCreatorReviews sets the client used to check SessionCreatorVerb for
-// direct session creation. Without it only the service and system:masters pass.
+// direct session creation. Without it only system:masters pass.
 func SetSessionCreatorReviews(reviews authorizationv1client.SubjectAccessReviewInterface) {
 	if reviews == nil {
 		sessionCreatorReviews.Store(nil)
@@ -42,11 +32,9 @@ func SetSessionCreatorReviews(reviews authorizationv1client.SubjectAccessReviewI
 	sessionCreatorReviews.Store(&reviews)
 }
 
-// validateSessionCreator rejects direct session creation by any caller other
-// than the breakglass service, system:masters, or a principal granted
+// validateSessionCreator rejects direct session creation by callers not granted
 // SessionCreatorVerb. The requester, email and group fields in a session spec
-// are only trustworthy when the breakglass API derived them from an
-// authenticated request.
+// are trustworthy only when the creator has explicit RBAC permission to set them.
 func validateSessionCreator(ctx context.Context) field.ErrorList {
 	req, err := admission.RequestFromContext(ctx)
 	if err != nil {
@@ -55,9 +43,6 @@ func validateSessionCreator(ctx context.Context) field.ErrorList {
 	}
 	user := req.UserInfo
 	if slices.Contains(user.Groups, "system:masters") {
-		return nil
-	}
-	if trusted := trustedSessionCreator.Load(); trusted != nil && *trusted != "" && user.Username == *trusted {
 		return nil
 	}
 	if reviews := sessionCreatorReviews.Load(); reviews != nil {

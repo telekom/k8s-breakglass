@@ -19,14 +19,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
-// Requester fields in a session spec are only trustworthy when the breakglass
-// API derived them from an authenticated request, so direct creation by any
-// other caller is rejected, even when the caller names itself as requester.
-func TestSessionValidateCreateBindsCreatorIdentity(t *testing.T) {
+// Direct session creation requires an explicit RBAC grant, even when the
+// caller names itself as requester.
+func TestSessionValidateCreateAuthorizesCreators(t *testing.T) {
 	const service = "system:serviceaccount:breakglass-system:manager"
-	asCaller := func(username string, groups ...string) context.Context {
+	asCaller := func(username, resource string, groups ...string) context.Context {
 		return admission.NewContextWithRequest(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-			UserInfo: authenticationv1.UserInfo{Username: username, Groups: groups},
+			Resource:  metav1.GroupVersionResource{Group: GroupVersion.Group, Version: GroupVersion.Version, Resource: resource},
+			Namespace: "team-a",
+			UserInfo:  authenticationv1.UserInfo{Username: username, Groups: groups},
 		}})
 	}
 	newDebug := func() *DebugSession {
@@ -38,34 +39,67 @@ func TestSessionValidateCreateBindsCreatorIdentity(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		trusted string
-		ctx     context.Context
-		allowed bool
+		name          string
+		username      string
+		groups        []string
+		noRequest     bool
+		reviewAllowed bool
+		wantReview    bool
+		allowed       bool
 	}{
-		{"breakglass service", service, asCaller(service, "system:serviceaccounts"), true},
-		{"cluster administrator", service, asCaller("kubernetes-admin", "system:masters"), true},
-		{"no admission request", service, context.Background(), true},
-		{"forged requester", service, asCaller("mallory@example.com", "system:authenticated"), false},
-		{"requester naming itself", service, asCaller("alice@example.com", "system:authenticated"), false},
-		{"other service account", service, asCaller("system:serviceaccount:tenant:bot", "system:serviceaccounts"), false},
-		{"service identity unresolved", "", asCaller(service, "system:serviceaccounts"), false},
+		{"breakglass service with creator verb", service, []string{"system:serviceaccounts"}, false, true, true, true},
+		{"cluster administrator", "kubernetes-admin", []string{"system:masters"}, false, false, false, true},
+		{"cluster-admin binding", "kubernetes-admin", []string{"kubeadm:cluster-admins"}, false, true, true, true},
+		{"no admission request", "", nil, true, false, false, true},
+		{"forged requester with plain create", "mallory@example.com", []string{"system:authenticated"}, false, false, true, false},
+		{"requester naming itself with plain create", "alice@example.com", []string{"system:authenticated"}, false, false, true, false},
+		{"other service account with plain create", "system:serviceaccount:tenant:bot", []string{"system:serviceaccounts"}, false, false, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			SetTrustedSessionCreator(tc.trusted)
-			t.Cleanup(func() { SetTrustedSessionCreator("") })
+			clientset := fake.NewSimpleClientset()
+			var seen []string
+			clientset.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+				seen = append(seen, review.Spec.ResourceAttributes.Resource)
+				review.Status.Allowed = tc.reviewAllowed
+				return true, review, nil
+			})
+			SetSessionCreatorReviews(clientset.AuthorizationV1().SubjectAccessReviews())
+			t.Cleanup(func() { SetSessionCreatorReviews(nil) })
 
+			contextFor := func(resource string) context.Context {
+				if tc.noRequest {
+					return context.Background()
+				}
+				return asCaller(tc.username, resource, tc.groups...)
+			}
 			debug := newDebug()
-			_, debugErr := debug.ValidateCreate(tc.ctx, debug)
+			_, debugErr := debug.ValidateCreate(contextFor("debugsessions"), debug)
 			bg := newBreakglass()
-			_, bgErr := bg.ValidateCreate(tc.ctx, bg)
+			_, bgErr := bg.ValidateCreate(contextFor("breakglasssessions"), bg)
 			for kind, err := range map[string]error{"DebugSession": debugErr, "BreakglassSession": bgErr} {
 				if tc.allowed && err != nil {
 					t.Errorf("%s: expected creation to be admitted, got %v", kind, err)
 				}
 				if !tc.allowed && (err == nil || !strings.Contains(err.Error(), "must be requested through the breakglass API")) {
 					t.Errorf("%s: expected direct creation to be rejected, got %v", kind, err)
+				}
+			}
+			wantReviewCount := 0
+			if tc.wantReview {
+				wantReviewCount = 2
+			}
+			if len(seen) != wantReviewCount {
+				t.Fatalf("expected %d SubjectAccessReviews, got resources %v", wantReviewCount, seen)
+			}
+			if tc.wantReview {
+				resources := map[string]bool{}
+				for _, resource := range seen {
+					resources[resource] = true
+				}
+				if !resources["debugsessions"] || !resources["breakglasssessions"] {
+					t.Fatalf("expected authorization checks for both session resources, got %v", seen)
 				}
 			}
 		})
