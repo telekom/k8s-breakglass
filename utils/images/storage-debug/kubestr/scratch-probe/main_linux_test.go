@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -44,6 +45,55 @@ func TestScratchDescriptor(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("scratch directory entries = %v, err = %v", entries, err)
+	}
+}
+
+func TestOpenScratchRejectsSymlinkEvidenceDirectory(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	evidence := filepath.Join(root, "evidence")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, evidence); err != nil {
+		t.Fatal(err)
+	}
+
+	scratch, err := openScratch(evidence, 1)
+	if scratch != nil {
+		_ = scratch.Close()
+	}
+	if !errors.Is(err, unix.ELOOP) {
+		t.Fatalf("openScratch(%q) error = %v, want ELOOP", evidence, err)
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("symlink target entries = %v, err = %v", entries, err)
+	}
+}
+
+func TestOpenScratchRejectsIntermediateSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	evidence := filepath.Join(target, "evidence")
+	link := filepath.Join(root, "link")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	scratch, err := openScratch(filepath.Join(link, "evidence"), 1)
+	if scratch != nil {
+		_ = scratch.Close()
+	}
+	if !errors.Is(err, unix.ELOOP) {
+		t.Fatalf("openScratch(%q) error = %v, want ELOOP", filepath.Join(link, "evidence"), err)
+	}
+	entries, err := os.ReadDir(evidence)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("symlink target entries = %v, err = %v", entries, err)
 	}
 }
 
