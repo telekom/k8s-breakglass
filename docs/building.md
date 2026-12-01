@@ -174,8 +174,11 @@ their own module under `hack/tools/<tool>/` with a `tool` directive.
 Dependabot `gomod` updates only the tool modules in those `go.mod`/`go.sum`
 files; `make <tool>` and the `install-kind` composite action build the tool
 from them, and `go.sum` authenticates every downloaded module. Separate modules
-keep each tool on exactly its own upstream dependency graph. The exception is
-gosec's `golang.org/x/tools` floor, raised manually ahead of gosec's own
+keep each tool on its own upstream dependency graph, with explicit dependency
+floors for security fixes. Updating the controller module does not update
+these separate tool modules. For gosec, validate a dependency refresh with
+`go -C hack/tools/gosec mod verify` and build the scanner from that module.
+gosec's `golang.org/x/tools` floor is also raised manually ahead of its own
 requirement when a new Go export-data format needs it. Minor/patch tool
 releases arrive together in one `go-tools-minor-patch` PR across all
 `hack/tools/*` modules, each major tool release in its own `go-tools-major` PR,
