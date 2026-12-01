@@ -1761,20 +1761,20 @@ func (c *DebugSessionController) sendToWebhookDestinations(ctx context.Context, 
 		return
 	}
 
-	for _, dest := range ds.Status.ResolvedTemplate.Audit.Destinations {
+	for index, dest := range ds.Status.ResolvedTemplate.Audit.Destinations {
 		if dest.Type != "webhook" || dest.URL == "" {
 			continue
 		}
 
-		go func(destination breakglassv1alpha1.AuditDestination) {
+		go func(destination breakglassv1alpha1.AuditDestination, destinationIndex int) {
 			if err := c.sendWebhookEvent(ctx, destination, eventType, ds, payload); err != nil {
 				c.log.Warnw("Failed to send audit event to webhook destination",
-					"url", destination.URL,
+					"destinationIndex", destinationIndex,
 					"eventType", eventType,
 					"session", ds.Name,
 					"error", err)
 			}
-		}(dest)
+		}(dest, index)
 	}
 }
 
@@ -1797,12 +1797,12 @@ func (c *DebugSessionController) sendWebhookEvent(ctx context.Context, dest brea
 
 	jsonData, err := json.Marshal(fullPayload)
 	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
+		return errors.New("failed to marshal audit payload")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest.URL, bytes.NewReader(jsonData))
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return errors.New("failed to create audit webhook request")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -1813,7 +1813,7 @@ func (c *DebugSessionController) sendWebhookEvent(ctx context.Context, dest brea
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		return errors.New("failed to send audit webhook request")
 	}
 	defer func() { _ = resp.Body.Close() }()
 

@@ -190,7 +190,7 @@ var notPersonal = strings.Fields(`
 	consecutivePanics container context correlationID count created currentIssuer currentMemberCount
 	currentState customMaxValidFor debug dedupMemberCount default defaultMaxValidFor defaultNamespace
 	defaultPort deleted denialReason denyPolicyCount denySource denyUserNamespace dependencyKind
-	dependencyName deployed directExcludedUserCount directHiddenUserCount directMemberCount
+	dependencyName deployed destinationIndex directExcludedUserCount directHiddenUserCount directMemberCount
 	disable_debug_session_cleanup_backoff disable_debug_session_pod_grace_enforcement
 	disable_debug_session_unserved_kind_handling disable_email disable_session_rate_limit
 	disable_traffic_mirror disabled disableTLS displayName dnsNames dropOnFull dropped dropped_total

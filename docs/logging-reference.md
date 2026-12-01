@@ -1235,7 +1235,7 @@ concatenated message.
 | warn | `Failed to release unused terminal recording reservation` | `error`†, `recordingId`, `session`† | terminal_recording_api.go |
 | warn | `Failed to repair optional pod template usage; periodic reconciliation will retry` | `error`†, `podTemplate` | debug_session_reconciler_lifecycle.go |
 | warn | `Failed to revoke terminal recording lease` | `error`† | debug_session_reconciler.go |
-| warn | `Failed to send audit event to webhook destination` | `error`†, `eventType`, `session`†, `url` | debug_session_reconciler.go |
+| warn | `Failed to send audit event to webhook destination` | `destinationIndex`, `error`†, `eventType`, `session`† | debug_session_reconciler.go |
 | warn | `Failed to synchronize renewed debug workload deadline; will retry` | `error`† | debug_session_reconciler.go |
 | warn | `HotfixRecord drift check failed; keeping the last observation` | `error`†, `record` | hotfix_record_reconciler.go |
 | warn | `Invalid bindingRef format` | `bindingRef` | debug_session_api.go |

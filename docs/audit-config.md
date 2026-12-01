@@ -145,6 +145,11 @@ Webhook delivery always uses `POST`, does not follow redirects, and succeeds
 only for a `2xx` response. Redirect and other response codes keep required
 audit delivery pending.
 
+Webhook sink diagnostics show only the URL origin, not its path or query.
+Debug-session webhook failure logs identify the destination by its index in
+the resolved template and report the failure stage or HTTP status, rather
+than transport error details.
+
 ### Chat Notifications (Slack and Mattermost)
 
 Set `webhook.payloadFormat: slack` to post approval notifications to a Slack or
