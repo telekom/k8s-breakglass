@@ -1029,6 +1029,10 @@ groups; see [the migration guide](debug-session.md#migration-from-escalation-gra
 
 The debug sessions API provides endpoints for managing temporary debug access to clusters. For full feature documentation, see [Debug Session](./debug-session.md).
 
+DebugSession object responses omit `status.resolvedTemplate.audit.destinations`,
+including webhook URLs and headers. Other audit settings remain available. The
+controller retains the configured destinations for audit delivery.
+
 ### List Debug Sessions
 
 ```http
@@ -1079,7 +1083,7 @@ GET /api/debugSessions
 GET /api/debugSessions/:name
 ```
 
-**Response:** Full `DebugSession` object including status and participants.
+**Response:** `DebugSession` object including status and participants, with controller-only fields omitted.
 
 ### Create Debug Session
 
