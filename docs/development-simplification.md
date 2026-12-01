@@ -93,10 +93,9 @@ including leaf and CA rotation, without the original test's injectable
 cert-controller hook. Controller names are scoped by namespace/Secret to avoid
 process-wide registration collisions.
 
-Audit URL diagnostics use `pkg/redact.URL`, preserving the `<invalid-url>`
-marker. Opaque URLs are now hidden rather than leaking their contents; adoption
-tests cover this deliberate diagnostic improvement and preserved encoded-fragment
-redaction.
+Audit URL diagnostics use `pkg/redact.URL` and omit the path, preserving the
+`<invalid-url>` marker. Opaque URLs are hidden rather than leaking their
+contents; adoption tests cover this and encoded-fragment redaction.
 The constant transport-error wrapper stays local: `redact.Wrap` only removes
 known URL components and cannot hide arbitrary nested transport details while
 preserving the original `errors.Is`/`errors.As` chain.
