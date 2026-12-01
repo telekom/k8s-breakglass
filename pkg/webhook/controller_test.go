@@ -2105,6 +2105,37 @@ func TestLiveDebugSessionAccessRechecksPodUIDAndParticipantIssuer(t *testing.T) 
 	assert.False(t, allowed, "a changed participant issuer must fail the final fence")
 }
 
+func TestLiveDebugSessionAccessRechecksPolicyAfterPodFetch(t *testing.T) {
+	future := metav1.NewTime(time.Now().Add(time.Hour))
+	ds := &breakglassv1alpha1.DebugSession{
+		ObjectMeta: metav1.ObjectMeta{Name: "policy-fenced", Namespace: "default", UID: "session-uid"},
+		Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+		Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &future,
+			AllowedPods:  []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+			Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "idp", IdentityProviderIssuer: "https://issuer.example", Role: breakglassv1alpha1.ParticipantRoleParticipant}}},
+	}
+	cli := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(ds).WithStatusSubresource(ds).Build()
+	podFetches := 0
+	wc := &WebhookController{
+		sesManager: breakglass.NewSessionManagerWithClient(cli),
+		podFetchFn: func(ctx context.Context, _, _, _ string) (*corev1.Pod, error) {
+			podFetches++
+			var current breakglassv1alpha1.DebugSession
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ds), &current))
+			left := metav1.Now()
+			current.Status.Participants[0].LeftAt = &left
+			require.NoError(t, cli.Status().Update(ctx, &current))
+			return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+		},
+	}
+	ra := &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"}
+
+	allowed, _ := wc.liveDebugSessionAccessForProvider(context.Background(), "user", "https://issuer.example", "idp", true, "cluster", ra, ds.Namespace, ds.Name, string(ds.UID))
+
+	assert.False(t, allowed, "the live policy recheck after Pod fetch must reject a participant who left during the fetch")
+	assert.Equal(t, 1, podFetches, "one live authorization check must observe the policy mutation made during its Pod fetch")
+}
+
 func TestLiveDebugSessionAccessRejectsDeletingSession(t *testing.T) {
 	future := metav1.NewTime(time.Now().Add(time.Hour))
 	deletingAt := metav1.Now()
