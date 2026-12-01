@@ -722,6 +722,7 @@ jobs:
       packages: write
       id-token: write  # Required for actions/attest-build-provenance
       attestations: write  # Required to persist attestations
+      artifact-metadata: write  # Record the published image's storage location
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Buildx
