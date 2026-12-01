@@ -21,8 +21,8 @@ Options:
   --dry-run               Validate options and print planned commands
   --help                  Show this help
 
-The fio scratch file is removed on exit. Set STORAGE_TEST_PATH, rather than
-editing this image, when a workload-specific mount is used.
+Real checks require a writable Linux filesystem supporting O_TMPFILE.
+Set STORAGE_TEST_PATH when a workload-specific mount is used.
 EOF
 }
 
@@ -38,7 +38,7 @@ bounded_uint() {
     minimum=$2
     maximum=$3
     label=$4
-    if ! is_uint "$value" || [ "$value" -lt "$minimum" ] || [ "$value" -gt "$maximum" ]; then
+    if ! is_uint "$value" || ! { [ "$value" -ge "$minimum" ] && [ "$value" -le "$maximum" ]; }; then
         echo "$label must be an integer between $minimum and $maximum" >&2
         exit 2
     fi
@@ -135,19 +135,9 @@ test_path_check=${TEST_PATH%/}
 [ -n "$test_path_check" ] || test_path_check=/
 [ ! -L "$test_path_check" ] || { echo "test path may not be a symbolic link: $TEST_PATH" >&2; exit 1; }
 
-FIO_TIMEOUT=$((RUNTIME_SECONDS + 5))
-FIO_PLAN_FILE=$TEST_PATH/.storage-debug-fio.XXXXXX
-temporary_dir=
-FIO_FILE=
 report_tmp=
 
 cleanup() {
-    if [ -n "$temporary_dir" ]; then
-        rm -rf "$temporary_dir"
-    fi
-    if [ -n "$FIO_FILE" ]; then
-        rm -f "$FIO_FILE"
-    fi
     if [ -n "$report_tmp" ]; then
         rm -f "$report_tmp"
     fi
@@ -158,56 +148,34 @@ trap cleanup EXIT HUP INT TERM
 if [ "$DRY_RUN" = true ]; then
     [ -d "$TEST_PATH" ] || { echo "test path does not exist: $TEST_PATH" >&2; exit 1; }
     reject_symlink_components "$TEST_PATH"
+    runtime_decimal=${RUNTIME_SECONDS#"${RUNTIME_SECONDS%%[!0]*}"}
     printf '%s\n' \
         "schema_version=storage-debug/v1" \
         "path=$TEST_PATH" \
-        "fio_command=fio --name=storage-debug --filename=$FIO_PLAN_FILE --size=${SIZE_MB}M --runtime=${RUNTIME_SECONDS}s --time_based --rw=readwrite --bs=4k --iodepth=1" \
-        "fio_timeout_seconds=$FIO_TIMEOUT" \
-        "ioping_command=ioping -c $IOPING_COUNT $TEST_PATH"
+        "fio_command=fio --name=storage-debug --filename=/proc/self/fd/3 --allow_file_create=0 --thread=1 --size=${SIZE_MB}M --runtime=${RUNTIME_SECONDS}s --time_based --rw=readwrite --bs=4k --iodepth=1" \
+        "fio_timeout_seconds=$((runtime_decimal + 5))" \
+        "ioping_command=ioping -c $IOPING_COUNT /proc/self/fd/3"
     exit 0
 fi
 
-[ -d "$TEST_PATH" ] || { echo "test path does not exist: $TEST_PATH" >&2; exit 1; }
-reject_symlink_components "$TEST_PATH"
-[ -w "$TEST_PATH" ] || { echo "test path is not writable: $TEST_PATH" >&2; exit 1; }
-command -v fio >/dev/null 2>&1 || { echo "fio is not installed" >&2; exit 1; }
-command -v ioping >/dev/null 2>&1 || { echo "ioping is not installed" >&2; exit 1; }
-
-temporary_dir=$(mktemp -d "${TMPDIR:-/tmp}/storage-debug.XXXXXX")
-FIO_FILE=$(mktemp "$TEST_PATH/.storage-debug-fio.XXXXXX") || {
-    echo "cannot create a private fio scratch file in: $TEST_PATH" >&2
-    exit 1
-}
-
-fio_status=0
-ioping_status=0
-timeout "$FIO_TIMEOUT" fio --name=storage-debug --filename="$FIO_FILE" \
-    --size="${SIZE_MB}M" --runtime="${RUNTIME_SECONDS}s" --time_based \
-    --rw=readwrite --bs=4k --iodepth=1 --group_reporting \
-    --output-format=json >"$temporary_dir/fio.json" 2>"$temporary_dir/fio.err" || fio_status=$?
-
-# ioping has its own count bound; timeout is a second, independent wall-clock
-# guard for a hung filesystem or a broken utility.
-timeout "$FIO_TIMEOUT" ioping -c "$IOPING_COUNT" "$TEST_PATH" \
-    >"$temporary_dir/ioping.txt" 2>"$temporary_dir/ioping.err" || ioping_status=$?
-
-if [ "$fio_status" -eq 0 ]; then fio_result=pass; else fio_result=fail; fi
-if [ "$ioping_status" -eq 0 ]; then ioping_result=pass; else ioping_result=fail; fi
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+probes=$("$script_dir/../libexec/storage-debug/storage-scratch-probe" "$TEST_PATH" "$SIZE_MB" "$RUNTIME_SECONDS" "$IOPING_COUNT") ||
+    probes='fio_status=fail
+ioping_status=fail'
+overall_result=fail
+if [ "$probes" = 'fio_status=pass
+ioping_status=pass' ]; then
+    overall_result=pass
+fi
 
 write_report() {
-    if [ "$fio_status" -eq 0 ] && [ "$ioping_status" -eq 0 ]; then
-        overall_result=pass
-    else
-        overall_result=fail
-    fi
     printf '%s\n' \
         "schema_version=storage-debug/v1" \
         "path=$TEST_PATH" \
         "size_mib=$SIZE_MB" \
         "runtime_seconds=$RUNTIME_SECONDS" \
         "ioping_count=$IOPING_COUNT" \
-        "fio_status=$fio_result" \
-        "ioping_status=$ioping_result" \
+        "$probes" \
         "overall_status=$overall_result"
 }
 
@@ -260,4 +228,4 @@ else
     write_report
 fi
 
-[ "$fio_status" -eq 0 ] && [ "$ioping_status" -eq 0 ]
+[ "$overall_result" = pass ]

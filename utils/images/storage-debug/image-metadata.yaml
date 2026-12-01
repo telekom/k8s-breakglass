@@ -33,6 +33,8 @@ dependencies:
     versionSource: kubestr/go.mod
   - name: golang.org/x/net
     versionSource: kubestr/go.mod
+  - name: golang.org/x/sys
+    versionSource: kubestr/go.mod
   - name: golang.org/x/text
     versionSource: kubestr/go.mod
   - name: fio
