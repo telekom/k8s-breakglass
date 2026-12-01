@@ -947,6 +947,7 @@ func (ds *DebugSession) GetCondition(condType string) *metav1.Condition {
 func (ds *DebugSession) ValidateCreate(ctx context.Context, obj *DebugSession) (admission.Warnings, error) {
 	// Use shared validation function for consistent validation between webhooks and reconcilers
 	result := ValidateDebugSession(obj)
+	result.Errors = append(result.Errors, validateSessionCreator(ctx)...)
 	if obj.Status.State == DebugSessionStateActive &&
 		(obj.Status.ExpiresAt == nil || obj.Status.ExpiresAt.IsZero() || !time.Now().Before(obj.Status.ExpiresAt.Time)) {
 		result.Errors = append(result.Errors, field.Invalid(field.NewPath("status").Child("expiresAt"),

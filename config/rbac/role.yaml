@@ -57,6 +57,12 @@ rules:
   - update
   - watch
 - apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+- apiGroups:
   - breakglass.t-caas.telekom.com
   resources:
   - auditconfigs
@@ -109,7 +115,6 @@ rules:
   - breakglass.t-caas.telekom.com
   resources:
   - breakglasssessions
-  - debugsessionartifacts
   - debugsessions
   verbs:
   - create
@@ -117,6 +122,7 @@ rules:
   - get
   - list
   - patch
+  - set-requester
   - update
   - watch
 - apiGroups:
@@ -125,6 +131,18 @@ rules:
   - clusterconfigs
   - debugsessioncleanupacknowledgements
   verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - breakglass.t-caas.telekom.com
+  resources:
+  - debugsessionartifacts
+  verbs:
+  - create
+  - delete
   - get
   - list
   - patch
