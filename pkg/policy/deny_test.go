@@ -93,6 +93,95 @@ func TestEvaluatorWildcards(t *testing.T) {
 	}
 }
 
+func TestEvaluatorCollectionRequestsRespectDenyRuleScope(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	_ = breakglassv1alpha1.AddToScheme(scheme)
+
+	policy := &breakglassv1alpha1.DenyPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "collection-guardrails"},
+		Spec: breakglassv1alpha1.DenyPolicySpec{Rules: []breakglassv1alpha1.DenyRule{
+			{Verbs: []string{"list", "watch", "deletecollection"}, APIGroups: []string{""}, Resources: []string{"pods"}, ResourceNames: []string{"guarded"}},
+			{Verbs: []string{"list"}, APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Namespaces: &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"prod-*"}}},
+			{Verbs: []string{"watch"}, APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Namespaces: &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "production"}}}}},
+			{Verbs: []string{"list"}, APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, ResourceNames: []string{"guarded"}, Namespaces: &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "production"}}}}},
+		}},
+	}
+	evaluator := NewEvaluator(
+		fake.NewClientBuilder().WithScheme(scheme).WithObjects(policy).Build(),
+		zap.NewNop().Sugar(),
+	)
+
+	cases := []struct {
+		name string
+		act  Action
+		want bool
+	}{
+		{
+			name: "nameless list intersects restricted resource name",
+			act:  Action{Verb: "list", Resource: "pods", Namespace: "default"},
+			want: true,
+		},
+		{
+			name: "nameless watch intersects restricted resource name",
+			act:  Action{Verb: "watch", Resource: "pods", Namespace: "default"},
+			want: true,
+		},
+		{
+			name: "deletecollection remains a collection with a request name",
+			act:  Action{Verb: "deletecollection", Resource: "pods", Namespace: "default", Name: "other"},
+			want: true,
+		},
+		{
+			name: "named get outside restricted names remains allowed",
+			act:  Action{Verb: "get", Resource: "pods", Namespace: "default", Name: "other"},
+			want: false,
+		},
+		{
+			name: "named list outside restricted names remains allowed",
+			act:  Action{Verb: "list", Resource: "pods", Namespace: "default", Name: "other"},
+			want: false,
+		},
+		{
+			name: "all namespaces list intersects name pattern filter",
+			act:  Action{Verb: "list", APIGroup: "apps", Resource: "deployments"},
+			want: true,
+		},
+		{
+			name: "all namespaces watch intersects selector filter",
+			act:  Action{Verb: "watch", APIGroup: "apps", Resource: "statefulsets"},
+			want: true,
+		},
+		{
+			name: "unrelated cluster scoped list remains allowed",
+			act:  Action{Verb: "list", Resource: "namespaces"},
+			want: false,
+		},
+		{
+			name: "namespaced collection respects the namespace selector and name restriction",
+			act:  Action{Verb: "list", APIGroup: "apps", Resource: "daemonsets", Namespace: "default", NamespaceLabels: map[string]string{"env": "production"}},
+			want: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			denied, _, err := evaluator.Match(context.Background(), tc.act)
+			if err != nil {
+				t.Fatalf("Match() error: %v", err)
+			}
+			if denied != tc.want {
+				t.Fatalf("Match() denied = %v, want %v", denied, tc.want)
+			}
+		})
+	}
+	requiresLabels, err := evaluator.RequiresNamespaceLabels(context.Background(), Action{
+		Verb: "list", APIGroup: "apps", Resource: "daemonsets", Namespace: "default",
+	})
+	if err != nil || !requiresLabels {
+		t.Fatalf("collection must require namespace labels, got (%v, %v)", requiresLabels, err)
+	}
+}
+
 func TestEvaluatorMatch_UsesDenyPolicyPrecedence(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
