@@ -89,6 +89,9 @@ func TestLogFormats(t *testing.T) {
 // TestTextLogEscapesLineBreaks proves an error message cannot forge a second
 // text log line.
 func TestTextLogEscapesLineBreaks(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "text")
+	t.Setenv("LOG_LEVEL", "error")
+
 	var buf bytes.Buffer
 	log, err := newLogger(&buf, helperName, helperPrefix)
 	if err != nil {
