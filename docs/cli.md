@@ -216,6 +216,9 @@ that satisfies it, so restricted templates need no extra flags:
 
 Fields set in the template's `kubectlDebug.ephemeralContainers.securityContext`
 still replace the requested values on the server.
+For a non-privileged template, the server also sets an omitted effective
+`allowPrivilegeEscalation` to `false` and rejects an effective `true`, even
+when client defaults are disabled.
 
 | Flag | Description |
 |------|-------------|
