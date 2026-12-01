@@ -1165,7 +1165,8 @@ func (h *KubectlDebugHandler) InjectEphemeralContainer(
 	if recovered := findMatchingEphemeralOperation(&ds.Status, namespace, podName, pod.UID, containerName, image, command, securityContext); recovered != nil && recovered.State == breakglassv1alpha1.KubectlDebugOperationCompleted {
 		return nil
 	}
-	if !ecPolicy.AllowPrivileged && (securityContext == nil || securityContext.AllowPrivilegeEscalation == nil) {
+	if !ecPolicy.AllowPrivileged && (pod.Spec.OS == nil || pod.Spec.OS.Name != corev1.Windows) &&
+		(securityContext == nil || securityContext.AllowPrivilegeEscalation == nil) {
 		if securityContext == nil {
 			securityContext = &corev1.SecurityContext{}
 		} else {

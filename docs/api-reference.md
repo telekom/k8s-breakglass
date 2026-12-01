@@ -1671,7 +1671,8 @@ from the caller.
 
 For templates with `allowPrivileged: false`, template security-context
 overrides are applied first; an effective omitted `allowPrivilegeEscalation`
-is set to `false`, and an effective `true` is rejected.
+is set to `false` except for Pods with `spec.os.name: windows`, where the field
+is omitted because Kubernetes rejects it. An effective `true` is rejected.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|

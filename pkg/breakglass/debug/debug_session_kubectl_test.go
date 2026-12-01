@@ -1131,11 +1131,13 @@ func TestKubectlDebugHandler_InjectEphemeralContainerDefaultsPrivilegeEscalation
 		requested       *corev1.SecurityContext
 		template        *corev1.SecurityContext
 		allowPrivileged bool
+		podOS           *corev1.PodOS
 	}{
-		{name: "both contexts omitted"},
+		{name: "both contexts omitted", podOS: &corev1.PodOS{Name: corev1.Linux}},
 		{name: "request omits field", requested: &corev1.SecurityContext{ReadOnlyRootFilesystem: boolPtr(true)}},
 		{name: "template omits field", template: &corev1.SecurityContext{RunAsNonRoot: boolPtr(true)}},
 		{name: "privileged policy preserves omission", allowPrivileged: true},
+		{name: "Windows pod preserves omitted context", podOS: &corev1.PodOS{Name: corev1.Windows}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scheme := newKubectlTestScheme()
@@ -1145,7 +1147,7 @@ func TestKubectlDebugHandler_InjectEphemeralContainerDefaultsPrivilegeEscalation
 			requestBefore := test.requested.DeepCopy()
 			target := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default", UID: "target-uid"},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app:v1"}}},
+				Spec:       corev1.PodSpec{OS: test.podOS, Containers: []corev1.Container{{Name: "app", Image: "app:v1"}}},
 			}).WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, cl ctrlclient.Client, _ string, obj ctrlclient.Object, _ ...ctrlclient.SubResourceUpdateOption) error {
 				return cl.Update(ctx, obj)
 			}}).Build()
@@ -1159,13 +1161,13 @@ func TestKubectlDebugHandler_InjectEphemeralContainerDefaultsPrivilegeEscalation
 			require.Len(t, stored.Spec.EphemeralContainers, 1)
 			securityContext := stored.Spec.EphemeralContainers[0].SecurityContext
 			assert.Equal(t, requestBefore, test.requested)
-			if test.allowPrivileged {
+			if test.allowPrivileged || test.podOS != nil && test.podOS.Name == corev1.Windows {
 				assert.Nil(t, securityContext)
-				return
+			} else {
+				require.NotNil(t, securityContext)
+				require.NotNil(t, securityContext.AllowPrivilegeEscalation)
+				assert.False(t, *securityContext.AllowPrivilegeEscalation)
 			}
-			require.NotNil(t, securityContext)
-			require.NotNil(t, securityContext.AllowPrivilegeEscalation)
-			assert.False(t, *securityContext.AllowPrivilegeEscalation)
 			require.NoError(t, handler.InjectEphemeralContainer(context.Background(), session, "default", "target", "debugger", "busybox:latest", nil, test.requested, "test-user@example.com"))
 			require.NoError(t, target.Get(context.Background(), ctrlclient.ObjectKey{Name: "target", Namespace: "default"}, stored))
 			require.Len(t, stored.Spec.EphemeralContainers, 1)

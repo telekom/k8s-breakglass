@@ -1461,7 +1461,8 @@ Prefer one reviewed digest per template and set `requireImageDigest: true`.
 When `allowPrivileged` is `false`, an effective security context with
 `privileged: true` or `allowPrivilegeEscalation: true` is rejected, and an
 omitted `allowPrivilegeEscalation` is set to `false` on newly injected
-containers. The template's allowlist is
+containers except for Pods with `spec.os.name: windows`, where Kubernetes
+rejects the field. The template's allowlist is
 not a reason to expose image or command selection to an untrusted caller.
 
 #### Template security context
