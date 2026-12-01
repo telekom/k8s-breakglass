@@ -264,7 +264,7 @@ func TestDebugSessionTerminalRecordingIncrementalE2E(t *testing.T) {
 		t.Cleanup(cancel)
 		fresh()
 		go func() {
-			result, err := stream(streamCtx, session, pod, cid, `echo ready; read line; head -c 400000 /dev/zero | tr '\0' a; echo unreached; sleep 300`, "ready", nil)
+			result, err := stream(streamCtx, session, pod, cid, helpers.IncrementalCrashFixtureCommand, "ready", nil)
 			done <- outcome{result, err}
 		}()
 		// Segment and manifest objects: the prefix is committed before the kill.
@@ -314,7 +314,7 @@ func TestDebugSessionTerminalRecordingIncrementalE2E(t *testing.T) {
 		require.Contains(t, output.String(), "ready")
 		// Segment 0 holds about 64 KiB, part of it before the bulk output.
 		require.Contains(t, output.String(), strings.Repeat("a", 32<<10), "committed segments are readable")
-		require.Less(t, strings.Count(output.String(), "a"), 400000, "the uncommitted tail is not in the prefix")
+		require.Less(t, strings.Count(output.String(), "a"), 400000, "the post-gate tail is not in the recovered prefix")
 		require.NotContains(t, output.String(), "unreached")
 
 		// The artifact controller audits the recovery after it removed the

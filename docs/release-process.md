@@ -292,6 +292,25 @@ signature, SBOM, provenance, platform and smoke failures). They run through
 - Verify prerelease tags are marked as GitHub prereleases and do not become the repository's Latest release.
 - Verify Cosign signature was pushed to the registry.
 
+## CI bootstrap and crash-fixture reliability
+
+Single- and multi-cluster setup download the same pinned cert-manager manifest
+with curl retries before applying the local file.
+Transient release-download failures such as HTTP 618 are retried; exhausted
+downloads still stop setup rather than applying a partial manifest.
+
+The incremental recording crash fixture uses two stdin gates. The stream helper
+releases the first gate to produce a committed prefix; the remaining output stays
+behind the second gate while the controller is killed. This avoids assuming that
+the producer is slower than Kubernetes Pod deletion. Hash-chain, incomplete
+publication, recovery-audit, and retention assertions remain enabled.
+
+The gate protocol can be checked without a cluster:
+
+```bash
+go test ./e2e/helpers -run '^TestIncrementalCrashFixtureWaitsForSecondGate$' -count=1
+```
+
 ## Verification
 
 Consumers should be able to:
