@@ -1022,9 +1022,9 @@ func (wc *WebhookController) sendAuthorizationResponse(c *gin.Context, s *author
 			s.reason = wc.finalizeReason(reason, true, s.clusterName)
 		}
 		if s.allowed && s.debugSessionIdleTrackingRequired() {
-			// Take the final live authorization fence before recording activity. The
+			// Take a live authorization fence before recording activity. The
 			// status writer below has its own active/expiry and resource-version
-			// checks, so a request denied by this fence cannot extend idle time.
+			// checks; the decision is rechecked after that blocking write.
 			if ok, reason := wc.liveDebugSessionAccessForProvider(s.ctx, username, s.issuer, s.idpName, s.idpLookupOK, s.clusterName, ra, s.debugSessionNamespace, s.debugSessionName, s.debugSessionUID); !ok {
 				s.allowed = false
 				s.allowSource = ""
@@ -1037,6 +1037,12 @@ func (wc *WebhookController) sendAuthorizationResponse(c *gin.Context, s *author
 					s.allowed = false
 					s.allowSource = ""
 					s.reason = wc.finalizeReason("Debug session activity could not be persisted before authorization completed", false, s.clusterName)
+				} else if ok, reason := wc.liveDebugSessionAccessForProvider(s.ctx, username, s.issuer, s.idpName, s.idpLookupOK, s.clusterName, ra, s.debugSessionNamespace, s.debugSessionName, s.debugSessionUID); !ok {
+					s.allowed = false
+					s.allowSource = ""
+					s.reason = wc.finalizeReason("Debug session expired, was revoked, or no longer authorizes this pod operation", false, s.clusterName)
+				} else {
+					s.reason = wc.finalizeReason(reason, true, s.clusterName)
 				}
 			}
 		}
@@ -1199,9 +1205,9 @@ func (s *authorizeState) debugSessionIdleTrackingRequired() bool {
 	return s.debugSessionCandidate != nil && s.debugSessionCandidate.Status.ResolvedTemplate != nil && s.debugSessionCandidate.Status.ResolvedTemplate.Constraints != nil && s.debugSessionCandidate.Status.ResolvedTemplate.Constraints.IdleTimeout != ""
 }
 
-// recordDebugSessionActivity durably advances the idle clock after the final
-// authorization fence. DebugSession activity cannot use the optional buffered
-// BreakglassSession tracker because expiry is a security deadline.
+// recordDebugSessionActivity durably advances the idle clock. DebugSession
+// activity cannot use the optional buffered BreakglassSession tracker because
+// expiry is a security deadline.
 func (wc *WebhookController) recordDebugSessionActivity(ctx context.Context, namespace, name string, uid types.UID) error {
 	if wc.sesManager == nil || uid == "" {
 		return fmt.Errorf("debug session activity writer is unavailable")

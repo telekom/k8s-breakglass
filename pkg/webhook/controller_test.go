@@ -2215,6 +2215,95 @@ func TestSendAuthorizationResponseDebugSessionRechecksLivePodIssuerAndExpiry(t *
 	}
 }
 
+func TestSendAuthorizationResponseDebugSessionLivePolicy(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*breakglassv1alpha1.DebugSession)
+		want   bool
+	}{
+		{name: "active participant", want: true},
+		{name: "participant has left", change: func(ds *breakglassv1alpha1.DebugSession) {
+			left := metav1.Now()
+			ds.Status.Participants[0].LeftAt = &left
+		}},
+		{name: "terminated session", change: func(ds *breakglassv1alpha1.DebugSession) {
+			ds.Status.State = breakglassv1alpha1.DebugSessionStateTerminated
+		}},
+		{name: "different provider", change: func(ds *breakglassv1alpha1.DebugSession) {
+			ds.Status.Participants[0].IdentityProviderName = "other-idp"
+		}},
+		{name: "pod no longer allowed", change: func(ds *breakglassv1alpha1.DebugSession) {
+			ds.Status.AllowedPods = nil
+		}},
+		{name: "exec disabled", change: func(ds *breakglassv1alpha1.DebugSession) {
+			disabled := false
+			ds.Status.AllowedPodOperations = &breakglassv1alpha1.AllowedPodOperations{Exec: &disabled}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			future := metav1.NewTime(time.Now().Add(time.Hour))
+			ds := &breakglassv1alpha1.DebugSession{
+				ObjectMeta: metav1.ObjectMeta{Name: "live-policy", Namespace: "default", UID: "session-uid"},
+				Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+				Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &future,
+					AllowedPods:  []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+					Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "idp", IdentityProviderIssuer: "https://issuer.example", Role: breakglassv1alpha1.ParticipantRoleParticipant}}},
+			}
+			if tt.change != nil {
+				tt.change(ds)
+			}
+			cli := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(ds).WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).Build()
+			wc := &WebhookController{log: zap.NewNop().Sugar(), sesManager: breakglass.NewSessionManagerWithClient(cli), podFetchFn: func(context.Context, string, string, string) (*corev1.Pod, error) {
+				return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+			}}
+			state := &authorizeState{ctx: context.Background(), clusterName: "cluster", issuer: "https://issuer.example", idpName: "idp", idpLookupOK: true,
+				allowed: true, allowSource: "debug-session", debugSessionNamespace: ds.Namespace, debugSessionName: ds.Name, debugSessionUID: string(ds.UID), reqLog: zap.NewNop().Sugar(),
+				sar: authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: "user", ResourceAttributes: &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"}}}}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			wc.sendAuthorizationResponse(c, state)
+			var response SubjectAccessReviewResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			assert.Equal(t, tt.want, response.Status.Allowed)
+		})
+	}
+}
+
+func TestLiveDebugSessionAccessLegacyParticipantPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		twoProviders bool
+		want         bool
+	}{
+		{name: "one matching provider", want: true},
+		{name: "ambiguous providers", twoProviders: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			future := metav1.NewTime(time.Now().Add(time.Hour))
+			ds := &breakglassv1alpha1.DebugSession{
+				ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default", UID: "session-uid"},
+				Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+				Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &future,
+					AllowedPods:  []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+					Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "idp", Role: breakglassv1alpha1.ParticipantRoleParticipant}}},
+			}
+			idp := &breakglassv1alpha1.IdentityProvider{ObjectMeta: metav1.ObjectMeta{Name: "idp"}, Spec: breakglassv1alpha1.IdentityProviderSpec{Issuer: "https://issuer.example"}}
+			objects := []client.Object{ds, idp}
+			if tt.twoProviders {
+				objects = append(objects, &breakglassv1alpha1.IdentityProvider{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
+			}
+			cli := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(objects...).Build()
+			wc := &WebhookController{sesManager: breakglass.NewSessionManagerWithClient(cli), podFetchFn: func(context.Context, string, string, string) (*corev1.Pod, error) {
+				return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+			}}
+			ra := &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"}
+			allowed, _ := wc.liveDebugSessionAccess(context.Background(), "user", "https://issuer.example", "cluster", ra, ds.Namespace, ds.Name, string(ds.UID))
+			assert.Equal(t, tt.want, allowed)
+		})
+	}
+}
+
 func TestEarlyDebugSessionUsesCommonFinalFence(t *testing.T) {
 	future := metav1.NewTime(time.Now().Add(time.Hour))
 	ds := &breakglassv1alpha1.DebugSession{
