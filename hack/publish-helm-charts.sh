@@ -8,6 +8,7 @@ set -Eeuo pipefail
 chart_dir="${1:?chart package directory is required}"
 chart_repo="${2:?OCI chart repository is required}"
 release_tag="${3:?release tag is required}"
+subjects_file="${4:?chart subject output file is required}"
 
 package_digest() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -24,6 +25,10 @@ chart_packages=("${chart_dir}"/*.tgz)
   exit 1
 }
 
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "${work_dir}"' EXIT
+: >"${subjects_file}"
+
 for chart_package in "${chart_packages[@]}"; do
   chart_metadata="$(helm show chart "${chart_package}")"
   chart_name="$(printf '%s\n' "${chart_metadata}" | awk '/^name:/ {print $2}')"
@@ -39,6 +44,7 @@ for chart_package in "${chart_packages[@]}"; do
   }
 
   remote="${chart_repo}/${chart_name}"
+  docker_remote="${remote#oci://}"
   set +e
   remote_output="$(helm show chart "${remote}" --version "${chart_version}" 2>&1)"
   remote_status=$?
@@ -54,41 +60,50 @@ for chart_package in "${chart_packages[@]}"; do
       exit 1
     }
 
-    # Metadata alone is not an identity check. Pull the remote package and
-    # require byte identity before allowing a rerun to continue to signing.
-    # A canonical-content match is insufficient here: the next job binds an
-    # SPDX document to the local package bytes before attesting the remote
-    # digest. Failing closed avoids attaching unrelated local bytes to that
-    # existing remote subject.
-    remote_dir="$(mktemp -d)"
-    if ! helm pull "${remote}" --version "${chart_version}" --destination "${remote_dir}" >/dev/null 2>&1; then
-      rm -rf "${remote_dir}"
-      echo "Could not pull existing ${remote}:${chart_version} for content comparison" >&2
-      exit 1
+    digest="$(docker buildx imagetools inspect "${docker_remote}:${chart_version//+/_}" |
+      awk '/^Digest:[[:space:]]+sha256:[0-9a-f]{64}$/ {print $2; exit}')"
+  else
+    if ! printf '%s\n' "${remote_output}" | grep -Eiq '(^Error: .*(not found|manifest unknown)|(^|[[:space:]])manifest unknown([[:space:][:punct:]]|$))'; then
+      echo "Failed to inspect ${remote}" >&2
+      printf '%s\n' "${remote_output}" >&2
+      exit "${remote_status}"
     fi
-    remote_package="${remote_dir}/$(basename "${chart_package}")"
-    if [ ! -f "${remote_package}" ]; then
-      rm -rf "${remote_dir}"
-      echo "Pulled ${remote}:${chart_version} did not contain $(basename "${chart_package}")" >&2
-      exit 1
-    fi
-    local_digest="$(package_digest "${chart_package}")"
-    remote_digest="$(package_digest "${remote_package}")"
-    rm -rf "${remote_dir}"
-    [ "${local_digest}" = "${remote_digest}" ] || {
-      echo "${chart_name}:${chart_version} exists but its package bytes differ; refusing to sign or replace it" >&2
-      exit 1
-    }
-    echo "Chart ${chart_name}:${chart_version} already present and byte-identical; skipping push."
-    continue
+    push_output="$(helm push "${chart_package}" "${chart_repo}" 2>&1)"
+    printf '%s\n' "${push_output}"
+    digest="$(printf '%s\n' "${push_output}" | awk '/^Digest:[[:space:]]+sha256:[0-9a-f]{64}$/ {print $2}')"
   fi
+  [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+    echo "Missing or ambiguous immutable digest for ${remote}:${chart_version}" >&2
+    exit 1
+  }
 
-  if ! printf '%s\n' "${remote_output}" | grep -Eiq '(^Error: .*(not found|manifest unknown)|(^|[[:space:]])manifest unknown([[:space:][:punct:]]|$))'; then
-    echo "Failed to inspect ${remote}" >&2
-    printf '%s\n' "${remote_output}" >&2
-    exit "${remote_status}"
-  fi
+  # Authenticate the manifest and the actual chart layer before carrying its
+  # digest forward to the signing step.
+  rm -f -- "${work_dir}/manifest.json" "${work_dir}/chart.tgz"
+  oras manifest fetch --output "${work_dir}/manifest.json" "${docker_remote}@${digest}"
+  [ "sha256:$(package_digest "${work_dir}/manifest.json")" = "${digest}" ] || {
+    echo "Chart manifest digest differs from the publication digest" >&2
+    exit 1
+  }
+  layer_digest="$(jq -er '
+    [.layers[] | select(.mediaType == "application/vnd.cncf.helm.chart.content.v1.tar+gzip") | .digest] |
+    if length == 1 then .[0] else error("missing or duplicate chart layers") end
+  ' "${work_dir}/manifest.json")"
+  [[ "${layer_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+    echo "Invalid chart layer digest" >&2
+    exit 1
+  }
+  [ "${layer_digest}" = "sha256:$(package_digest "${chart_package}")" ] || {
+    echo "${chart_name}:${chart_version} exists but its package bytes differ; refusing to sign or replace it" >&2
+    exit 1
+  }
+  oras blob fetch --output "${work_dir}/chart.tgz" "${docker_remote}@${layer_digest}"
+  cmp -s "${chart_package}" "${work_dir}/chart.tgz" || {
+    echo "${chart_name}:${chart_version} chart layer bytes differ from the local package" >&2
+    exit 1
+  }
 
-  helm push "${chart_package}" "${chart_repo}"
-  echo "Published ${chart_package} to ${chart_repo}"
+  jq -cn --arg name "${chart_name}" --arg version "${chart_version}" --arg digest "${digest}" \
+    '{name:$name,version:$version,digest:$digest}' >>"${subjects_file}"
+  echo "Verified ${chart_name}:${chart_version} at ${digest}"
 done
