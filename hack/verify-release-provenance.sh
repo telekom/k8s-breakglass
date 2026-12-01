@@ -207,6 +207,25 @@ ruby -ryaml -e '
 ' "${script_dir}/../.github/workflows/release.yml" >"${test_dir}/branch-check.sh"
 (cd "${test_dir}/repository" && GITHUB_REF_NAME=v1.2.3 bash -e "${test_dir}/branch-check.sh")
 
+git -C "${test_dir}/repository" checkout -q --detach "${release_commit}"
+git -C "${test_dir}/repository" -c commit.gpgsign=false -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit -q --allow-empty -m main-lookalike
+lookalike_commit="$(git -C "${test_dir}/repository" rev-parse HEAD)"
+git -C "${test_dir}/repository" update-ref refs/remotes/origin/main-lookalike "${lookalike_commit}"
+git -C "${test_dir}/repository" checkout -q --detach "${lookalike_commit}"
+git -C "${test_dir}/repository" merge-base --is-ancestor HEAD refs/remotes/origin/main-lookalike || {
+  echo "lookalike fixture is not reachable from origin/main-lookalike" >&2
+  exit 1
+}
+if git -C "${test_dir}/repository" merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+  echo "lookalike fixture is also reachable from exact origin/main" >&2
+  exit 1
+fi
+if (cd "${test_dir}/repository" && GITHUB_REF_NAME=v1.2.3 bash -e "${test_dir}/branch-check.sh"); then
+  echo "tag reachable only from origin/main-lookalike was accepted" >&2
+  exit 1
+fi
+
 if FAKE_REMOTE_MODE=missing FAKE_LOCAL_APP_VERSION=v2.0.0 run_publish >/dev/null 2>&1; then
   echo "release/appVersion mismatch did not fail closed" >&2
   exit 1

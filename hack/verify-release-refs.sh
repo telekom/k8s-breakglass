@@ -82,6 +82,18 @@ if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
   exit 1
 fi
 
+cat >"${test_dir}/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+printf 'Name: %s\nDigest: sha256:%064d\n' "$4" 2
+EOF
+chmod 700 "${test_dir}/bin/docker"
+if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
+  "${test_dir}/values.yaml" "${test_dir}/refs" v0.1.0 "${test_dir}/digests" >/dev/null 2>&1; then
+  echo "registry digest differing from the signed build digest was accepted" >&2
+  exit 1
+fi
+
 cp "${test_dir}/values.yaml" "${test_dir}/wrong-path-values.yaml"
 ruby -pi -e 'gsub("ghcr.io/telekom/k8s-breakglass/utils/workload-debug", "ghcr.io/telekom/k8s-breakglass/workload-debug")' "${test_dir}/wrong-path-values.yaml"
 if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
