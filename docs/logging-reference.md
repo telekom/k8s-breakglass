@@ -1961,7 +1961,7 @@ concatenated message.
 | info | `Configuring separate metrics server for webhooks` | `address`, `secure` | manager.go |
 | info | `Debug session authorizing pod operation (bypassing deny policies)` | `namespace`†, `operation`, `pod`†, `session`† | authorize_helpers.go |
 | info | `Debug session pod operation allowed` | `operation`, `pod`†, `role`, `session`†, `user`† | controller.go |
-| info | `Direct session creation limited to the breakglass service identity and cluster administrators` | `serviceIdentity` | manager.go |
+| info | `Direct session creation requires the session creator RBAC verb` | `verb` | manager.go |
 | info | `Failed to get REST config for standard RBAC check; using legacy fallback` | `error`† | authorize_helpers.go |
 | info | `Final accepted impersonated group` | `cluster`, `impersonationGroup`†, `session`†, `sessionGroup`†, `username`† | authorize_helpers.go |
 | info | `Impersonation DENIED` | `cluster`, `mode`, `reason`†, `requestor`†, `requestorUID`†, `source`, `verb`, `verbKind` | authorize_impersonation.go |

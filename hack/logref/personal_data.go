@@ -237,7 +237,7 @@ var notPersonal = strings.Fields(`
 	sasl_enabled scheduledStartTime scheduledStartTimeISO scheduledTimeLocal scheduledTimeUTC scope
 	score second secondsInFuture secret secretCreation secretKey secretName secretNamespace secure
 	selectedBindingRef selectedOption selectedSchedulingOption selectorString server serverVersion
-	serviceAccount serviceIdentity serviceName sessionCount sessionGroupCount sessionIDPs sessions
+	serviceAccount serviceName sessionCount sessionGroupCount sessionIDPs sessions
 	sessionsWithMismatch sink sinks skipReason source stack state states stats_interval status
 	status_code strippedGroupCount subgroupCount subgroupIndex subject subjectCN subjectLength
 	subresource success_threshold successCount syncStatus target_host target_scheme template
