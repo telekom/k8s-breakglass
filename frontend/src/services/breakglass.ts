@@ -513,10 +513,15 @@ export default class BreakglassService {
             name: p.metadata?.name || p.name || p.spec?.grantedGroup || p.group || "",
             creationTimestamp: (p.metadata?.creationTimestamp as string) || "",
           },
-          spec: { grantedGroup: p.spec?.grantedGroup || p.group, cluster: p.spec?.cluster || p.cluster },
+          spec: {
+            grantedGroup: p.spec?.grantedGroup || p.group,
+            cluster: p.spec?.cluster || p.cluster,
+            scheduledStartTime: p.spec?.scheduledStartTime,
+          },
           status: {
             expiresAt: p.status?.expiresAt || String(p.expiry),
             state: p.status?.state,
+            timeoutAt: p.status?.timeoutAt,
           },
         };
       }

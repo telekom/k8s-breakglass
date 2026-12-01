@@ -170,6 +170,38 @@ describe("BreakglassCard cluster picker", () => {
     expect(wrapper.find('[data-testid="withdraw-button"]').exists()).toBe(false);
   });
 
+  it("shows an approved scheduled session as scheduled and offers cancel instead of withdraw", async () => {
+    const now = Date.parse("2026-12-01T00:00:00Z");
+    const scheduled = makeBreakglass({
+      cluster: "prod-a",
+      sessionPending: {
+        metadata: { name: "scheduled-a" },
+        spec: { cluster: "prod-a", grantedGroup: "admin-group", scheduledStartTime: "2026-12-01T01:00:00Z" },
+        status: { state: "WaitingForScheduledTime" },
+      },
+    });
+    const wrapper = mount(BreakglassCard, {
+      props: {
+        breakglass: makeBreakglass({ cluster: "", clusterOptions: ["prod-a"], clusterTargets: [scheduled] }),
+        time: now,
+      },
+      global: { stubs: SCALE_STUBS },
+    });
+    wrapper
+      .get('[data-testid="cluster-select"]')
+      .element.dispatchEvent(new CustomEvent("scale-change", { bubbles: true, detail: { value: "prod-a" } }));
+    await nextTick();
+
+    expect(wrapper.text()).toContain("Scheduled session");
+    expect(wrapper.text()).toContain("Approved; starts in");
+    expect(wrapper.text()).not.toContain("Awaiting approver");
+    expect(wrapper.text()).not.toContain("Pending request");
+    // The backend rejects withdraw for approved sessions; drop cancels them.
+    expect(wrapper.find('[data-testid="withdraw-button"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="drop-button"]').trigger("click");
+    expect(wrapper.emitted("drop")?.[0]).toEqual([scheduled]);
+  });
+
   it("preserves the selected cluster on refresh only while it remains available", async () => {
     const wrapper = await openPicker(["prod-a", "prod-b"]);
     wrapper
