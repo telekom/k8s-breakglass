@@ -585,7 +585,8 @@ spec:
       enabled: false
     podCopy:
       enabled: true
-      targetNamespace: debug-copies
+      # This must match the source namespace.
+      targetNamespace: example-workload
       labels:
         debug-copy: "true"
         managed-by: breakglass

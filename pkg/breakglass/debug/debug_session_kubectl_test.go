@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -737,6 +738,18 @@ func TestKubectlDebugHandler_isImageAllowed(t *testing.T) {
 	}
 }
 
+func TestKubectlDebugHandler_DigestGlobSuffixEnforced(t *testing.T) {
+	handler := &KubectlDebugHandler{}
+	digest := strings.Repeat("b", 64)
+	matchingDigest := strings.Repeat("b", 60) + "aaaa"
+	pattern := "busybox@sha256:*aaaa"
+
+	assert.False(t, handler.isImageAllowed("busybox@sha256:"+digest, []string{pattern}))
+	assert.True(t, handler.isImageAllowed("busybox@sha256:"+matchingDigest, []string{pattern}))
+	assert.True(t, handler.isImageAllowed("busybox@sha256:"+digest, []string{"busybox@sha256:*"}))
+	assert.True(t, handler.isImageAllowed("busybox@sha256:"+digest, []string{"busybox@sha256:" + digest}))
+}
+
 func TestKubectlDebugHandler_hasImageDigest(t *testing.T) {
 	handler := &KubectlDebugHandler{}
 
@@ -1112,6 +1125,54 @@ func TestKubectlDebugHandler_InjectEphemeralContainerSecurityContextFence(t *tes
 	}
 }
 
+func TestKubectlDebugHandler_InjectEphemeralContainerDefaultsPrivilegeEscalation(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		requested       *corev1.SecurityContext
+		template        *corev1.SecurityContext
+		allowPrivileged bool
+	}{
+		{name: "both contexts omitted"},
+		{name: "request omits field", requested: &corev1.SecurityContext{ReadOnlyRootFilesystem: boolPtr(true)}},
+		{name: "template omits field", template: &corev1.SecurityContext{RunAsNonRoot: boolPtr(true)}},
+		{name: "privileged policy preserves omission", allowPrivileged: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scheme := newKubectlTestScheme()
+			session := newEphemeralOperationTestSession()
+			session.Status.ResolvedTemplate.KubectlDebug.EphemeralContainers.SecurityContext = test.template
+			session.Status.ResolvedTemplate.KubectlDebug.EphemeralContainers.AllowPrivileged = test.allowPrivileged
+			requestBefore := test.requested.DeepCopy()
+			target := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default", UID: "target-uid"},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app:v1"}}},
+			}).WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, cl ctrlclient.Client, _ string, obj ctrlclient.Object, _ ...ctrlclient.SubResourceUpdateOption) error {
+				return cl.Update(ctx, obj)
+			}}).Build()
+			hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).Build()
+			handler := newTestKubectlDebugHandler(hub, &mockClientProvider{clients: map[string]ctrlclient.Client{"test-cluster": target}})
+
+			err := handler.InjectEphemeralContainer(context.Background(), session, "default", "target", "debugger", "busybox:latest", nil, test.requested, "test-user@example.com")
+			require.NoError(t, err)
+			stored := &corev1.Pod{}
+			require.NoError(t, target.Get(context.Background(), ctrlclient.ObjectKey{Name: "target", Namespace: "default"}, stored))
+			require.Len(t, stored.Spec.EphemeralContainers, 1)
+			securityContext := stored.Spec.EphemeralContainers[0].SecurityContext
+			assert.Equal(t, requestBefore, test.requested)
+			if test.allowPrivileged {
+				assert.Nil(t, securityContext)
+				return
+			}
+			require.NotNil(t, securityContext)
+			require.NotNil(t, securityContext.AllowPrivilegeEscalation)
+			assert.False(t, *securityContext.AllowPrivilegeEscalation)
+			require.NoError(t, handler.InjectEphemeralContainer(context.Background(), session, "default", "target", "debugger", "busybox:latest", nil, test.requested, "test-user@example.com"))
+			require.NoError(t, target.Get(context.Background(), ctrlclient.ObjectKey{Name: "target", Namespace: "default"}, stored))
+			require.Len(t, stored.Spec.EphemeralContainers, 1)
+		})
+	}
+}
+
 func TestEffectiveEphemeralSecurityContext(t *testing.T) {
 	requested := &corev1.SecurityContext{
 		RunAsUser:              ptrInt64Value(0),
@@ -1193,7 +1254,7 @@ func TestKubectlDebugHandler_InjectEphemeralContainerTemplateSecurityContext(t *
 			}
 			require.NoError(t, err)
 			require.Len(t, storedPod.Spec.EphemeralContainers, 1)
-			assert.Equal(t, &corev1.SecurityContext{RunAsUser: ptrInt64Value(0), ReadOnlyRootFilesystem: boolPtr(true)},
+			assert.Equal(t, &corev1.SecurityContext{RunAsUser: ptrInt64Value(0), ReadOnlyRootFilesystem: boolPtr(true), AllowPrivilegeEscalation: boolPtr(false)},
 				storedPod.Spec.EphemeralContainers[0].SecurityContext)
 		})
 	}
@@ -2679,7 +2740,7 @@ func TestKubectlDebugHandler_PrivilegedWritesFenceClusterConfig(t *testing.T) {
 								Mode: breakglassv1alpha1.DebugSessionModeKubectlDebug, TargetNamespace: "breakglass-debug",
 								KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{
 									EphemeralContainers: &breakglassv1alpha1.EphemeralContainersConfig{Enabled: true},
-									PodCopy:             &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "debug-copies"},
+									PodCopy:             &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "production"},
 									NodeDebug:           &breakglassv1alpha1.NodeDebugConfig{Enabled: true},
 								},
 							},
@@ -2811,6 +2872,91 @@ func TestCreateNodeDebugPodRefencesNamespaceBeforePolicyExceptionRetry(t *testin
 	assert.Equal(t, 1, creates, "a replaced debug namespace must stop the admission retry before another create")
 }
 
+func TestKubectlDebugHandler_CreatePodCopyNamespaceBoundary(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		source      string
+		destination string
+		wantAllowed bool
+	}{
+		{name: "default destination is cross namespace", source: "production"},
+		{name: "explicit cross namespace", source: "production", destination: "debug-copies"},
+		{name: "explicit same namespace", source: "production", destination: "production", wantAllowed: true},
+		{name: "default destination is same namespace", source: "debug-copies", wantAllowed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := newKubectlTestScheme()
+			session := newEphemeralOperationTestSession()
+			session.Status.ResolvedTemplate.KubectlDebug.PodCopy = &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: test.destination}
+			source := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: test.source, UID: "source-uid"},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app:v1"}}},
+			}
+			creates, otherMutations := 0, 0
+			target := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: "production-uid"}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: "debug-copies-uid"}},
+			).WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+					creates++
+					return cl.Create(ctx, obj, opts...)
+				},
+				Update: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.UpdateOption) error {
+					otherMutations++
+					return cl.Update(ctx, obj, opts...)
+				},
+				Patch: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+					otherMutations++
+					return cl.Patch(ctx, obj, patch, opts...)
+				},
+				Delete: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.DeleteOption) error {
+					otherMutations++
+					return cl.Delete(ctx, obj, opts...)
+				},
+			}).Build()
+			statusWrites := 0
+			hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).
+				WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, cl ctrlclient.Client, subresource string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
+					statusWrites++
+					return cl.SubResource(subresource).Patch(ctx, obj, patch, opts...)
+				}}).Build()
+			handler := newTestKubectlDebugHandler(hub, &mockClientProvider{clients: map[string]ctrlclient.Client{"test-cluster": target}})
+
+			sessionKey := ctrlclient.ObjectKeyFromObject(session)
+			before := &breakglassv1alpha1.DebugSession{}
+			require.NoError(t, hub.Get(ctx, sessionKey, before))
+			pod, err := handler.CreatePodCopy(ctx, session, test.source, "app", "", "test-user@example.com")
+			if test.wantAllowed {
+				require.NoError(t, err)
+				require.NotNil(t, pod)
+				assert.Equal(t, test.source, pod.Namespace)
+				assert.Equal(t, 1, creates)
+				stored := &corev1.Pod{}
+				require.NoError(t, target.Get(ctx, ctrlclient.ObjectKeyFromObject(pod), stored))
+				assert.Equal(t, source.Spec.Containers, stored.Spec.Containers)
+				return
+			}
+			assert.Error(t, err)
+			var operationErr *kubectlDebugOperationError
+			require.ErrorAs(t, err, &operationErr)
+			assert.Equal(t, kubectlDebugOperationErrorPolicy, operationErr.kind)
+			assert.Nil(t, pod)
+			assert.Zero(t, creates)
+			assert.Zero(t, otherMutations)
+			assert.Zero(t, statusWrites)
+			pods := &corev1.PodList{}
+			require.NoError(t, target.List(ctx, pods))
+			require.Len(t, pods.Items, 1)
+			assert.Equal(t, "app", pods.Items[0].Name)
+			assert.Equal(t, source.Spec, pods.Items[0].Spec)
+			storedSession := &breakglassv1alpha1.DebugSession{}
+			require.NoError(t, hub.Get(ctx, sessionKey, storedSession))
+			assert.Equal(t, before.Status, storedSession.Status)
+		})
+	}
+}
+
 func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 	scheme := newKubectlTestScheme()
 
@@ -2825,6 +2971,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 	productionNs := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "production",
+			UID:  "production-uid",
 		},
 	}
 
@@ -2867,7 +3014,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 				KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{
 					PodCopy: &breakglassv1alpha1.PodCopyConfig{
 						Enabled:         true,
-						TargetNamespace: "debug-copies",
+						TargetNamespace: "production",
 						TTL:             "1h",
 					},
 				},
@@ -2907,7 +3054,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotNil(t, pod)
 		assert.Contains(t, pod.Name, "debug-copy-app-pod")
-		assert.Equal(t, "debug-copies", pod.Namespace)
+		assert.Equal(t, "production", pod.Namespace)
 		assert.Equal(t, corev1.RestartPolicyNever, pod.Spec.RestartPolicy)
 
 		// Should have original container + debug container
@@ -2972,7 +3119,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 		assert.Contains(t, err.Error(), "not enabled")
 	})
 
-	t.Run("target namespace missing", func(t *testing.T) {
+	t.Run("different target namespace denied even if missing", func(t *testing.T) {
 		sessionWithMissingNs := testSession.DeepCopy()
 		sessionWithMissingNs.Status.ResolvedTemplate.KubectlDebug.PodCopy.TargetNamespace = "missing-namespace"
 		missingNsHub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sessionWithMissingNs).
@@ -2989,7 +3136,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 		)
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "does not exist")
+		assert.Contains(t, err.Error(), "must remain in source namespace")
 	})
 
 	t.Run("namespace allowed passes validation", func(t *testing.T) {
@@ -3076,6 +3223,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 		labeledNs := &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:   "production",
+				UID:    "production-uid",
 				Labels: map[string]string{"env": "prod"},
 			},
 		}
@@ -3200,7 +3348,7 @@ func TestKubectlDebugHandler_CreatePodCopy(t *testing.T) {
 func TestKubectlDebugHandler_CreatePodCopyDropsSourceEphemeralContainers(t *testing.T) {
 	scheme := newKubectlTestScheme()
 	targetNs := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: "debug-copies-uid"}}
-	sourceNs := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production"}}
+	sourceNs := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: "production-uid"}}
 	sourcePod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "app-pod", Namespace: "production", UID: "pod-app-uid"},
 		Spec: corev1.PodSpec{
@@ -3223,7 +3371,7 @@ func TestKubectlDebugHandler_CreatePodCopyDropsSourceEphemeralContainers(t *test
 			ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{
 				Mode: breakglassv1alpha1.DebugSessionModeKubectlDebug,
 				KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{
-					PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "debug-copies", TTL: "1h"},
+					PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "production", TTL: "1h"},
 				},
 			},
 		},
@@ -3258,7 +3406,7 @@ func TestKubectlDebugHandler_CreatePodCopyPreservesLiveStatusFromStaleSession(t 
 		WithScheme(scheme).
 		WithObjects(
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: "debug-copies-uid"}},
-			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: "production-uid"}},
 			&corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "app-pod",
@@ -3303,7 +3451,7 @@ func TestKubectlDebugHandler_CreatePodCopyPreservesLiveStatusFromStaleSession(t 
 				KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{
 					PodCopy: &breakglassv1alpha1.PodCopyConfig{
 						Enabled:         true,
-						TargetNamespace: "debug-copies",
+						TargetNamespace: "production",
 						TTL:             "1h",
 					},
 				},
@@ -3340,7 +3488,7 @@ func TestKubectlDebugHandler_CreatePodCopyPreservesLiveStatusFromStaleSession(t 
 	require.Len(t, stored.Status.KubectlDebugStatus.CopiedPods, 1)
 	assert.Equal(t, pod.Name, stored.Status.KubectlDebugStatus.CopiedPods[0].CopyName)
 	assert.Contains(t, stored.Status.AllowedPods, breakglassv1alpha1.AllowedPodRef{
-		Namespace: "debug-copies",
+		Namespace: "production",
 		Name:      pod.Name,
 		UID:       string(pod.UID),
 		Ready:     false,
@@ -3361,7 +3509,7 @@ func TestPodCopyPostCreateFenceRollsBackBeforeStatusPatch(t *testing.T) {
 					ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{
 						Mode:         breakglassv1alpha1.DebugSessionModeKubectlDebug,
 						Constraints:  &breakglassv1alpha1.DebugSessionConstraints{IdleTimeout: "1m"},
-						KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "debug-copies"}},
+						KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "production"}},
 					},
 				},
 			}
@@ -3403,8 +3551,9 @@ func TestPodCopyPostCreateFenceRollsBackBeforeStatusPatch(t *testing.T) {
 			require.Equal(t, 1, creates)
 			require.Zero(t, patches)
 			pods := &corev1.PodList{}
-			require.NoError(t, target.List(t.Context(), pods, ctrlclient.InNamespace("debug-copies")))
-			require.Empty(t, pods.Items)
+			require.NoError(t, target.List(t.Context(), pods, ctrlclient.InNamespace("production")))
+			require.Len(t, pods.Items, 1)
+			assert.Equal(t, "app", pods.Items[0].Name)
 			require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(session), session))
 			require.Empty(t, session.Status.AllowedPods)
 			require.Nil(t, session.Status.KubectlDebugStatus)
@@ -3433,7 +3582,7 @@ func TestKubectlDebugHandler_CreatePodCopyFailsClosedOnDestinationNamespaceUID(t
 					ExpiresAt: &expiresAt,
 					ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{
 						Mode:         breakglassv1alpha1.DebugSessionModeKubectlDebug,
-						KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "debug-copies"}},
+						KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "production"}},
 					},
 				},
 			}
@@ -3442,17 +3591,16 @@ func TestKubectlDebugHandler_CreatePodCopyFailsClosedOnDestinationNamespaceUID(t
 			destinationReads := 0
 			creates := 0
 			targetClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: "production-uid"}},
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: scenario.initialUID}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: scenario.initialUID}},
 				&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "production", UID: "source-pod-uid"}},
 			).WithInterceptorFuncs(interceptor.Funcs{
 				Get: func(ctx context.Context, cl ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
 					if err := cl.Get(ctx, key, obj, opts...); err != nil {
 						return err
 					}
-					if ns, ok := obj.(*corev1.Namespace); ok && key.Name == "debug-copies" {
+					if ns, ok := obj.(*corev1.Namespace); ok && key.Name == "production" {
 						destinationReads++
-						if destinationReads > 1 {
+						if destinationReads > 3 {
 							ns.UID = scenario.freshUID
 						}
 					}
@@ -3870,7 +4018,7 @@ func TestKubectlDebugHandler_FinalMutationFencePreventsPrivilegedCreates(t *test
 					Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "debugger@example.com", Role: breakglassv1alpha1.ParticipantRoleParticipant}},
 					ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{
 						Mode:         breakglassv1alpha1.DebugSessionModeKubectlDebug,
-						KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "debug-copies"}},
+						KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "production"}},
 					},
 				},
 			}
@@ -3894,7 +4042,7 @@ func TestKubectlDebugHandler_FinalMutationFencePreventsPrivilegedCreates(t *test
 			creates := 0
 			podReads := 0
 			targetClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production"}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: "production-uid"}},
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: "debug-copies-uid"}},
 				&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "production", UID: "source-pod-uid"}},
 			).WithInterceptorFuncs(interceptor.Funcs{
@@ -3920,6 +4068,7 @@ func TestKubectlDebugHandler_FinalMutationFencePreventsPrivilegedCreates(t *test
 			copyPod, err := handler.CreatePodCopy(context.Background(), session.DeepCopy(), "production", "app", "busybox:stable", "debugger@example.com")
 			assert.Error(t, err)
 			assert.Nil(t, copyPod)
+			assert.True(t, mutationApplied, "the final session fence must be reached")
 			assert.Zero(t, creates, "a revoked or expired session must not create a Pod copy")
 		})
 
@@ -4545,23 +4694,22 @@ func TestCreatePodCopy_StatusFailureDeletesOrphan(t *testing.T) {
 				Mode: breakglassv1alpha1.DebugSessionModeKubectlDebug,
 				KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{
 					PodCopy: &breakglassv1alpha1.PodCopyConfig{
-						Enabled: true,
-						TTL:     "1h",
+						Enabled:         true,
+						TargetNamespace: "default",
+						TTL:             "1h",
 					},
 				},
 			},
 		},
 	}
 
-	// The pod-copy path resolves namespace labels and requires the target
-	// namespace to exist, so both namespaces must be seeded for the test to reach
-	// the create at all.
-	sourceNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
-	copiesNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: "debug-copies-uid"}}
+	sourceNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "default-uid"}}
+	creates := 0
 	targetClient := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(originalPod, sourceNS, copiesNS).
+		WithObjects(originalPod, sourceNS).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, cl ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				creates++
 				obj.SetUID("copy-uid")
 				return cl.Create(ctx, obj, opts...)
 			},
@@ -4585,8 +4733,9 @@ func TestCreatePodCopy_StatusFailureDeletesOrphan(t *testing.T) {
 	})
 
 	copyPod, err := handler.CreatePodCopy(context.Background(), session, "default", "app-pod", "busybox:latest", "user@example.com")
-	require.Error(t, err)
+	require.ErrorIs(t, err, statusErr)
 	assert.Nil(t, copyPod)
+	assert.Equal(t, 1, creates)
 
 	var pods corev1.PodList
 	require.NoError(t, targetClient.List(context.Background(), &pods))

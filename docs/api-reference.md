@@ -1669,6 +1669,10 @@ sample values intentionally: the provider must select the image, entrypoint, and
 security context from its approved profile rather than accepting arbitrary values
 from the caller.
 
+For templates with `allowPrivileged: false`, template security-context
+overrides are applied first; an effective omitted `allowPrivilegeEscalation`
+is set to `false`, and an effective `true` is rejected.
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `namespace` | string | Yes | Target pod's namespace |
@@ -1701,6 +1705,9 @@ POST /api/debugSessions/:name/createPodCopy
 ```
 
 Creates a copy of an existing pod for debugging. The original pod is not modified.
+The configured `podCopy.targetNamespace` must equal the source pod namespace.
+The default target `debug-copies` permits only copies of pods in that namespace;
+other requests return 403 rather than being redirected.
 
 **Request body fields:**
 
@@ -1732,7 +1739,7 @@ infinity` command.
 
 **Error Responses:**
 - `400 Bad Request` - Invalid request or pod copy not enabled
-- `403 Forbidden` - Session not active or namespace not allowed
+- `403 Forbidden` - Session not active, namespace not allowed, or copy target differs from source namespace
 - `404 Not Found` - Session or target pod not found
 
 ### Create Node Debug Pod

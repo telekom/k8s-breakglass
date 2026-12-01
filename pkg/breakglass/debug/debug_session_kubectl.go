@@ -1161,6 +1161,19 @@ func (h *KubectlDebugHandler) InjectEphemeralContainer(
 	if err := validateEphemeralContainerSecurityContext(securityContext, ecPolicy); err != nil {
 		return err
 	}
+	// A completed pre-upgrade intent remains an idempotent retry, not a new injection.
+	if recovered := findMatchingEphemeralOperation(&ds.Status, namespace, podName, pod.UID, containerName, image, command, securityContext); recovered != nil && recovered.State == breakglassv1alpha1.KubectlDebugOperationCompleted {
+		return nil
+	}
+	if !ecPolicy.AllowPrivileged && (securityContext == nil || securityContext.AllowPrivilegeEscalation == nil) {
+		if securityContext == nil {
+			securityContext = &corev1.SecurityContext{}
+		} else {
+			securityContext = securityContext.DeepCopy()
+		}
+		allowPrivilegeEscalation := false
+		securityContext.AllowPrivilegeEscalation = &allowPrivilegeEscalation
+	}
 	// Create ephemeral container spec
 	ephemeralContainer := desiredEphemeralContainerForIntent(containerName, image, command, securityContext)
 	if recovered := findMatchingEphemeralOperation(
@@ -1360,6 +1373,9 @@ func (h *KubectlDebugHandler) CreatePodCopy(
 	targetNs := pc.TargetNamespace
 	if targetNs == "" {
 		targetNs = "debug-copies"
+	}
+	if targetNs != originalNamespace {
+		return nil, kubectlDebugPolicyErrorf("pod copies must remain in source namespace %s", originalNamespace)
 	}
 
 	// Ensure target namespace exists
@@ -2106,14 +2122,6 @@ func (h *KubectlDebugHandler) isImageAllowed(image string, allowed []string) boo
 	}
 
 	for _, pattern := range allowed {
-		// Handle digest patterns (image@sha256:*)
-		if strings.Contains(pattern, "@sha256:*") {
-			base := strings.Split(pattern, "@")[0]
-			if strings.HasPrefix(image, base+"@sha256:") {
-				return true
-			}
-		}
-
 		// Standard glob matching
 		if matched, _ := filepath.Match(pattern, image); matched {
 			return true

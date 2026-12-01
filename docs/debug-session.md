@@ -102,6 +102,7 @@ kubectlDebug:
     enabled: true
   podCopy:
     enabled: true
+    targetNamespace: default
 ```
 
 **Use cases:**
@@ -1457,8 +1458,10 @@ kubectlDebug:
 
 `allowedImages` entries are exact image references or explicit glob patterns.
 Prefer one reviewed digest per template and set `requireImageDigest: true`.
-When `allowPrivileged` is `false`, requests with
-`securityContext.privileged: true` are rejected. The template's allowlist is
+When `allowPrivileged` is `false`, an effective security context with
+`privileged: true` or `allowPrivilegeEscalation: true` is rejected, and an
+omitted `allowPrivilegeEscalation` is set to `false` on newly injected
+containers. The template's allowlist is
 not a reason to expose image or command selection to an untrusted caller.
 
 #### Template security context
@@ -1475,6 +1478,7 @@ kubectlDebug:
       readOnlyRootFilesystem: true
   podCopy:
     enabled: true
+    targetNamespace: default
     securityContext:
       readOnlyRootFilesystem: true
       runAsNonRoot: true
@@ -1503,10 +1507,10 @@ kubectlDebug:
   host process settings here; every other field is applied as written and is
   the template author's responsibility.
 
-Both fields are optional. When they are unset, the behavior is unchanged. To
-roll back, remove the field from the template; new requests then use the
-previous behavior. Already injected ephemeral containers and existing copies
-keep the security context they were created with.
+Both fields are optional. Removing a template security context stops its
+overrides, but the non-privileged ephemeral-container default above still
+applies. Already injected ephemeral containers and existing copies keep the
+security context they were created with.
 
 #### Namespace Filtering with Labels
 
@@ -1577,11 +1581,19 @@ Allow creating debug copies of pods:
 kubectlDebug:
   podCopy:
     enabled: true
-    targetNamespace: debug-copies
+    targetNamespace: production
     labels:
       debug-copy: "true"
     ttl: "2h"
 ```
+
+Pod copies are permitted only when `targetNamespace` equals the source pod's
+namespace. Configure a separate template for each source namespace as needed.
+The existing default is `debug-copies`; requests for pods elsewhere therefore
+return 403 until the template explicitly selects their namespace. This is a
+breaking change for cross-namespace copies; they are not redirected. Copies
+retain the source pod specification and can run its workloads in that namespace.
+Use target-cluster admission and namespace policy to constrain them.
 
 ## Session Constraints
 
@@ -2043,7 +2055,8 @@ admission; this page intentionally provides no free-form request example.
 
 **POST** `/api/debugSessions/{name}/createPodCopy`
 
-Create a copy of an existing pod for debugging without affecting the original.
+Create a copy of an existing pod for debugging without modifying the original.
+The configured copy target must be the same namespace as the source pod.
 
 The wire request identifies the source namespace/pod and may carry a debug
 image. The image, if used, must come from an administrator-owned,
@@ -2218,6 +2231,7 @@ spec:
         hostPID: true
     podCopy:
       enabled: true
+      targetNamespace: default
       ttl: "1h"
   allowed:
     groups:
