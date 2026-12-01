@@ -29,9 +29,12 @@ digest before publication.
 2. Run as UID/GID 65532 with `allowPrivilegeEscalation: false`, a read-only
    root filesystem, `RuntimeDefault` seccomp, and all capabilities dropped.
 3. Run `storage-diagnostics mounted-volume --dry-run ...` and confirm the
-   bounds. A real run writes a temporary file to the target filesystem.
+   bounds. A real run writes an anonymous file on the target filesystem.
+   It requires `openat2`, `/proc/self/fd`, and writable `O_TMPFILE` support;
+   use dry-run only if the mount does not support real checks.
 4. Retrieve the private mode-0600 report through an authorized same-UID
-   collector. Confirm no `.storage-debug-fio.*` or `.storage-report.*` remains.
+   collector. The checks leave no named scratch entries; confirm no
+   `.storage-report.*` remains in the report directory.
 5. Remove the DebugSession and verify the Pod, ServiceAccount, NetworkPolicy,
    and any PolicyException are absent.
 

@@ -38,11 +38,19 @@ storage-diagnostics mounted-volume \
 ```
 
 The mounted-volume operation runs as UID/GID 65532, needs no Linux capability,
-and needs no network. It creates a private random scratch file, removes it on
-all normal exit paths, refuses symlink traversal and existing report paths,
-and emits a deterministic `storage-debug/v1` report. Use `--dry-run` for a
-read-only volume. A real performance test writes to the selected filesystem;
-obtain the data owner's approval before targeting production data.
+and needs no network. It opens the test directory without following symlinks,
+creates an anonymous scratch file on that filesystem, and passes its descriptor
+to fio and ioping. Closing the descriptors releases the file; neither tool
+creates a named scratch entry on the volume. A real run requires Linux 5.6+
+with `openat2` allowed, usable `/proc/self/fd`, and a writable filesystem that
+supports `O_TMPFILE` (for example ext4, XFS or tmpfs). Unsupported mounts fail
+without a named-file fallback. Use `--dry-run` on read-only or unsupported
+volumes. fio writes real data into a pre-sized sparse file. The size limit
+bounds the file footprint, not cumulative writes during the timed run.
+ioping reads that same file and may sample unwritten regions if fio did not
+fill it.
+Obtain the data owner's approval before testing production storage. The
+deterministic `storage-debug/v1` report refuses to overwrite an existing report.
 
 ## Cluster-operation usage
 

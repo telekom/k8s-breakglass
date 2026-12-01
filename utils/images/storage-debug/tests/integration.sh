@@ -180,7 +180,8 @@ read_report() {
 printf '%s\n' 'checking actual attached-volume fio and ioping behavior'
 dry_run=$(run_readonly_storage --path /scratch --size-mb 1 --runtime-seconds 1 \
     --ioping-count 1 --dry-run)
-printf '%s\n' "$dry_run" | grep -F 'schema_version=storage-debug/v1' >/dev/null
+printf '%s\n' "$dry_run" | grep -Fx 'schema_version=storage-debug/v1' >/dev/null
+printf '%s\n' "$dry_run" | grep -F -- '--filename=/proc/self/fd/3' >/dev/null
 if run_readonly_storage --path /scratch --size-mb 1 --runtime-seconds 1 --ioping-count 1 \
     >/dev/null 2>&1; then
     fail 'read-write test unexpectedly succeeded on a read-only mount'
@@ -195,8 +196,9 @@ run_storage --path /scratch --size-mb 1 --runtime-seconds 1 --ioping-count 1 \
     --output /reports/storage-report.txt >/dev/null
 read_report "grep -Fx 'overall_status=pass' /reports/storage-report.txt"
 read_report "test \"\$(stat -c '%a' /reports/storage-report.txt)\" = 600"
-[ -e "$storage/sentinel" ] || fail 'pre-existing attached-volume file disappeared'
-for candidate in "$storage"/.storage-debug-fio.* "$reports"/.storage-report.*; do
+[ "$(ls -A "$storage")" = sentinel ] || fail 'test changed attached-volume directory entries'
+grep -Fx 'preserve this pre-existing file' "$storage/sentinel" >/dev/null
+for candidate in "$reports"/.storage-report.*; do
     [ -e "$candidate" ] || continue
     fail "temporary artifact remains: $candidate"
 done

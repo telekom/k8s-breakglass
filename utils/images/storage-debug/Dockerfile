@@ -41,6 +41,10 @@ RUN set -eux; \
     awk 'NR == FNR { tracked[$1] = $2; next } ($1 == "dep" || $1 == "mod") && tracked[$2] != $3 { print "linked " $2 " " $3 " differs from kubestr/go.mod"; bad = 1 } END { exit bad }' \
         /tmp/tracked-modules /out/kubestr-build-info
 
+COPY kubestr/scratch-probe/ /src/tools/scratch-probe/
+RUN GOARCH="$(go env GOHOSTARCH)" go test -mod=readonly ./scratch-probe \
+    && go build -mod=readonly -trimpath -ldflags='-s -w' -o /out/storage-scratch-probe ./scratch-probe
+
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 ARG VERSION=dev
@@ -77,6 +81,7 @@ RUN apk upgrade --no-cache \
     && install -d -o root -g root /usr/share/breakglass/runbooks/upstream/storage-diagnostics
 
 COPY --from=kubestr-builder /out/kubestr /usr/libexec/storage-debug/kubestr
+COPY --from=kubestr-builder /out/storage-scratch-probe /usr/local/libexec/storage-debug/storage-scratch-probe
 COPY --from=kubestr-builder /out/kubestr-build-info /usr/share/breakglass/kubestr-build-info
 COPY --chmod=0755 bin/storage-report bin/storage-diagnostics /usr/local/bin/
 COPY --chmod=0644 motd /etc/motd
