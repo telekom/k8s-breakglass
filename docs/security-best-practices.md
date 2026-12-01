@@ -8,10 +8,15 @@ Ordinary users request and approve sessions through the authenticated REST API.
 The API derives their identity from verified tokens and applies requester,
 approver, and session policies. Kubernetes RBAC is a separate boundary:
 permission to create or modify session CRs or their status is privileged
-controller or automation authority. Admission validates resource fields; it
-does not bind every declared requester field to the Kubernetes admission caller.
-Do not grant session CR write permissions to ordinary REST users as an
-alternative way to request access.
+controller or automation authority. Admission accepts a new `BreakglassSession`
+or `DebugSession` only from the breakglass service identity (resolved with a
+`SelfSubjectReview` when the webhooks start) or from members of
+`system:masters`. Any other creator is rejected, because requester fields such
+as `spec.user`, `spec.requestedBy` and `spec.userGroups` are supplied by the
+creator and cannot be trusted. When the API and webhooks run as separate
+deployments, they must use the same service account. Do not grant session CR
+write permissions to ordinary REST users as an alternative way to request
+access.
 
 Writers of `IdentityProvider`, `ClusterConfig`, `MailProvider`, `AuditConfig`,
 `DebugSessionTemplate`, `DebugPodTemplate`, bindings, and credential Secrets

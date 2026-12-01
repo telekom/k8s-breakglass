@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 468 | 347 | 375 | 272 | 0 | 0 | 0 |
+| controller | 468 | 348 | 375 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -1961,6 +1961,7 @@ concatenated message.
 | info | `Configuring separate metrics server for webhooks` | `address`, `secure` | manager.go |
 | info | `Debug session authorizing pod operation (bypassing deny policies)` | `namespace`†, `operation`, `pod`†, `session`† | authorize_helpers.go |
 | info | `Debug session pod operation allowed` | `operation`, `pod`†, `role`, `session`†, `user`† | controller.go |
+| info | `Direct session creation limited to the breakglass service identity and cluster administrators` | `serviceIdentity` | manager.go |
 | info | `Failed to get REST config for standard RBAC check; using legacy fallback` | `error`† | authorize_helpers.go |
 | info | `Final accepted impersonated group` | `cluster`, `impersonationGroup`†, `session`†, `sessionGroup`†, `username`† | authorize_helpers.go |
 | info | `Impersonation DENIED` | `cluster`, `mode`, `reason`†, `requestor`†, `requestorUID`†, `source`, `verb`, `verbKind` | authorize_impersonation.go |
