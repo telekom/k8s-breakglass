@@ -596,6 +596,25 @@ func (m *AuxiliaryResourceManager) deployResourceWithFence(
 		Category: auxRes.Category,
 	}
 
+	// A new render must not replace unresolved inventory from an earlier attempt.
+	for _, prior := range session.Status.AuxiliaryResourceStatuses {
+		if prior.Name != auxRes.Name {
+			continue
+		}
+		if !prior.Deleted && prior.CreateOperationID != "" && prior.UID == "" {
+			err := fmt.Errorf("auxiliary resource %s/%s creation outcome is unresolved: recorded UID is unavailable", prior.Namespace, prior.ResourceName)
+			status.Error = err.Error()
+			return status, err
+		}
+		for _, child := range prior.AdditionalResources {
+			if !child.Deleted && child.CreateOperationID != "" && child.UID == "" {
+				err := fmt.Errorf("auxiliary resource %s/%s creation outcome is unresolved: recorded UID is unavailable", child.Namespace, child.ResourceName)
+				status.Error = err.Error()
+				return status, err
+			}
+		}
+	}
+
 	nonEmptyDocs, err := m.renderAuxiliaryDocuments(auxRes, renderCtx)
 	if err != nil {
 		status.Error = err.Error()
@@ -657,7 +676,7 @@ func (m *AuxiliaryResourceManager) deployResourceWithFence(
 
 		_, priorIntent := auxiliaryResourceIdentity(session, auxRes.Name, obj)
 
-		// Create atomically and recover only a resource marked for this session.
+		// Create atomically and recover only a resource with a recorded UID.
 		obj.SetManagedFields(nil)
 		if i == 0 {
 			status.Kind = obj.GetKind()
@@ -869,9 +888,8 @@ func (e *auxiliaryApplyConflict) Error() string { return e.err.Error() }
 func (e *auxiliaryApplyConflict) Unwrap() error { return e.err }
 
 // applyOrRecoverAuxiliaryResource creates unstructured auxiliary resources
-// atomically. Existing objects must belong to this session before native SSA
-// can reconcile them, which prevents concurrent foreign-object adoption while
-// allowing same-session updates.
+// atomically. Existing objects require a recorded UID and matching session and
+// operation markers before native SSA can reconcile them.
 func applyOrRecoverAuxiliaryResource(ctx context.Context, targetClient client.Client, obj *unstructured.Unstructured, session *breakglassv1alpha1.DebugSession, auxiliaryName string) error {
 	// A persisted UID identifies an existing operation outcome. Never recreate
 	// it after cleanup (or external deletion), even if a stale activation passed
@@ -907,7 +925,10 @@ func applyOrRecoverAuxiliaryResource(ctx context.Context, targetClient client.Cl
 	if !recorded {
 		return fmt.Errorf("target resource %s/%s is not the recorded resource for auxiliary %s", obj.GetNamespace(), obj.GetName(), auxiliaryName)
 	}
-	if recordedUID != "" && string(existing.GetUID()) != recordedUID {
+	if recordedUID == "" {
+		return fmt.Errorf("auxiliary resource %s/%s creation outcome is unresolved: recorded UID is unavailable", obj.GetNamespace(), obj.GetName())
+	}
+	if string(existing.GetUID()) != recordedUID {
 		return fmt.Errorf("target resource %s/%s UID does not match recorded auxiliary resource", obj.GetNamespace(), obj.GetName())
 	}
 	if annotations := managedPodAnnotations(existing); annotations != nil {
