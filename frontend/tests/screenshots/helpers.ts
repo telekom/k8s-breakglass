@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { SCREENSHOT_TIME } from "./clock";
 
 export type ThemeMode = "light" | "dark" | "high-contrast" | "high-contrast-dark";
 
@@ -18,6 +19,7 @@ export async function setTheme(page: Page, theme: ThemeMode) {
 }
 
 export async function performMockLogin(page: Page) {
+  await page.clock.setFixedTime(new Date(SCREENSHOT_TIME));
   await page.goto("/");
   await page.waitForLoadState("networkidle");
 

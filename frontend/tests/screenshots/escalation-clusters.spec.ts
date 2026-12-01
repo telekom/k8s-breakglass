@@ -5,6 +5,7 @@
 import { test, expect } from "@playwright/test";
 import { openScaleDropdown, selectScaleDropdownOption, waitForScaleModal } from "../e2e/helpers/scale-components";
 import { performMockLogin, setTheme } from "./helpers";
+import { SCREENSHOT_TIME } from "./clock";
 
 for (const viewport of [
   { name: "desktop", width: 1280, height: 900 },
@@ -13,7 +14,6 @@ for (const viewport of [
   for (const theme of ["light", "dark", "high-contrast", "high-contrast-dark"] as const) {
     test(`cluster states ${viewport.name} ${theme}`, async ({ page }) => {
       await page.setViewportSize(viewport);
-      await page.clock.setFixedTime(new Date("2026-01-01T12:00:00Z"));
       await page.route("**/api/breakglassEscalations*", (route) =>
         route.fulfill({
           json: [
@@ -39,7 +39,10 @@ for (const viewport of [
                 {
                   metadata: { name: "active-b" },
                   spec: { cluster: "prod-b", grantedGroup: "admin" },
-                  status: { state: "Approved", expiresAt: "2026-01-01T13:00:00Z" },
+                  status: {
+                    state: "Approved",
+                    expiresAt: new Date(Date.parse(SCREENSHOT_TIME) + 60 * 60 * 1000).toISOString(),
+                  },
                 },
               ]
             : state?.includes("pending")
@@ -77,6 +80,7 @@ for (const viewport of [
 
       await selectScaleDropdownOption(page, picker, "prod-b");
       await expect(card.getByTestId("drop-button")).toBeVisible();
+      await expect(card).toContainText("1 hour");
       await expect(page).toHaveScreenshot(`${name}-active.png`, { fullPage: true });
       await selectScaleDropdownOption(page, picker, "prod-a");
       await expect(card.getByTestId("withdraw-button")).toBeVisible();

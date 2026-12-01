@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   breakglassEscalations,
   createDebugSession,
@@ -12,6 +13,29 @@ import {
   rejectDebugSession,
   runtimeConfig,
 } from "./data.mjs";
+
+test("fixed mock time produces identical debug fixtures across server starts", () => {
+  const loadFixtures = () =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import { listDebugSessions } from ${JSON.stringify(new URL("./data.mjs", import.meta.url).href)};
+           console.log(JSON.stringify(listDebugSessions()));`,
+        ],
+        { env: { ...process.env, MOCK_API_FIXED_TIME: "2026-01-15T12:00:00.000Z" }, encoding: "utf8" },
+      ),
+    );
+  const first = loadFixtures();
+  assert.deepEqual(loadFixtures(), first);
+  const active = first.sessions.filter((session) => session.state === "Active");
+  assert.ok(active.length > 1);
+  for (const session of active) {
+    assert.equal(session.startsAt, "2026-01-15T11:45:00.000Z");
+  }
+});
 
 test("mock requests preserve omitted, empty and freeform ticket references", () => {
   const omitted = createSessionFromRequest();

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { SCREENSHOT_TIME } from "./tests/screenshots/clock";
 
 const defaultMockApiPort = 8080;
 const parseMockApiPort = (value: string | undefined): number => {
@@ -44,6 +45,8 @@ export default defineConfig({
   use: {
     // Base URL for the frontend
     baseURL: "http://localhost:5173",
+    locale: "en-US",
+    timezoneId: "UTC",
 
     // Collect trace when retrying the failed test
     trace: "on-first-retry",
@@ -81,6 +84,7 @@ export default defineConfig({
       reuseExistingServer,
       env: {
         MOCK_API_PORT: String(mockApiPort),
+        MOCK_API_FIXED_TIME: SCREENSHOT_TIME,
       },
     },
     {
