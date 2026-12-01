@@ -598,8 +598,7 @@ func (wc *WebhookController) listLiveDebugSessionsForAuthorization(ctx context.C
 }
 
 // liveDebugSessionAccess is the final authorization fence for a debug-session
-// allow. It reads the exact candidate through the uncached reader and repeats
-// every identity/state/pod/participant/lease check at one decision instant.
+// allow. It rechecks the exact live session after reading the target Pod.
 func (wc *WebhookController) liveDebugSessionAccess(ctx context.Context, username, issuer, clusterName string, ra *authorizationv1.ResourceAttributes, namespace, name, uid string) (bool, string) {
 	return wc.liveDebugSessionAccessIdentity(ctx, username, issuer, "", true, false, clusterName, ra, namespace, name, uid)
 }
@@ -616,47 +615,46 @@ func (wc *WebhookController) liveDebugSessionAccessIdentity(ctx context.Context,
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	reader := wc.sesManager.Reader()
+	key := client.ObjectKey{Namespace: namespace, Name: name}
 	var ds breakglassv1alpha1.DebugSession
-	if err := wc.sesManager.Reader().Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &ds); err != nil {
+	if err := reader.Get(ctx, key, &ds); err != nil {
 		return false, ""
 	}
-	// The discovery candidate's UID is part of the identity fence. An empty
-	// capture must never degrade into a name-only allow, and a replacement
-	// object with a different UID must be denied.
-	if uid == "" || string(ds.UID) != uid {
-		return false, ""
-	}
-	if !ds.DeletionTimestamp.IsZero() || ds.Status.State != breakglassv1alpha1.DebugSessionStateActive || ds.Spec.Cluster != clusterName {
-		return false, ""
-	}
-	now := time.Now()
-	if ds.Status.ExpiresAt == nil || !now.Before(ds.Status.ExpiresAt.Time) || breakglass.DebugSessionIdleExpired(&ds, now) {
-		return false, ""
-	}
-	podAllowed := false
-	var allowedPodUID string
-	for _, pod := range ds.Status.AllowedPods {
-		if pod.Namespace == ra.Namespace && pod.Name == ra.Name && pod.UID != "" {
-			podAllowed = true
-			allowedPodUID = pod.UID
-			break
-		}
-	}
-	if !podAllowed || (ra.Subresource != "" && !ds.Status.AllowedPodOperations.IsOperationAllowed(ra.Subresource)) {
-		return false, ""
-	}
-	if terminalRecordingRequired(&ds, ra.Subresource) {
+	allowedPodUID := debugSessionAllowedPodUID(&ds, clusterName, ra, uid)
+	if allowedPodUID == "" {
 		return false, ""
 	}
 	targetPod, err := wc.fetchPodFromCluster(ctx, clusterName, ra.Namespace, ra.Name)
 	if err != nil || targetPod == nil || targetPod.UID == "" || string(targetPod.UID) != allowedPodUID {
 		return false, ""
 	}
-	reader := wc.sesManager.Reader()
+
+	// Legacy issuer matching may itself read the API, so resolve it before the
+	// last session read and only reuse results for the same provider name.
+	legacyProviders := make(map[string]bool)
+	if !providerFence {
+		for _, participant := range ds.Status.Participants {
+			if username != "" && participant.KubernetesUsername() == username && participant.LeftAt == nil &&
+				participant.IdentityProviderIssuer == "" && canDebugSessionParticipantAccessPodOperations(participant.Role) {
+				legacyProviders[participant.IdentityProviderName] = debugParticipantIssuerMatches(ctx, reader, participant, issuer)
+			}
+		}
+	}
+	var latest breakglassv1alpha1.DebugSession
+	if err := reader.Get(ctx, key, &latest); err != nil ||
+		debugSessionAllowedPodUID(&latest, clusterName, ra, uid) != string(targetPod.UID) {
+		return false, ""
+	}
+	ds = latest
 	for _, participant := range ds.Status.Participants {
+		issuerMatches := participant.IdentityProviderIssuer != "" && debugParticipantIssuerMatches(ctx, reader, participant, issuer)
+		if participant.IdentityProviderIssuer == "" {
+			issuerMatches = legacyProviders[participant.IdentityProviderName]
+		}
 		if username != "" && participant.KubernetesUsername() == username && participant.LeftAt == nil &&
 			((providerFence && debugParticipantProviderMatches(participant, issuer, provider, providerLookupOK)) ||
-				(!providerFence && debugParticipantIssuerMatches(ctx, reader, participant, issuer))) &&
+				(!providerFence && issuerMatches)) &&
 			canDebugSessionParticipantAccessPodOperations(participant.Role) {
 			fenceNow := time.Now().UTC()
 			if !fenceNow.Before(ds.Status.ExpiresAt.Time) || breakglass.DebugSessionIdleExpired(&ds, fenceNow) {
@@ -666,6 +664,28 @@ func (wc *WebhookController) liveDebugSessionAccessIdentity(ctx context.Context,
 		}
 	}
 	return false, ""
+}
+
+func debugSessionAllowedPodUID(ds *breakglassv1alpha1.DebugSession, clusterName string, ra *authorizationv1.ResourceAttributes, uid string) string {
+	if uid == "" || string(ds.UID) != uid {
+		return ""
+	}
+	if !ds.DeletionTimestamp.IsZero() || ds.Status.State != breakglassv1alpha1.DebugSessionStateActive || ds.Spec.Cluster != clusterName {
+		return ""
+	}
+	now := time.Now()
+	if ds.Status.ExpiresAt == nil || !now.Before(ds.Status.ExpiresAt.Time) || breakglass.DebugSessionIdleExpired(ds, now) {
+		return ""
+	}
+	if (ra.Subresource != "" && !ds.Status.AllowedPodOperations.IsOperationAllowed(ra.Subresource)) || terminalRecordingRequired(ds, ra.Subresource) {
+		return ""
+	}
+	for _, pod := range ds.Status.AllowedPods {
+		if pod.Namespace == ra.Namespace && pod.Name == ra.Name && pod.UID != "" {
+			return pod.UID
+		}
+	}
+	return ""
 }
 
 // getPodSecurityOverridesFromSessions retrieves the PodSecurityOverrides from the escalation
