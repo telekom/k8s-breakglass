@@ -10,13 +10,23 @@ approver, and session policies. Kubernetes RBAC is a separate boundary:
 permission to create or modify session CRs or their status is privileged
 controller or automation authority. Admission accepts a new `BreakglassSession`
 or `DebugSession` only from the breakglass service identity (resolved with a
-`SelfSubjectReview` when the webhooks start) or from members of
-`system:masters`. Any other creator is rejected, because requester fields such
-as `spec.user`, `spec.requestedBy` and `spec.userGroups` are supplied by the
-creator and cannot be trusted. When the API and webhooks run as separate
-deployments, they must use the same service account. Do not grant session CR
-write permissions to ordinary REST users as an alternative way to request
-access.
+`SelfSubjectReview` when the webhooks start), from members of `system:masters`,
+or from a principal that RBAC grants the custom `set-requester` verb on the
+session resource (checked with a `SubjectAccessReview`, so `cluster-admin`
+qualifies). Plain `create` permission is rejected, because requester fields
+such as `spec.user`, `spec.requestedBy` and `spec.userGroups` are supplied by
+the creator and cannot be trusted. When the API and webhooks run as separate
+deployments with different service accounts, grant the API's service account
+`set-requester` on `breakglasssessions` and `debugsessions`:
+
+```yaml
+- apiGroups: ["breakglass.t-caas.telekom.com"]
+  resources: ["breakglasssessions", "debugsessions"]
+  verbs: ["create", "set-requester"]
+```
+
+Do not grant session CR write permissions or `set-requester` to ordinary REST
+users as an alternative way to request access.
 
 Writers of `IdentityProvider`, `ClusterConfig`, `MailProvider`, `AuditConfig`,
 `DebugSessionTemplate`, `DebugPodTemplate`, bindings, and credential Secrets

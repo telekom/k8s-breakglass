@@ -78,12 +78,18 @@ func Setup(
 	log.Infow("Webhook server created successfully")
 
 	if enableValidatingWebhooks {
-		creator, err := resolveSessionCreator(ctx, restConfig)
+		clientset, err := kubernetes.NewForConfig(restConfig)
+		if err != nil {
+			return fmt.Errorf("create client for session creator checks: %w", err)
+		}
+		creator, err := resolveSessionCreator(ctx, clientset)
 		if err != nil {
 			return err
 		}
 		breakglassv1alpha1.SetTrustedSessionCreator(creator)
-		log.Infow("Direct session creation limited to the breakglass service identity and cluster administrators", "serviceIdentity", creator)
+		breakglassv1alpha1.SetSessionCreatorReviews(clientset.AuthorizationV1().SubjectAccessReviews())
+		log.Infow("Direct session creation limited to the breakglass service identity and holders of the session creator verb",
+			"serviceIdentity", creator, "verb", breakglassv1alpha1.SessionCreatorVerb)
 	}
 
 	if err := indexer.RegisterCommonFieldIndexes(ctx, mgr.GetFieldIndexer(), log); err != nil {
@@ -283,11 +289,7 @@ func buildWebhookMetricsOptions(wc *cli.WebhookConfig, enableHTTP2 bool, enableC
 // resolveSessionCreator returns the username this process authenticates as.
 // The API creates sessions with the same credentials, so the session webhooks
 // trust exactly this identity to set requester fields.
-func resolveSessionCreator(ctx context.Context, restConfig *rest.Config) (string, error) {
-	clientset, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return "", fmt.Errorf("create client for SelfSubjectReview: %w", err)
-	}
+func resolveSessionCreator(ctx context.Context, clientset kubernetes.Interface) (string, error) {
 	review, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
 		return "", fmt.Errorf("resolve breakglass service identity via SelfSubjectReview: %w", err)
