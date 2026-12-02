@@ -799,10 +799,11 @@ target; the stored patterns stay unchanged in `spec`.
 
 Used by Kubernetes authorization webhook to validate requests.
 
+The endpoint does not read an `Authorization` header, so the kube-apiserver webhook kubeconfig needs no token. To authenticate the API server, opt in to mTLS with [`clientAuth`](configuration-reference.md#clientauth-optional) or the dedicated [`webhook`](configuration-reference.md#webhook-optional) listener.
+
 ```http
 POST /api/breakglass/webhook/authorize/{cluster-name}
 Content-Type: application/json
-Authorization: Bearer <webhook-token>
 
 {
   "apiVersion": "authorization.k8s.io/v1",

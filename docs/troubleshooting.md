@@ -121,25 +121,28 @@ curl -k https://breakglass.example.com/api/breakglass/webhook/authorize/my-clust
 
 ### Webhook Authentication Fails
 
+The authorization webhook does not read a bearer token, so a token in the
+webhook kubeconfig is never the cause. Authentication failures come from the
+opt-in mTLS settings ([`clientAuth`](configuration-reference.md#clientauth-optional)).
+
 **Symptoms:**
 
 ```
-Error: Unauthorized (401)
+remote error: tls: bad certificate
+403 Forbidden
 ```
 
 **Solutions:**
 
-1. Verify webhook token in kubeconfig is valid
+1. Verify the client certificate in the webhook kubeconfig chains to `clientCAFile`
 
 ```bash
-echo $TOKEN | cut -d'.' -f2 | base64 -d | jq .
+openssl verify -CAfile client-ca.crt webhook-client.crt
 ```
 
-2. Check token expiration
-
-```bash
-echo $TOKEN | cut -d'.' -f2 | base64 -d | jq '.exp' | xargs -I{} date -d @{}
-```
+2. On the dedicated [`webhook`](configuration-reference.md#webhook-optional)
+   listener, check that the certificate names the cluster in the request path.
+   A certificate for another cluster is rejected with 403.
 
 3. Validate kubeconfig format
 

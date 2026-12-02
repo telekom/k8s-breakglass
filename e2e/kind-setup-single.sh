@@ -798,8 +798,7 @@ clusters:
     insecure-skip-tls-verify: true
 users:
 - name: kube-apiserver
-  user:
-    token: dGhpc2lzanVzdGFkdW1teXRva2VuYXN3ZXNob3VsZG5vdG5lZWRvbmVoZXJl
+  user: {}
 current-context: webhook
 contexts:
 - name: webhook
