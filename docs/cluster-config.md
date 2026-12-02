@@ -1023,8 +1023,9 @@ clusters:
       certificate-authority-data: <ca-cert>
 users:
   - name: kube-apiserver
-    user:
-      token: <webhook-token>
+    # Breakglass does not read a bearer token. Leave the user empty, or opt in
+    # to mTLS with client-certificate-data/client-key-data (see clientAuth).
+    user: {}
 contexts:
   - name: webhook
     context:
