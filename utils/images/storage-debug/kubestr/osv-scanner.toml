@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+[[IgnoredVulns]]
+id = "GO-2024-3080"
+reason = "GHSA-h27c-6xm3-mcqp is withdrawn: it concerns RBAC in the Kanister operator Helm chart, not the Go module. This image only builds the kubestr CLI and never deploys that chart. No fixed version exists."

@@ -33,7 +33,7 @@ func openScratch(path string, size int64) (*os.File, error) {
 	file := os.NewFile(uintptr(fd), "storage-debug scratch")
 	// fio's layout of a short read/write file can try to unlink its filename.
 	if err := file.Truncate(size); err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("size anonymous scratch file: %w", err)
 	}
 	return file, nil
@@ -42,8 +42,8 @@ func openScratch(path string, size int64) (*os.File, error) {
 func probe(file *os.File, limit time.Duration, command string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, command, args...)
-	cmd.ExtraFiles = []*os.File{file} // /proc/self/fd/3 in the child
+	cmd := exec.CommandContext(ctx, command, args...) // #nosec G204 G702 -- fixed fio/ioping binaries, bounded integer args, no shell
+	cmd.ExtraFiles = []*os.File{file}                 // /proc/self/fd/3 in the child
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "storage-report: %s: %v\n", command, err)
