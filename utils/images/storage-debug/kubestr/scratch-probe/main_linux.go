@@ -43,7 +43,7 @@ func probe(file *os.File, limit time.Duration, command string, args ...string) s
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command, args...) // #nosec G204 G702 -- fixed fio/ioping binaries, bounded integer args, no shell
-	cmd.ExtraFiles = []*os.File{file} // /proc/self/fd/3 in the child
+	cmd.ExtraFiles = []*os.File{file}                 // /proc/self/fd/3 in the child
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "storage-report: %s: %v\n", command, err)
