@@ -1201,7 +1201,9 @@ POST /api/debugSessions/:name/renew
 
 Extends the session duration. Subject to template constraints (`maxDuration`,
 `maxRenewals`); the renewed expiration cannot exceed
-`status.startsAt + maxDuration`. For a Job-backed workload, the renewed expiry
+`status.startsAt + maxDuration`. Without template constraints, the defaults
+are 3 renewals and a `4h` maximum duration; exceeding them returns
+`403 Forbidden`. For a Job-backed workload, the renewed expiry
 and count are committed before the tracked Job's `activeDeadlineSeconds` is
 synchronized. A target update failure is retried by the active reconciler and
 does not reject an otherwise committed renewal; each target patch rechecks the

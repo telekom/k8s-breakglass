@@ -1625,6 +1625,10 @@ applicable binding for the target cluster, that binding's duration constraints
 override the template constraints for that session. Renewals extend the current
 expiration time, but the renewed expiration cannot move past
 `status.startsAt + maxDuration`.
+If the resolved template has no `constraints` block (as with the debug-session
+catalogue chart) or leaves `maxDuration`/`maxRenewals` unset, renewal applies
+the same defaults as activation: at most 3 renewals and a total lifetime of
+`4h` from `status.startsAt`.
 For a Job-backed workload, renewal commits the new expiry and renewal count
 before synchronizing the tracked Job's `activeDeadlineSeconds`. If the target
 update fails, the renewal remains accepted and the active reconciler retries
