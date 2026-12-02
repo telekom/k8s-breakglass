@@ -2105,6 +2105,37 @@ func TestLiveDebugSessionAccessRechecksPodUIDAndParticipantIssuer(t *testing.T) 
 	assert.False(t, allowed, "a changed participant issuer must fail the final fence")
 }
 
+func TestLiveDebugSessionAccessRechecksPolicyAfterPodFetch(t *testing.T) {
+	future := metav1.NewTime(time.Now().Add(time.Hour))
+	ds := &breakglassv1alpha1.DebugSession{
+		ObjectMeta: metav1.ObjectMeta{Name: "policy-fenced", Namespace: "default", UID: "session-uid"},
+		Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+		Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &future,
+			AllowedPods:  []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+			Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "idp", IdentityProviderIssuer: "https://issuer.example", Role: breakglassv1alpha1.ParticipantRoleParticipant}}},
+	}
+	cli := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(ds).WithStatusSubresource(ds).Build()
+	podFetches := 0
+	wc := &WebhookController{
+		sesManager: breakglass.NewSessionManagerWithClient(cli),
+		podFetchFn: func(ctx context.Context, _, _, _ string) (*corev1.Pod, error) {
+			podFetches++
+			var current breakglassv1alpha1.DebugSession
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ds), &current))
+			left := metav1.Now()
+			current.Status.Participants[0].LeftAt = &left
+			require.NoError(t, cli.Status().Update(ctx, &current))
+			return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+		},
+	}
+	ra := &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"}
+
+	allowed, _ := wc.liveDebugSessionAccessForProvider(context.Background(), "user", "https://issuer.example", "idp", true, "cluster", ra, ds.Namespace, ds.Name, string(ds.UID))
+
+	assert.False(t, allowed, "the live policy recheck after Pod fetch must reject a participant who left during the fetch")
+	assert.Equal(t, 1, podFetches, "one live authorization check must observe the policy mutation made during its Pod fetch")
+}
+
 func TestLiveDebugSessionAccessRejectsDeletingSession(t *testing.T) {
 	future := metav1.NewTime(time.Now().Add(time.Hour))
 	deletingAt := metav1.Now()
@@ -2211,6 +2242,95 @@ func TestSendAuthorizationResponseDebugSessionRechecksLivePodIssuerAndExpiry(t *
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 			assert.Equal(t, tt.want, response.Status.Allowed, "final live fence result for %s", tt.name)
 			assert.True(t, podFetched, "final fence must fetch the live target Pod")
+		})
+	}
+}
+
+func TestSendAuthorizationResponseDebugSessionLivePolicy(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*breakglassv1alpha1.DebugSession)
+		want   bool
+	}{
+		{name: "active participant", want: true},
+		{name: "participant has left", change: func(ds *breakglassv1alpha1.DebugSession) {
+			left := metav1.Now()
+			ds.Status.Participants[0].LeftAt = &left
+		}},
+		{name: "terminated session", change: func(ds *breakglassv1alpha1.DebugSession) {
+			ds.Status.State = breakglassv1alpha1.DebugSessionStateTerminated
+		}},
+		{name: "different provider", change: func(ds *breakglassv1alpha1.DebugSession) {
+			ds.Status.Participants[0].IdentityProviderName = "other-idp"
+		}},
+		{name: "pod no longer allowed", change: func(ds *breakglassv1alpha1.DebugSession) {
+			ds.Status.AllowedPods = nil
+		}},
+		{name: "exec disabled", change: func(ds *breakglassv1alpha1.DebugSession) {
+			disabled := false
+			ds.Status.AllowedPodOperations = &breakglassv1alpha1.AllowedPodOperations{Exec: &disabled}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			future := metav1.NewTime(time.Now().Add(time.Hour))
+			ds := &breakglassv1alpha1.DebugSession{
+				ObjectMeta: metav1.ObjectMeta{Name: "live-policy", Namespace: "default", UID: "session-uid"},
+				Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+				Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &future,
+					AllowedPods:  []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+					Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "idp", IdentityProviderIssuer: "https://issuer.example", Role: breakglassv1alpha1.ParticipantRoleParticipant}}},
+			}
+			if tt.change != nil {
+				tt.change(ds)
+			}
+			cli := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(ds).WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).Build()
+			wc := &WebhookController{log: zap.NewNop().Sugar(), sesManager: breakglass.NewSessionManagerWithClient(cli), podFetchFn: func(context.Context, string, string, string) (*corev1.Pod, error) {
+				return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+			}}
+			state := &authorizeState{ctx: context.Background(), clusterName: "cluster", issuer: "https://issuer.example", idpName: "idp", idpLookupOK: true,
+				allowed: true, allowSource: "debug-session", debugSessionNamespace: ds.Namespace, debugSessionName: ds.Name, debugSessionUID: string(ds.UID), reqLog: zap.NewNop().Sugar(),
+				sar: authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: "user", ResourceAttributes: &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"}}}}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			wc.sendAuthorizationResponse(c, state)
+			var response SubjectAccessReviewResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			assert.Equal(t, tt.want, response.Status.Allowed)
+		})
+	}
+}
+
+func TestLiveDebugSessionAccessLegacyParticipantPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		twoProviders bool
+		want         bool
+	}{
+		{name: "one matching provider", want: true},
+		{name: "ambiguous providers", twoProviders: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			future := metav1.NewTime(time.Now().Add(time.Hour))
+			ds := &breakglassv1alpha1.DebugSession{
+				ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default", UID: "session-uid"},
+				Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+				Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &future,
+					AllowedPods:  []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+					Participants: []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "idp", Role: breakglassv1alpha1.ParticipantRoleParticipant}}},
+			}
+			idp := &breakglassv1alpha1.IdentityProvider{ObjectMeta: metav1.ObjectMeta{Name: "idp"}, Spec: breakglassv1alpha1.IdentityProviderSpec{Issuer: "https://issuer.example"}}
+			objects := []client.Object{ds, idp}
+			if tt.twoProviders {
+				objects = append(objects, &breakglassv1alpha1.IdentityProvider{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
+			}
+			cli := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(objects...).Build()
+			wc := &WebhookController{sesManager: breakglass.NewSessionManagerWithClient(cli), podFetchFn: func(context.Context, string, string, string) (*corev1.Pod, error) {
+				return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+			}}
+			ra := &authorizationv1.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"}
+			allowed, _ := wc.liveDebugSessionAccess(context.Background(), "user", "https://issuer.example", "cluster", ra, ds.Namespace, ds.Name, string(ds.UID))
+			assert.Equal(t, tt.want, allowed)
 		})
 	}
 }

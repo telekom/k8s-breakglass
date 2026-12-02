@@ -357,6 +357,22 @@ cannot be listed/evaluated, or namespace labels required for a selector-based
 namespace rule cannot be loaded, the authorization request is denied instead of
 falling through to RBAC or breakglass session authorization.
 
+### Collection requests
+
+Collection requests are evaluated conservatively because a SubjectAccessReview
+does not identify every object selected by a list, watch, or delete-collection
+request. A matching rule with `resourceNames` can therefore deny a nameless
+`list`/`watch`, or a `deletecollection`, when the requested collection could
+contain a protected name. A named `get` or a named `list`/`watch` that does not
+match `resourceNames` keeps the usual name-by-name behavior.
+
+A namespace-less `list`/`watch` can overlap a rule with namespace patterns or
+selector terms, so that request is denied when the rule otherwise matches.
+SubjectAccessReview does not distinguish an all-namespaces request from a
+cluster-scoped collection. To avoid blocking unrelated cluster-scoped
+collections, limit namespace-filtered rules to the resource kinds they are
+intended to protect instead of using a resource wildcard.
+
 > **Debug Session Override:** Active debug sessions bypass deny policy evaluation
 > for pod-level operations. When a user has an active `DebugSession` authorizing a
 > specific pod and operation, the webhook grants access **before** deny policies

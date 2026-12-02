@@ -982,6 +982,76 @@ func TestSendAuthorizationResponseDoesNotRecordBeforeFinalDebugFence(t *testing.
 	assert.Nil(t, updated.Status.LastActivity)
 }
 
+func TestSendAuthorizationResponseRechecksDebugSessionAfterPersistingIdleActivity(t *testing.T) {
+	future := metav1.NewTime(time.Now().Add(time.Hour))
+	starts := metav1.NewTime(time.Now())
+	ds := &breakglassv1alpha1.DebugSession{
+		ObjectMeta: metav1.ObjectMeta{Name: "response-activity-revoked", Namespace: "default", UID: "activity-revoked-uid"},
+		Spec:       breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster"},
+		Status: breakglassv1alpha1.DebugSessionStatus{
+			State: breakglassv1alpha1.DebugSessionStateActive, StartsAt: &starts, ExpiresAt: &future,
+			AllowedPods:      []breakglassv1alpha1.AllowedPodRef{{Namespace: "default", Name: "pod", UID: "pod-uid"}},
+			Participants:     []breakglassv1alpha1.DebugSessionParticipant{{User: "user", IdentityProviderName: "issuer-idp", IdentityProviderIssuer: "https://issuer.example", Role: breakglassv1alpha1.ParticipantRoleParticipant}},
+			ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{Constraints: &breakglassv1alpha1.DebugSessionConstraints{IdleTimeout: "5m"}},
+		},
+	}
+	base := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(ds).WithStatusSubresource(ds).Build()
+	statusPatches := 0
+	podFetches := 0
+	podFetchesAtActivityPatch := 0
+	cli := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, underlying client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := underlying.Status().Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			var current breakglassv1alpha1.DebugSession
+			if err := underlying.Get(ctx, client.ObjectKeyFromObject(ds), &current); err != nil {
+				return err
+			}
+			left := metav1.Now()
+			current.Status.Participants[0].LeftAt = &left
+			if err := underlying.Status().Update(ctx, &current); err != nil {
+				return err
+			}
+			statusPatches++
+			podFetchesAtActivityPatch = podFetches
+			return nil
+		},
+	})
+	wc := &WebhookController{
+		log:        zap.NewNop().Sugar(),
+		sesManager: breakglass.NewSessionManagerWithClient(cli),
+		podFetchFn: func(context.Context, string, string, string) (*corev1.Pod, error) {
+			podFetches++
+			return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}}, nil
+		},
+	}
+	state := &authorizeState{
+		ctx: context.Background(), issuer: "https://issuer.example", idpName: "issuer-idp", idpLookupOK: true,
+		clusterName: "cluster", allowed: true, allowSource: "debug-session",
+		debugSessionNamespace: ds.Namespace, debugSessionName: ds.Name, debugSessionUID: string(ds.UID),
+		debugSessionCandidate: ds.DeepCopy(), reqLog: zap.NewNop().Sugar(),
+		sar: authorization.SubjectAccessReview{Spec: authorization.SubjectAccessReviewSpec{
+			User: "user", ResourceAttributes: &authorization.ResourceAttributes{Resource: "pods", Subresource: "exec", Namespace: "default", Name: "pod"},
+		}},
+	}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	wc.sendAuthorizationResponse(c, state)
+
+	var response SubjectAccessReviewResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	assert.False(t, response.Status.Allowed, "the post-activity live fence must reject a participant revoked by the successful status patch")
+	assert.False(t, state.allowed)
+	require.Equal(t, 1, statusPatches)
+	require.NoError(t, base.Get(context.Background(), client.ObjectKeyFromObject(ds), ds))
+	assert.EqualValues(t, 1, ds.Status.ActivityCount, "activity must persist before the session is revoked")
+	assert.NotNil(t, ds.Status.LastActivity)
+	assert.NotNil(t, ds.Status.Participants[0].LeftAt, "the patch hook must revoke the participant before returning")
+	assert.Equal(t, podFetchesAtActivityPatch+1, podFetches, "the post-activity live fence must run after the status patch")
+}
+
 func TestRecordDebugSessionActivityPersistsIdleActivity(t *testing.T) {
 	expires := metav1.NewTime(time.Now().Add(time.Hour))
 	starts := metav1.NewTime(time.Now())

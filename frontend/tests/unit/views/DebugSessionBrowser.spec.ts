@@ -101,6 +101,7 @@ describe("DebugSessionBrowser", () => {
           LoadingState: true,
           EmptyState: true,
           DebugSessionCard: {
+            name: "DebugSessionCard",
             inheritAttrs: false,
             props: ["session"],
             emits: ["join"],
@@ -123,6 +124,25 @@ describe("DebugSessionBrowser", () => {
   };
 
   describe("Initial Loading", () => {
+    it.each([false, true])("orders tied sessions independently of API order (reversed: %s)", async (reversed) => {
+      const sessions = [
+        { name: "z-pending", state: "Pending", startsAt: "2026-01-03T12:00:00Z" },
+        { name: "a-older", state: "Active", startsAt: "2026-01-01T12:00:00Z" },
+        { name: "z-tied", state: "Active", startsAt: "2026-01-02T12:00:00Z" },
+        { name: "a-tied", state: "Active", startsAt: "2026-01-02T12:00:00Z" },
+        { name: "z-no-start", state: "Pending" },
+        { name: "b-invalid-start", state: "Pending", startsAt: "not-a-date" },
+        { name: "a-no-start", state: "Pending" },
+      ];
+      mockListSessions.mockResolvedValueOnce({ sessions: reversed ? [...sessions].reverse() : sessions });
+
+      const wrapper = await createWrapper();
+      expect(wrapper.findAllComponents({ name: "DebugSessionCard" }).map((card) => card.props("session").name)).toEqual(
+        ["a-tied", "z-tied", "a-older", "z-pending", "a-no-start", "b-invalid-start", "z-no-start"],
+      );
+      wrapper.unmount();
+    });
+
     it("renders the component", async () => {
       const wrapper = await createWrapper();
       expect(wrapper.exists()).toBe(true);

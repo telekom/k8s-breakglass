@@ -318,6 +318,7 @@ func (bs *BreakglassSession) ValidateCreate(ctx context.Context, obj *Breakglass
 	var allErrs field.ErrorList
 	allErrs = append(allErrs, result.Errors...)
 	allErrs = append(allErrs, validateExpiryNotificationIntent(&BreakglassSession{}, obj)...)
+	allErrs = append(allErrs, validateSessionCreator(ctx)...)
 
 	// Validate scheduledStartTime if provided (webhook-specific as it's time-sensitive)
 	if obj.Spec.ScheduledStartTime != nil && !obj.Spec.ScheduledStartTime.IsZero() {

@@ -54,7 +54,7 @@ the ordinary controller CI suite.
    - Published catalogue charts are keylessly Cosign-signed and carry SPDX
      SBOM plus SLSA provenance attestations on the OCI manifest digest.
    - Chart `.tgz` packages are attached to the GitHub Release assets and included in release checksums.
-   - Release preparation enumerates the authenticated OCI tag set (including all paginated pages), selects a version strictly above the published Helm SemVer maximum, and keeps chart versions independent from application tags. A rerun may reuse an already-published chart only when its remote `appVersion` matches the release tag; publication then requires the pulled remote package to be byte-identical to the local package.
+   - Release preparation enumerates the authenticated OCI tag set (including all paginated pages), selects a version strictly above the published Helm SemVer maximum, and keeps chart versions independent from application tags. A rerun may reuse an already-published chart only when its remote `appVersion` matches the release tag. The immutable chart manifest and its chart layer are fetched and verified against the local package before signing, for both new publications and reruns. The version tag must still resolve to that verified manifest.
    - Helm OCI encodes chart SemVer build metadata (`+build`) in the registry tag as `_build`; release preparation normalizes that representation for ordering while retaining the raw tag for inspection.
    - The complete release workflow uses a static, non-canceling GitHub Actions concurrency group. This prevents two release runs from selecting and publishing chart versions concurrently. GitHub permits one running and one pending run per group; if additional tags arrive, a newer pending run may replace an older pending run even with cancellation disabled. The group therefore serializes work that is actually admitted, while the immutable publication guard remains authoritative for any stale or manually restarted run.
 
@@ -66,7 +66,7 @@ Release images are built as multi-arch manifests supporting both `linux/amd64` a
 
 1. **Prepare** — generates Kustomize manifests, packages both Helm charts, cross-compiles `bgctl` binaries for all OS/arch combinations, and uploads them as artifacts.
 2. **Build** (matrix: `amd64`, `arm64`) — builds and pushes a single-platform image by digest on a native runner for each architecture.
-3. **Assemble** — downloads all per-arch digests and creates a unified multi-arch manifest tagged with the release version. Stable `vX.Y.Z` tags also update `latest`; prerelease tags such as `vX.Y.Z-rc.1` keep only their explicit version tag. Tags with SemVer build metadata (`+build`) are rejected because Docker image tags cannot contain `+`. Generates SLSA provenance attestation, signs the image with keyless Cosign, and attaches an SBOM attestation.
+3. **Assemble** — downloads all per-arch digests and creates a unified multi-arch manifest tagged with the release version. Stable `vX.Y.Z` tags also update `latest`; prerelease tags such as `vX.Y.Z-rc.1` keep only their explicit version tag. Tags with SemVer build metadata (`+build`) are rejected because Docker image tags cannot contain `+`. The assembled digest from Buildx is the subject of SLSA provenance, keyless signing and the SBOM attestation; the version tag must resolve to that same digest.
 4. **Artifactory** — optionally mirrors the signed multi-arch image digest with its referrers (signatures, attestations) to an operator-configured Artifactory OCI registry and verifies them there (best-effort by default; see below).
 5. **Publish charts** — pushes both charts to GHCR Helm OCI (`oci://ghcr.io/telekom/k8s-breakglass/charts`).
 6. **Release** — creates a GitHub Release with manifests, Helm chart packages, `bgctl` binaries, release-wide checksums, CLI archive checksums, and SBOM (SPDX-JSON format via Syft).
@@ -291,6 +291,25 @@ signature, SBOM, provenance, platform and smoke failures). They run through
 - Verify SBOM is attached to the GitHub Release.
 - Verify prerelease tags are marked as GitHub prereleases and do not become the repository's Latest release.
 - Verify Cosign signature was pushed to the registry.
+
+## CI bootstrap and crash-fixture reliability
+
+Single- and multi-cluster setup download the same pinned cert-manager manifest
+with curl retries before applying the local file.
+Transient release-download failures such as HTTP 618 are retried; exhausted
+downloads still stop setup rather than applying a partial manifest.
+
+The incremental recording crash fixture uses two stdin gates. The stream helper
+releases the first gate to produce a committed prefix; the remaining output stays
+behind the second gate while the controller is killed. This avoids assuming that
+the producer is slower than Kubernetes Pod deletion. Hash-chain, incomplete
+publication, recovery-audit, and retention assertions remain enabled.
+
+The gate protocol can be checked without a cluster:
+
+```bash
+go test ./e2e/helpers -run '^TestIncrementalCrashFixtureWaitsForSecondGate$' -count=1
+```
 
 ## Verification
 

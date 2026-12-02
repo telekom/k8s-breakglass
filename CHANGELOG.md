@@ -13,6 +13,382 @@ writes it.
 
 ## [Unreleased]
 
+## [0.3.0-rc.24] - 2026-12-02
+
+### Breaking changes
+
+- debug: Constrain Pod Copy namespace and image policy ([#1803](https://github.com/telekom/k8s-breakglass/pull/1803))
+- Go API of `github.com/telekom/k8s-breakglass/pkg/bgctl/client`:
+  `InjectEphemeralContainerRequest.SecurityContext` is now
+  `*corev1.SecurityContext` instead of `map[string]interface{}`. Callers that
+  built the map must build a `corev1.SecurityContext`; the JSON sent to the
+  hub is unchanged (#1667).
+- Pod copies now require the configured target namespace to equal the source
+  namespace. The unchanged `debug-copies` default no longer permits copying
+  pods from other namespaces; configure templates for the intended source
+  namespaces before upgrading.
+- Non-privileged ephemeral containers now default omitted
+  `allowPrivilegeEscalation` to `false`; image allowlist glob suffixes are
+  enforced for digest references (#1803).
+
+### Upgrade notes
+
+- Local diagnostic artifact storage can now be provisioned through a supported path (#1659):
+  - `breakglass artifacts provision` provisions an empty volume from the controller config.
+  - The opt-in kustomize component `config/components/artifact-local-provision` runs it as a one-shot Job.
+
+  Controller startup still never provisions, so empty, replaced or repointed volumes keep failing closed. Volumes that are already provisioned are unaffected.
+  The local backend's `stagingDir` must be on the artifact volume (for example `/artifacts/uploads`). The command prepares it before it writes the sentinels.
+- Terminal recording credential rotation can now be blue/green (TCAAS-1633):
+  - New config `artifacts.credentialRotationGrace` (for example `30s`, maximum `15m`) keeps running streams on the retired credential generation until the grace deadline; new streams bind to the new generation immediately.
+  - The default `0s` keeps today's behaviour: rotation aborts running streams. No action is needed on upgrade.
+- The controller has the flags `--log-level` (`LOG_LEVEL`: `debug`, `info`,
+  `warn`, `error`) and `--log-format` (`LOG_FORMAT`: `json`, `console`). The
+  defaults, `info` and `json`, keep the current output. `--debug` is
+  deprecated: it still means `--log-level=debug --log-format=console`, but
+  `--debug` with `--log-format=json` now gives debug logs as JSON, and
+  `--debug` with another `--log-level` stops the controller at startup.
+  Replace `--debug` with `--log-level=debug` (JSON) or
+  `--log-level=debug --log-format=console`. The JSON fields are documented in
+  `docs/logging-and-debugging.md`.
+- `docs/logging-reference.md` lists what each program logs at which level.
+  `make test` fails when its generated message catalogue is out of date; run
+  `go run ./hack/logref` after changing a log call.
+- A panic in an HTTP handler is now logged as `[Recovery from panic]` with
+  `error`, `cid`, `method` and `path`, without the request dump that included
+  the request headers. client-go (klog) and Go standard-library log output now
+  goes through the controller logger and uses `--log-format`.
+- `bgctl` and `cluster-validator` take `--log-level` and `--log-format`
+  (`LOG_LEVEL`, `LOG_FORMAT`). `bgctl` logs to stderr at `warn` in the
+  `console` format by default; `--verbose` now means `--log-level=debug`, and
+  its request lines use the logger format instead of `[DEBUG] [bgctl] …`.
+  `cluster-validator` keeps its `cluster-validator: <error>` output (format
+  `text`) by default.
+- The controller no longer samples its logs. The `json` format used to keep
+  only the first 100 identical lines per second and then every 100th, which
+  dropped repeated authorization decisions and `audit_event` lines. Lines of
+  the Go standard `log` package (for example `http: TLS handshake error`) are
+  now JSON lines at `warn` with the logger name `stdlog`.
+- The HTTP access log is now the controller's `http_request` line only, with
+  `ip` and `user_agent` added. The `gin-contrib/zap` line, which logged the raw
+  query string (OIDC `code`/`state`, approval-link `token`), is gone, and an
+  `http_request` line is also written when a handler panics. The request mail
+  subject (requester and group) is logged only as `subjectLength`. gRPC
+  warnings and errors go through the controller logger.
+- The node-maintenance `kexec-action`, `network-action` and `service-action`
+  and the artifact collector `copier` and `uploader` read `LOG_LEVEL` and
+  `LOG_FORMAT`. `LOG_FORMAT=json` writes their error line as JSON; the default
+  output is unchanged.
+- Mounted-volume storage diagnostics now require a writable filesystem with
+  Linux `O_TMPFILE` support. The checks use an anonymous scratch file and
+  leave no named scratch entries. `--dry-run` still works on unsupported
+  filesystems (#1808).
+- Apply the CRDs before the controller: `DebugSessionArtifact`
+  `spec.recording.formatVersion` now accepts `2`. New terminal recordings use
+  framing version 2 with monotonic per-frame timing and resize frames; version 1
+  artifacts remain verifiable. New `bgctl debug terminal` and
+  `bgctl debug recordings list|get|verify|export` commands (#1486).
+- Apply the CRDs before the controller: `DebugSessionTemplate` has the new
+  opt-in field `trafficMirror` and `DebugSession` the new `spec.trafficMirror`
+  and `status.trafficMirror` (session-scoped traffic mirroring). Mirror Pods
+  run in the existing `breakglass-node-maintenance` namespace with `hostPID`
+  and `NET_ADMIN`, `SYS_ADMIN`, `SYS_PTRACE`; admit them there before
+  enabling a template. `--disable-traffic-mirror` refuses new mirrors.
+- The SubjectAccessReview webhook can be served on a dedicated mTLS listener,
+  `server.webhook.listenAddress`, with its own `clientAuth`/`clientCAFile`.
+  Under `clientAuth: require` the kube-apiserver client certificate must name
+  the cluster in the request path, else the request gets 403: one of its DNS
+  SANs must equal the cluster name exactly, or, only for a certificate without
+  a subjectAltName extension, its CN must. `requireCommonNameMatch:
+  false` is a transitional escape.
+  `disableOnMainListener: true` removes the webhook from the main listener.
+  Unset `server.webhook` keeps today's behaviour.
+
+- The controller now stops when the HTTP server cannot bind
+  `server.listenAddress` (or `server.webhook.listenAddress`) instead of
+  logging the error and running without the listener.
+
+### Behaviour changes
+
+- Audit events carry `schemaVersion: "v1"` and conform to the published JSON
+  Schema `api/audit/v1/audit-event.schema.json` (docs/audit-event-schema.md).
+  Batched Kafka writes now carry the same `actor` and `correlation-id` headers
+  as single writes, and every record has a `schema-version` header (TCAAS-1625).
+- Audit sinks no longer drop a batch when a broker outage outlasts the retry
+  window (#1538). The worker retains the batch and retries it every
+  `queue.retryMaxBackoffMillis` until the sink recovers; only events that no
+  longer fit in the queue are dropped and counted (`queue_full`,
+  `enqueue_timeout`). The new gauge `breakglass_audit_events_retained` shows
+  the held events. Apply the CRDs before the controller: `AuditConfig` has the
+  new field `queue.dropAfterRetryWindow`. Setting it to `true` restores the
+  earlier drop behaviour; it is a transitional escape hatch and will be
+  removed in a future release.
+- A reload that replaces the audit pipeline (changed AuditConfig, rotated
+  Secret) hands the events the old pipeline still holds to the sink with the
+  same AuditConfig, sink type, sink name and destination in the new pipeline instead of dropping them
+  as `shutdown`; events still in the old manager's ingress queue move to the
+  new manager. Only sinks removed by the reload still drop them.
+- Permanent delivery failures no longer drop a whole batch: the batch is
+  halved down to single events and only the failing event is dropped, with
+  reason `rejected` (webhook HTTP 413/422, Kafka records or record lists too
+  large or invalid), `serialization` or `panic` (a sink panic that persists
+  past the retry window; panics are now logged with their stack). Webhook HTTP
+  400 stays retryable.
+- A panic in a sink write during a half-open circuit-breaker probe no longer
+  leaves the breaker stuck reporting "circuit breaker is open" after the broker
+  recovers; Kafka writer panics are returned as errors (TCAAS-1614).
+- The controller audits BreakglassEscalation changes as `escalation.created`,
+  `escalation.updated` and `escalation.deleted`, and the authorization webhook
+  emits `debug_session.attached` when a DebugSession authorizes exec, attach
+  or port-forward into one of its pods. Both have structured schemas in
+  `api/audit/v1` and are never sampled; exclude them per sink with
+  `eventTypes` or `filtering.excludeEventTypes` (TCAAS-1625).
+- Auxiliary resources with a persisted create intent but no recorded UID are
+  no longer adopted or recreated on retry. After an interrupted create, an
+  operator must investigate and resolve the residual before using the cleanup
+  acknowledgement procedure; see `docs/debug-session-cleanup.md` (#1805).
+- `bgctl debug kubectl inject` now sends a security context. It sets
+  `allowPrivilegeEscalation: false` unless the template allows privileged
+  containers; when the session template requires non-root (or the session
+  cannot be read) it also sets `runAsNonRoot: true`, `runAsUser` and
+  `runAsGroup` `65534`, drops all
+  capabilities and uses the `RuntimeDefault` seccomp profile, so injecting into
+  `requireNonRoot` templates works without flags. New flags `--run-as-non-root`,
+  `--run-as-user`, `--run-as-group`, `--allow-privilege-escalation`,
+  `--add-capabilities`, `--drop-capabilities` and `--security-context-file`
+  change it; `--default-security-context=false` restores the old behaviour.
+  Policy rejections now show the template policy and the context sent (#1666).
+- DebugSession activation now fails before the first target write when a
+  required auxiliary resource needs an API the target cluster does not serve
+  (for example a Kyverno `PolicyException` on a cluster without Kyverno). A
+  client-side `NoMatch` on create counts as a definitive rejection, so no
+  cleanup residual is left behind. Before, cleanup retried such sessions every
+  5 seconds without end. Cleanup still never infers deletion from discovery:
+  recorded objects and unresolved create intents of an uninstalled kind stay
+  residuals until an operator retires them with the new
+  `DebugSessionCleanupAcknowledgement` resource, which emits
+  `debug_session.cleanup_acknowledged` (#1663).
+- Creating a `DebugSessionCleanupAcknowledgement` requires RBAC `create` on
+  the new resource; the new ClusterRole
+  `breakglass-debugsession-cleanup-acknowledger` (`debugsession-cleanup-acknowledger`
+  plus the `config/base` kustomize name prefix) is bound to nobody.
+  Applied acknowledgements carry a retention finalizer: when uninstalling,
+  end sessions through the API and wait for their cleanup, then delete the
+  sessions, then the acknowledgements, then the controller (see
+  `docs/installation.md#uninstalling-breakglass`). On Kubernetes 1.30+, add the optional kustomize component
+  `config/components/cleanup-acknowledgement-policy`: its
+  ValidatingAdmissionPolicy enforces `acknowledgedBy` in the API server, even
+  before the webhook is deployed. Acknowledgements are processed only while their validating webhook
+  is active for CREATE and UPDATE with `failurePolicy: Fail`; it also keeps
+  the acknowledgement spec immutable on hubs without CEL validation. An acknowledgement by the session's
+  requester, approver or a participant is rejected (#1663).
+- Upgrade order: apply the CRDs (the new
+  `debugsessioncleanupacknowledgements` CRD and the DebugSession status field
+  `cleanupAcknowledgements`) before the controller. An older DebugSession CRD
+  prunes the field; the controller then logs an error and keeps no
+  provenance record on the session until the CRD is updated (#1663).
+- Failed cleanup backs off exponentially up to 5 minutes and emits
+  `debug_session.cleanup_failed` once per distinct residual set instead of on
+  every attempt. To restore the previous behaviour, use the transitional
+  opt-outs `--disable-debug-session-unserved-kind-handling` (preflight) and
+  `--disable-debug-session-cleanup-backoff` (#1663).
+- Sessions already in `CleanupFailed` when you upgrade emit one more
+  `debug_session.cleanup_failed`, because their condition message predates the
+  residual-set digest. Their next retry then waits the full 5-minute backoff,
+  since they have been failing since before the upgrade (#1663).
+- Sessions created, joined or approved before this version have no recorded
+  party identities, so four-eyes cannot compare them fully: every cleanup
+  acknowledgement for them is rejected (fail closed), including sessions
+  already in `CleanupFailed`. To retire residuals of such a session, run the
+  controller with `--allow-legacy-identity-cleanup-acknowledgement`, which
+  compares only the identities that were recorded, create the
+  acknowledgement, wait until its `status.phase` is `Applied` (each
+  acknowledgement is decided once; without the flag it is rejected), then
+  remove the flag again (#1663).
+- Downgrading: older controllers never remove the
+  `breakglass.t-caas.telekom.com/cleanup-acknowledgement-retention` finalizer
+  from Applied acknowledgements, so deleting an acknowledgement or its
+  namespace hangs. Remove the finalizer by hand as described in
+  `docs/installation.md#uninstalling-breakglass`. First make sure the
+  acknowledgement entry is gone from the breakglass
+  ValidatingWebhookConfiguration (`kubectl apply` of the older manifests
+  removes it; other tooling may not): the older controller does not serve it,
+  and with `failurePolicy: Fail` it rejects the finalizer removal (#1663).
+- Debug session cards with the same state and start time now sort by name
+  instead of depending on API response order. State priority and
+  newest-first start ordering are unchanged.
+- Escalations targeting multiple clusters now appear as one card with a target
+  cluster selector and cluster-specific session actions. Target names remain
+  visible on the card, with an expandable list for scopes larger than two.
+- PR screenshot checks compare fresh base/head captures and publish bounded
+  inline pixel-difference previews through a trusted reporting workflow.
+- Keycloak approver group sync now resolves a configured approver group only by its exact, case-sensitive name. Group names such as ZAM roles that differ only in case are distinct identities. A configured name that matches more than one group, including a same-named nested subgroup, fails closed with the `ApproverGroupAmbiguous` event: cached members are removed and the group is stored as an empty `status.approverGroupMembers` list, so nobody can approve through it, not even by token group claim. A group that exists only as a nested subgroup is not resolved and is reported as not found.
+- New opt-in flag `--require-synced-approver-groups` (`BREAKGLASS_REQUIRE_SYNCED_APPROVER_GROUPS`, default off): approval through an approver group is denied (HTTP 403) until its members have been synced, instead of falling back to token or cluster groups. It closes the window before the first sync at the cost of possible lockout until that sync succeeds.
+- When identity provider discovery fails, the escalation status updater keeps the last synced, provider-scoped approver status and reports `ApprovalGroupMembersResolved=False` (`GroupSyncFailed`) instead of switching to the legacy resolver.
+- Transitional opt-out: `kubernetes.approverGroupCaseInsensitiveFallback: true` accepts a unique case-insensitive match when no exact match exists. It never restores first-match resolution; several candidates still fail closed. It will be removed in a future release.
+- Recorded terminals no longer re-check authority with live API reads on every
+  read and write. Input and output are admitted on a live check at most one
+  second old; the stream still checks live every 500 ms and ends on the first
+  failed check. A revocation now stops recorded terminal I/O within one second
+  of being visible to the controller instead of on the next write. Set
+  `artifacts.terminalRecordingStrictAuthorization: true` to keep the previous
+  per-write checks, at the cost of throughput (about 20 KiB/s in Kind) (#1761).
+- A recorded stream that loses output is never published as complete: a failed
+  authority check inside the stream copy, a failed client read or write, or a
+  target connection that ends without its final status (output in flight when
+  the command exited) now ends the stream and publishes the recording
+  incomplete with the audited `abortReason` of the fence that failed,
+  `authority_check_failed`, `transport_failed` or `output_truncated` (#1760,
+  #1761). A client that disconnects mid-write is usually audited as
+  `transport_failed` instead of `client_disconnected`.
+- A live authority check that could not complete (for example a timed-out read
+  of the session, stream claim or target Pod) is audited as
+  `authority_check_failed` instead of `session_authority_changed`,
+  `lease_changed` or `expired`.
+- Terminal recording (`DebugSessionTemplate.spec.audit.enableTerminalRecording`)
+  now works end to end on the server: the controller publishes the connection
+  credential generation bound to all hub credential and trust inputs of the
+  target ClusterConfig and rotates it when any of them changes (including
+  metadata-only updates, which abort active recorded streams). Streams require
+  an enabled `AuditConfig` and emit `debug_session.terminal_recording_started`,
+  `_finalized`, `_failed` and `_accessed` audit events. Templates without the
+  flag are unchanged; ClusterConfigs without a credential Secret and
+  controllers without an artifact backend or audit pipeline still fail closed
+  (#1486).
+- The HTTPS server reloads `server.tlsCertFile`/`server.tlsKeyFile` and
+  `server.clientCAFile` when they change, so a rotated certificate or client
+  CA is used for new connections without a pod restart. Set
+  `server.tlsReloadDisabled: true` to keep reading them once at startup; this
+  opt-out is transitional and will be removed in a future release.
+- The UI ends its session when the identity provider session ends (OIDC
+  Session Management through `check_session_iframe`); before, it stayed signed
+  in until the access token expired. Where the browser hides the identity
+  provider cookie from the iframe (blocked third-party cookies), the UI keeps
+  the previous behaviour and logs a warning. Set `frontend.monitorSession:
+  false` to turn monitoring off; this opt-out is transitional and will be
+  removed in a future release. See `docs/configuration-reference.md`.
+
+### Features
+
+- debug: streaming ingress component and trailer-free terminal recording status ([#1744](https://github.com/telekom/k8s-breakglass/pull/1744))
+- debug: blue/green connection credential rotation with bounded grace ([#1753](https://github.com/telekom/k8s-breakglass/pull/1753))
+- artifacts: configurable terminal recording limits ([#1742](https://github.com/telekom/k8s-breakglass/pull/1742))
+- debug: opt-in incremental flush of terminal recordings ([#1737](https://github.com/telekom/k8s-breakglass/pull/1737))
+- Opt-in incremental flush of terminal recordings
+  (`artifacts.terminalRecordingSegmentBytes`, default off): the recording is
+  persisted in segments while the stream runs, which bounds per-stream memory.
+  After a controller crash the artifact controller publishes the committed
+  prefix as incomplete evidence and audits it with `recovered: true`. The audit
+  schema gains the optional `recovered` field and the `flush` stage (#1737).
+- Recorded terminals through ingress-nginx: the opt-in kustomize component
+  `config/components/streaming-ingress` sets the streaming annotations (and
+  disables the HTTPRoute timeouts with Gateway API). The controller names the
+  recording in the new response header `X-Breakglass-Recording-Pending-ID`, and
+  `bgctl debug terminal` reads the outcome from the recording listing when a
+  proxy drops the response trailers. Also set `client-body-timeout` in the
+  ingress-nginx ConfigMap (#1744).
+- New optional `artifacts.terminalRecordingMaxBytes` and
+  `artifacts.terminalRecordingMaxConcurrent` settings make the terminal
+  recording size cap and per-replica concurrent stream limit configurable.
+  Defaults keep current behaviour (`uploadMaxBytes`, 2 streams); out-of-range
+  values are rejected at startup (#1741, #1742).
+
+### Security
+
+- DebugSession API responses omit audit destinations, including webhook URLs and headers; audit delivery configuration remains unchanged (#1801).
+- DenyPolicy rules now cover collection requests when the collection could
+  include a restricted resource name or namespace. Scope namespace-filtered
+  rules to the resource kinds they protect to avoid blocking unrelated
+  cluster-scoped collections (#1806).
+- Admission now rejects `BreakglassSession` and `DebugSession` creation by
+  callers with only ordinary `create` permission. Creation also requires the
+  custom `set-requester` RBAC verb, checked with a `SubjectAccessReview`;
+  `cluster-admin` qualifies through its wildcard. Before, a principal with
+  direct create permission could submit a forged requester identity
+  (GHSA-g98p-3vfv-7jvg). The generated controller role grants this verb. Split
+  API and webhook deployments with different service accounts must grant the
+  API's service account `set-requester`; other automation that created
+  sessions directly must use the REST API or receive the explicit verb (#1809).
+
+### Fixes
+
+- debug: make connection lease cleanup successor-safe ([#1746](https://github.com/telekom/k8s-breakglass/pull/1746))
+- debug: retry post-stream authority probe before marking a recording incomplete ([#1736](https://github.com/telekom/k8s-breakglass/pull/1736))
+- debug: never mark a terminal recording complete after lost output; cache transport authority ([#1762](https://github.com/telekom/k8s-breakglass/pull/1762))
+- frontend: group escalation targets into one selectable card ([#1791](https://github.com/telekom/k8s-breakglass/pull/1791))
+- audit: Keep destination credentials out of diagnostics ([#1802](https://github.com/telekom/k8s-breakglass/pull/1802))
+- policy: Enforce scoped denies on collection requests ([#1806](https://github.com/telekom/k8s-breakglass/pull/1806))
+- api: Redact resolved audit destinations ([#1801](https://github.com/telekom/k8s-breakglass/pull/1801))
+- webhook: Recheck session authorization after Pod lookup ([#1804](https://github.com/telekom/k8s-breakglass/pull/1804))
+- debug: Refuse UID-less auxiliary resource adoption ([#1805](https://github.com/telekom/k8s-breakglass/pull/1805))
+- release: Bind signatures to verified artifact digests ([#1807](https://github.com/telekom/k8s-breakglass/pull/1807))
+- storage: Pin benchmark scratch file identity ([#1808](https://github.com/telekom/k8s-breakglass/pull/1808))
+- security: require requester RBAC for direct session creation ([#1809](https://github.com/telekom/k8s-breakglass/pull/1809))
+- frontend: Stabilize debug session ordering and screenshot clocks ([#1812](https://github.com/telekom/k8s-breakglass/pull/1812))
+- frontend: show approved scheduled sessions as scheduled and allow cancelling them ([#1798](https://github.com/telekom/k8s-breakglass/pull/1798))
+- security: Resolve open gosec code-scanning alerts ([#1797](https://github.com/telekom/k8s-breakglass/pull/1797))
+- A terminal recording stream whose input or output can no longer be recorded
+  (byte limit reached) now ends at once with incomplete evidence, instead of
+  leaving the target running with its output silently dropped until the session
+  expired (#1742).
+
+### CI, build and tests
+
+- gate public reference-usage lane on PR, main and releases ([#1739](https://github.com/telekom/k8s-breakglass/pull/1739))
+- release: harden Artifactory mirror job ([#1735](https://github.com/telekom/k8s-breakglass/pull/1735))
+- debug: generic DebugSession acceptance matrix and gap tests ([#1754](https://github.com/telekom/k8s-breakglass/pull/1754))
+- artifacts: map acceptance bullets to named tests and add missing ones ([#1750](https://github.com/telekom/k8s-breakglass/pull/1750))
+- release: machine-checked artifact inventory and negative gate tests ([#1748](https://github.com/telekom/k8s-breakglass/pull/1748))
+- debug: controller rollover with an active session; document lease coverage ([#1756](https://github.com/telekom/k8s-breakglass/pull/1756))
+- e2e: Retry the cert-manager manifest download ([#1800](https://github.com/telekom/k8s-breakglass/pull/1800))
+- Resolve frontend audit and image metadata warnings ([#1811](https://github.com/telekom/k8s-breakglass/pull/1811))
+
+### Docs
+
+- link the IdP escalated-group rejection and network flows from the checklist and best practices ([#1721](https://github.com/telekom/k8s-breakglass/pull/1721))
+- logging: name the data subject of every personal-data log field ([#1758](https://github.com/telekom/k8s-breakglass/pull/1758))
+- catalogue: Clarify restricted packet capture ([#1795](https://github.com/telekom/k8s-breakglass/pull/1795))
+
+### Dependencies
+
+- utils: Bump k8s.io/klog/v2 in /utils/images/storage-debug/kubestr ([#1725](https://github.com/telekom/k8s-breakglass/pull/1725))
+- utils: bump storage-debug kubestr k8s.io modules together ([#1728](https://github.com/telekom/k8s-breakglass/pull/1728))
+- npm: Bump vue-router in /frontend in the vue-ecosystem group ([#1729](https://github.com/telekom/k8s-breakglass/pull/1729))
+- utils: Bump go.yaml.in/yaml/v2 ([#1731](https://github.com/telekom/k8s-breakglass/pull/1731))
+- go: Bump sigs.k8s.io/apiserver-network-proxy/konnectivity-client ([#1732](https://github.com/telekom/k8s-breakglass/pull/1732))
+- npm: Bump the npm-minor-patch group in /frontend with 3 updates ([#1733](https://github.com/telekom/k8s-breakglass/pull/1733))
+- go: Bump github.com/telekom/t-caas-go-library ([#1734](https://github.com/telekom/k8s-breakglass/pull/1734))
+- utils: Bump cloud.google.com/go/compute/metadata ([#1730](https://github.com/telekom/k8s-breakglass/pull/1730))
+- npm: Bump @vue/test-utils in /frontend in the vue-ecosystem group ([#1759](https://github.com/telekom/k8s-breakglass/pull/1759))
+- npm: Bump postcss-html in /frontend in the npm-minor-patch group ([#1766](https://github.com/telekom/k8s-breakglass/pull/1766))
+- go: Bump github.com/telekom/t-caas-go-library ([#1767](https://github.com/telekom/k8s-breakglass/pull/1767))
+- go: Bump sigs.k8s.io/controller-runtime ([#1765](https://github.com/telekom/k8s-breakglass/pull/1765))
+- go: Bump github.com/grpc-ecosystem/grpc-gateway/v2 ([#1768](https://github.com/telekom/k8s-breakglass/pull/1768))
+- Bump actions/setup-go ([#1769](https://github.com/telekom/k8s-breakglass/pull/1769))
+- npm: Bump the npm-minor-patch group in /frontend with 3 updates ([#1770](https://github.com/telekom/k8s-breakglass/pull/1770))
+- tools: Bump the go-tools-minor-patch group across 2 directories with 2 updates ([#1771](https://github.com/telekom/k8s-breakglass/pull/1771))
+- utils: Bump golang.org/x/tools ([#1776](https://github.com/telekom/k8s-breakglass/pull/1776))
+- utils: Bump golang.org/x/net ([#1773](https://github.com/telekom/k8s-breakglass/pull/1773))
+- utils: Bump github.com/go-openapi/jsonpointer ([#1775](https://github.com/telekom/k8s-breakglass/pull/1775))
+- Bump the actions-minor-patch group with 3 updates ([#1777](https://github.com/telekom/k8s-breakglass/pull/1777))
+- go: Bump the go-minor-patch group with 7 updates ([#1772](https://github.com/telekom/k8s-breakglass/pull/1772))
+- npm: Bump vue in /frontend in the vue-ecosystem group ([#1778](https://github.com/telekom/k8s-breakglass/pull/1778))
+- npm: Bump the npm-minor-patch group in /frontend with 2 updates ([#1779](https://github.com/telekom/k8s-breakglass/pull/1779))
+- Bump github/codeql-action/upload-sarif ([#1781](https://github.com/telekom/k8s-breakglass/pull/1781))
+- go: Bump k8s.io/streaming ([#1783](https://github.com/telekom/k8s-breakglass/pull/1783))
+- go: Bump the go-minor-patch group across 1 directory with 3 updates ([#1782](https://github.com/telekom/k8s-breakglass/pull/1782))
+- go: Bump github.com/quic-go/quic-go ([#1784](https://github.com/telekom/k8s-breakglass/pull/1784))
+- go: Bump the kubernetes group with 8 updates ([#1786](https://github.com/telekom/k8s-breakglass/pull/1786))
+- npm: Bump the vue-ecosystem group in /frontend with 2 updates ([#1787](https://github.com/telekom/k8s-breakglass/pull/1787))
+- Bump the actions-minor-patch group across 1 directory with 3 updates ([#1789](https://github.com/telekom/k8s-breakglass/pull/1789))
+- go: Bump the go-minor-patch group with 12 updates ([#1790](https://github.com/telekom/k8s-breakglass/pull/1790))
+- npm: Bump the npm-minor-patch group across 1 directory with 4 updates ([#1788](https://github.com/telekom/k8s-breakglass/pull/1788))
+- docker: Bump postgres in /config/samples ([#1774](https://github.com/telekom/k8s-breakglass/pull/1774))
+- go: Bump the go-minor-patch group with 11 updates ([#1794](https://github.com/telekom/k8s-breakglass/pull/1794))
+- npm: Bump eslint in /frontend in the npm-minor-patch group ([#1792](https://github.com/telekom/k8s-breakglass/pull/1792))
+- security: Refresh gosec tool dependency floors ([#1796](https://github.com/telekom/k8s-breakglass/pull/1796))
+- npm: Bump cross-spawn ([#1810](https://github.com/telekom/k8s-breakglass/pull/1810))
+
 ## [0.3.0-rc.20] - 2026-11-07
 
 ### Fixes
@@ -2719,7 +3095,8 @@ non-buggy case:
 
 ---
 
-[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.20...HEAD
+[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.24...HEAD
+[0.3.0-rc.24]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.23...v0.3.0-rc.24
 [0.3.0-rc.20]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.19...v0.3.0-rc.20
 [0.3.0-rc.19]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.18...v0.3.0-rc.19
 [0.3.0-rc.15]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.14...v0.3.0-rc.15

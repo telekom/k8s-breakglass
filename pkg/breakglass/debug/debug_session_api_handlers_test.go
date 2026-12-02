@@ -755,8 +755,9 @@ func TestHandleInjectEphemeralContainer_AppliesTemplateSecurityContextBeforeVali
 	storedPod := &corev1.Pod{}
 	require.NoError(t, targetClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "target"}, storedPod))
 	require.Len(t, storedPod.Spec.EphemeralContainers, 1)
-	assert.Equal(t, session.Status.ResolvedTemplate.KubectlDebug.EphemeralContainers.SecurityContext,
-		storedPod.Spec.EphemeralContainers[0].SecurityContext)
+	expected := session.Status.ResolvedTemplate.KubectlDebug.EphemeralContainers.SecurityContext.DeepCopy()
+	expected.AllowPrivilegeEscalation = &writable
+	assert.Equal(t, expected, storedPod.Spec.EphemeralContainers[0].SecurityContext)
 }
 
 func TestHandleInjectEphemeralContainer_UserNotParticipant(t *testing.T) {

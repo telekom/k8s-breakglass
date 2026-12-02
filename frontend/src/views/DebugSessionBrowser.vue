@@ -114,7 +114,7 @@ const filteredSessions = computed(() => {
     );
   }
 
-  // Sort by state priority, then by startsAt (newest first)
+  // Sort by state priority, newest start, then stable resource identity.
   result = [...result].sort((a, b) => {
     const priorityA = statePriority[a.state] ?? 99;
     const priorityB = statePriority[b.state] ?? 99;
@@ -122,9 +122,9 @@ const filteredSessions = computed(() => {
       return priorityA - priorityB;
     }
     // Sort by startsAt descending (newest first)
-    const dateA = a.startsAt ? new Date(a.startsAt).getTime() : 0;
-    const dateB = b.startsAt ? new Date(b.startsAt).getTime() : 0;
-    return dateB - dateA;
+    const dateA = Date.parse(a.startsAt ?? "") || 0;
+    const dateB = Date.parse(b.startsAt ?? "") || 0;
+    return dateB - dateA || a.name.localeCompare(b.name);
   });
 
   return result;

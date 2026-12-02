@@ -55,8 +55,9 @@ the approved purpose, and the owner in the template's change record.
    limit, and use a short DebugSession duration.
 3. Run `storage-report --dry-run` first. Then run the bounded defaults or
    explicitly select values within the documented limits.
-4. Save the report from `/reports`, remove the session, and review the test
-   file cleanup. A read-only mount supports dry-run only.
+4. Save the report from `/reports`, then remove the session. A real run leaves
+   no named scratch files and needs a writable Linux filesystem supporting
+   `O_TMPFILE`. Use dry-run on read-only or unsupported mounts.
 
 ### Existing dump inspection
 

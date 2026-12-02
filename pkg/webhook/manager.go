@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -74,6 +75,15 @@ func Setup(
 		return fmt.Errorf("failed to start webhook server; webhooks will not be registered: %w", err)
 	}
 	log.Infow("Webhook server created successfully")
+
+	if enableValidatingWebhooks {
+		clientset, err := kubernetes.NewForConfig(restConfig)
+		if err != nil {
+			return fmt.Errorf("create client for session creator checks: %w", err)
+		}
+		breakglassv1alpha1.SetSessionCreatorReviews(clientset.AuthorizationV1().SubjectAccessReviews())
+		log.Infow("Direct session creation requires the session creator RBAC verb", "verb", breakglassv1alpha1.SessionCreatorVerb)
+	}
 
 	if err := indexer.RegisterCommonFieldIndexes(ctx, mgr.GetFieldIndexer(), log); err != nil {
 		return fmt.Errorf("failed to register common field indexes: %w", err)

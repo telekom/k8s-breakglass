@@ -2269,11 +2269,14 @@ func (c *DebugSessionAPIController) AuthorizeArtifactCollection(ctx *gin.Context
 	return session, nil
 }
 
-// publicDebugSession omits controller-only recovery policy from API responses.
+// publicDebugSession omits controller-only data from API responses.
 func publicDebugSession(session *breakglassv1alpha1.DebugSession) breakglassv1alpha1.DebugSession {
 	public := session.DeepCopy()
 	public.Status.ResolvedTemplateVariablePolicy = nil
 	public.Status.AuthenticatedUserGroups = nil
 	public.Status.AuthenticatedUserGroupsCaptured = false
+	if public.Status.ResolvedTemplate != nil && public.Status.ResolvedTemplate.Audit != nil {
+		public.Status.ResolvedTemplate.Audit.Destinations = nil
+	}
 	return *public
 }
