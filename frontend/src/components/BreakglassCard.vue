@@ -247,6 +247,11 @@ const selectedTarget = computed(() => {
   );
 });
 const sessionPending = computed(() => selectedTarget.value?.sessionPending);
+// Approved sessions waiting for their scheduled start are returned with the pending ones,
+// but they no longer await an approver and can only be dropped, not withdrawn.
+const sessionScheduled = computed(
+  () => (sessionPending.value?.status?.state || "").toLowerCase() === "waitingforscheduledtime",
+);
 const sessionActive = computed(() => selectedTarget.value?.sessionActive);
 const MAX_VISIBLE_CLUSTERS = 2;
 const clusterOptions = computed(() => props.breakglass.clusterOptions || []);
@@ -257,7 +262,10 @@ const visibleClusters = computed(() =>
 function clusterOptionLabel(cluster: string): string {
   const target = props.breakglass.clusterTargets?.find((target) => target.cluster === cluster);
   if (target?.sessionActive) return `${cluster} (active)`;
-  if (target?.sessionPending) return `${cluster} (pending)`;
+  if (target?.sessionPending) {
+    const scheduled = (target.sessionPending.status?.state || "").toLowerCase() === "waitingforscheduledtime";
+    return `${cluster} (${scheduled ? "scheduled" : "pending"})`;
+  }
   return cluster;
 }
 
@@ -332,6 +340,7 @@ const statusTone = computed<StatusTone>(() => {
 const statusLabel = computed(() => {
   if (!selectedTarget.value) return "Select a cluster";
   if (sessionActive.value) return "Active session";
+  if (sessionScheduled.value) return "Scheduled session";
   if (sessionPending.value) return "Pending request";
   return "Available";
 });
@@ -340,7 +349,10 @@ const statusDetail = computed(() => {
   if (sessionActive.value && expiryHumanized.value) {
     return `Expires in ${expiryHumanized.value}`;
   }
-  if (sessionPending.value && timeoutHumanized.value) {
+  if (sessionScheduled.value && scheduledStartHumanized.value) {
+    return `Starts in ${scheduledStartHumanized.value}`;
+  }
+  if (sessionPending.value && !sessionScheduled.value && timeoutHumanized.value) {
     return `Timeout in ${timeoutHumanized.value}`;
   }
   // An available escalation's maximum duration is already the card subtitle.
@@ -349,6 +361,9 @@ const statusDetail = computed(() => {
 
 const ctaCopy = computed(() => {
   if (!selectedTarget.value) return "Select a target cluster to manage access.";
+  if (sessionScheduled.value) {
+    return "Approved; access starts at the scheduled time. Drop it to cancel.";
+  }
   if (sessionPending.value) {
     return "Request pending approval. We'll notify you if anything changes.";
   }
@@ -389,6 +404,14 @@ const expiryHumanized = computed(() => {
   if (sessionActive.value && sessionActive.value.expiry) {
     const duration = sessionActive.value.expiry * 1000 - props.time;
     return humanizeDurationShort(duration);
+  }
+  return "";
+});
+
+const scheduledStartHumanized = computed(() => {
+  const start = sessionPending.value?.spec?.scheduledStartTime;
+  if (sessionScheduled.value && start) {
+    return humanizeDurationShort(new Date(start).getTime() - props.time);
   }
   return "";
 });
@@ -619,8 +642,15 @@ function drop() {
     <template v-if="sessionPending || sessionActive" #timeline>
       <div class="session-timeline">
         <div v-if="sessionPending" class="timeline-callout tone-callout tone-callout--warning">
-          <span class="eyebrow">Pending request</span>
-          <p>{{ timeoutHumanized || "Awaiting approver" }}</p>
+          <span class="eyebrow">{{ sessionScheduled ? "Scheduled session" : "Pending request" }}</span>
+          <p v-if="sessionScheduled">
+            {{
+              scheduledStartHumanized
+                ? `Approved; starts in ${scheduledStartHumanized}`
+                : "Approved; access starts at the scheduled time"
+            }}
+          </p>
+          <p v-else>{{ timeoutHumanized || "Awaiting approver" }}</p>
           <code v-if="sessionPending.metadata?.name" class="session-id">{{ sessionPending.metadata.name }}</code>
         </div>
         <div v-if="sessionActive" class="timeline-callout tone-callout tone-callout--success">
@@ -636,7 +666,10 @@ function drop() {
         <p>{{ ctaCopy }}</p>
       </div>
       <div class="actions-row ui-actions">
-        <scale-button v-if="sessionPending" variant="secondary" data-testid="withdraw-button" @click="withdraw"
+        <scale-button v-if="sessionScheduled" variant="secondary" data-testid="drop-button" @click="drop"
+          >Cancel scheduled session</scale-button
+        >
+        <scale-button v-else-if="sessionPending" variant="secondary" data-testid="withdraw-button" @click="withdraw"
           >Withdraw</scale-button
         >
         <scale-button v-else-if="sessionActive" variant="secondary" data-testid="drop-button" @click="drop"

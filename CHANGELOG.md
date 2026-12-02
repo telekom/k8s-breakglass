@@ -13,7 +13,7 @@ writes it.
 
 ## [Unreleased]
 
-## [0.3.0-rc.24] - 2026-12-01
+## [0.3.0-rc.24] - 2026-12-02
 
 ### Breaking changes
 
@@ -214,6 +214,9 @@ writes it.
   ValidatingWebhookConfiguration (`kubectl apply` of the older manifests
   removes it; other tooling may not): the older controller does not serve it,
   and with `failurePolicy: Fail` it rejects the finalizer removal (#1663).
+- Debug session cards with the same state and start time now sort by name
+  instead of depending on API response order. State priority and
+  newest-first start ordering are unchanged.
 - Escalations targeting multiple clusters now appear as one card with a target
   cluster selector and cluster-specific session actions. Target names remain
   visible on the card, with an expandable list for scopes larger than two.
@@ -321,6 +324,9 @@ writes it.
 - release: Bind signatures to verified artifact digests ([#1807](https://github.com/telekom/k8s-breakglass/pull/1807))
 - storage: Pin benchmark scratch file identity ([#1808](https://github.com/telekom/k8s-breakglass/pull/1808))
 - security: require requester RBAC for direct session creation ([#1809](https://github.com/telekom/k8s-breakglass/pull/1809))
+- frontend: Stabilize debug session ordering and screenshot clocks ([#1812](https://github.com/telekom/k8s-breakglass/pull/1812))
+- frontend: show approved scheduled sessions as scheduled and allow cancelling them ([#1798](https://github.com/telekom/k8s-breakglass/pull/1798))
+- security: Resolve open gosec code-scanning alerts ([#1797](https://github.com/telekom/k8s-breakglass/pull/1797))
 - A terminal recording stream whose input or output can no longer be recorded
   (byte limit reached) now ends at once with incomplete evidence, instead of
   leaving the target running with its output silently dropped until the session
@@ -335,6 +341,7 @@ writes it.
 - release: machine-checked artifact inventory and negative gate tests ([#1748](https://github.com/telekom/k8s-breakglass/pull/1748))
 - debug: controller rollover with an active session; document lease coverage ([#1756](https://github.com/telekom/k8s-breakglass/pull/1756))
 - e2e: Retry the cert-manager manifest download ([#1800](https://github.com/telekom/k8s-breakglass/pull/1800))
+- Resolve frontend audit and image metadata warnings ([#1811](https://github.com/telekom/k8s-breakglass/pull/1811))
 
 ### Docs
 

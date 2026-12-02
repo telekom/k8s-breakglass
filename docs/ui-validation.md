@@ -51,6 +51,12 @@ and pixel-changed images; a failed capture cannot produce a successful report.
 Screenshot generation remains in update mode, but the comparison is now between
 the two freshly rendered revisions, not against an overwritten baseline.
 
+Screenshot captures use the same fixed UTC clock in the mock API and browser,
+with an explicit locale and timezone. This keeps fixture timestamps and countdowns
+identical across captures; normal mock development still uses the live clock.
+Debug sessions retain state priority and newest-start ordering, with the session
+name breaking ties so refreshes cannot shuffle equally ranked cards.
+
 The targeted escalation captures cover the initial grouped card, open picker,
 collapsed/expanded target-name lists, selected active/pending targets, and a
 target-specific request dialog with
