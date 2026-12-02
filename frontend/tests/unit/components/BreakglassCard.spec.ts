@@ -193,13 +193,18 @@ describe("BreakglassCard cluster picker", () => {
     await nextTick();
 
     expect(wrapper.text()).toContain("Scheduled session");
-    expect(wrapper.text()).toContain("Approved; starts in");
+    expect(wrapper.text()).toContain("Approved. Starts in");
     expect(wrapper.text()).not.toContain("Awaiting approver");
     expect(wrapper.text()).not.toContain("Pending request");
     // The backend rejects withdraw for approved sessions; drop cancels them.
     expect(wrapper.find('[data-testid="withdraw-button"]').exists()).toBe(false);
     await wrapper.get('[data-testid="drop-button"]').trigger("click");
     expect(wrapper.emitted("drop")?.[0]).toEqual([scheduled]);
+
+    // Between the scheduled time and controller activation, do not claim "starts in 0 seconds".
+    await wrapper.setProps({ time: Date.parse("2026-12-01T01:02:00Z") });
+    expect(wrapper.text()).toContain("Approved. Starting now");
+    expect(wrapper.text()).not.toContain("Starts in");
   });
 
   it("preserves the selected cluster on refresh only while it remains available", async () => {

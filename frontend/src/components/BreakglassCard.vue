@@ -13,6 +13,7 @@ import {
   validateDuration,
 } from "@/utils/breakglassSession";
 import { useModalBehavior } from "@/composables/useModalBehavior";
+import { isScheduled } from "@/composables/useSessionActions";
 import SessionSummaryCard from "@/components/SessionSummaryCard.vue";
 import type { Breakglass } from "@/model/breakglass";
 
@@ -249,9 +250,7 @@ const selectedTarget = computed(() => {
 const sessionPending = computed(() => selectedTarget.value?.sessionPending);
 // Approved sessions waiting for their scheduled start are returned with the pending ones,
 // but they no longer await an approver and can only be dropped, not withdrawn.
-const sessionScheduled = computed(
-  () => (sessionPending.value?.status?.state || "").toLowerCase() === "waitingforscheduledtime",
-);
+const sessionScheduled = computed(() => !!sessionPending.value && isScheduled(sessionPending.value));
 const sessionActive = computed(() => selectedTarget.value?.sessionActive);
 const MAX_VISIBLE_CLUSTERS = 2;
 const clusterOptions = computed(() => props.breakglass.clusterOptions || []);
@@ -262,10 +261,7 @@ const visibleClusters = computed(() =>
 function clusterOptionLabel(cluster: string): string {
   const target = props.breakglass.clusterTargets?.find((target) => target.cluster === cluster);
   if (target?.sessionActive) return `${cluster} (active)`;
-  if (target?.sessionPending) {
-    const scheduled = (target.sessionPending.status?.state || "").toLowerCase() === "waitingforscheduledtime";
-    return `${cluster} (${scheduled ? "scheduled" : "pending"})`;
-  }
+  if (target?.sessionPending) return `${cluster} (${isScheduled(target.sessionPending) ? "scheduled" : "pending"})`;
   return cluster;
 }
 
@@ -350,7 +346,7 @@ const statusDetail = computed(() => {
     return `Expires in ${expiryHumanized.value}`;
   }
   if (sessionScheduled.value && scheduledStartHumanized.value) {
-    return `Starts in ${scheduledStartHumanized.value}`;
+    return scheduledStartHumanized.value;
   }
   if (sessionPending.value && !sessionScheduled.value && timeoutHumanized.value) {
     return `Timeout in ${timeoutHumanized.value}`;
@@ -408,12 +404,15 @@ const expiryHumanized = computed(() => {
   return "";
 });
 
-const scheduledStartHumanized = computed(() => {
+const scheduledStartMs = computed(() => {
   const start = sessionPending.value?.spec?.scheduledStartTime;
-  if (sessionScheduled.value && start) {
-    return humanizeDurationShort(new Date(start).getTime() - props.time);
-  }
-  return "";
+  return sessionScheduled.value && start ? new Date(start).getTime() - props.time : null;
+});
+
+// The controller activates the session shortly after the scheduled time, so a passed start is "starting now".
+const scheduledStartHumanized = computed(() => {
+  if (scheduledStartMs.value === null) return "";
+  return scheduledStartMs.value > 0 ? `Starts in ${humanizeDurationShort(scheduledStartMs.value)}` : "Starting now";
 });
 
 const timeoutHumanized = computed(() => {
@@ -646,7 +645,7 @@ function drop() {
           <p v-if="sessionScheduled">
             {{
               scheduledStartHumanized
-                ? `Approved; starts in ${scheduledStartHumanized}`
+                ? `Approved. ${scheduledStartHumanized}`
                 : "Approved; access starts at the scheduled time"
             }}
           </p>
