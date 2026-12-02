@@ -13,6 +13,21 @@ writes it.
 
 ## [Unreleased]
 
+## [0.3.0-rc.25] - 2026-12-02
+
+### Fixes
+
+- storage-debug: resolve code-scanning alerts in kubestr image ([#1815](https://github.com/telekom/k8s-breakglass/pull/1815))
+- ui: Show "starting now" for scheduled sessions past their start ([#1799](https://github.com/telekom/k8s-breakglass/pull/1799))
+
+### Docs
+
+- Drop the bearer token from webhook kubeconfig examples ([#1814](https://github.com/telekom/k8s-breakglass/pull/1814))
+
+### Dependencies
+
+- npm: Bump humanize-duration ([#1813](https://github.com/telekom/k8s-breakglass/pull/1813))
+
 ## [0.3.0-rc.24] - 2026-12-02
 
 ### Breaking changes
@@ -3095,7 +3110,8 @@ non-buggy case:
 
 ---
 
-[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.24...HEAD
+[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.25...HEAD
+[0.3.0-rc.25]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.24...v0.3.0-rc.25
 [0.3.0-rc.24]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.23...v0.3.0-rc.24
 [0.3.0-rc.20]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.19...v0.3.0-rc.20
 [0.3.0-rc.19]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.18...v0.3.0-rc.19
