@@ -220,7 +220,7 @@ func TestRenewRejectsIdleExpiryDuringFinalRead(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second).Truncate(time.Second)
 	activity := metav1.NewTime(deadline.Add(-time.Minute))
 	expiry := metav1.NewTime(time.Now().Add(time.Hour).Truncate(time.Second))
-	session := &breakglassv1alpha1.DebugSession{ObjectMeta: metav1.ObjectMeta{Name: "renew-idle", Namespace: "default", UID: "renew-uid"}, Spec: breakglassv1alpha1.DebugSessionSpec{RequestedBy: "alice@example.com"}, Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &expiry, LastActivity: &activity, ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{Constraints: &breakglassv1alpha1.DebugSessionConstraints{IdleTimeout: "1m"}}}}
+	session := &breakglassv1alpha1.DebugSession{ObjectMeta: metav1.ObjectMeta{Name: "renew-idle", Namespace: "default", UID: "renew-uid"}, Spec: breakglassv1alpha1.DebugSessionSpec{RequestedBy: "alice@example.com"}, Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, StartsAt: &activity, ExpiresAt: &expiry, LastActivity: &activity, ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{Constraints: &breakglassv1alpha1.DebugSessionConstraints{IdleTimeout: "1m"}}}}
 	hub := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(session).WithStatusSubresource(session).Build()
 	reads := 0
 	reader := interceptor.NewClient(hub, interceptor.Funcs{Get: func(ctx context.Context, cl ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
@@ -254,7 +254,7 @@ func TestRenewRejectsMissingExpiryDuringFinalRead(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second).Truncate(time.Second)
 	activity := metav1.NewTime(deadline.Add(-time.Minute))
 	expiry := metav1.NewTime(time.Now().Add(time.Hour).Truncate(time.Second))
-	session := &breakglassv1alpha1.DebugSession{ObjectMeta: metav1.ObjectMeta{Name: "renew-idle", Namespace: "default", UID: "renew-uid"}, Spec: breakglassv1alpha1.DebugSessionSpec{RequestedBy: "alice@example.com"}, Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, ExpiresAt: &expiry, LastActivity: &activity, ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{Constraints: &breakglassv1alpha1.DebugSessionConstraints{IdleTimeout: "1m"}}}}
+	session := &breakglassv1alpha1.DebugSession{ObjectMeta: metav1.ObjectMeta{Name: "renew-idle", Namespace: "default", UID: "renew-uid"}, Spec: breakglassv1alpha1.DebugSessionSpec{RequestedBy: "alice@example.com"}, Status: breakglassv1alpha1.DebugSessionStatus{State: breakglassv1alpha1.DebugSessionStateActive, StartsAt: &activity, ExpiresAt: &expiry, LastActivity: &activity, ResolvedTemplate: &breakglassv1alpha1.DebugSessionTemplateSpec{Constraints: &breakglassv1alpha1.DebugSessionConstraints{IdleTimeout: "1m"}}}}
 	hub := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(session).WithStatusSubresource(session).Build()
 	reads := 0
 	reader := interceptor.NewClient(hub, interceptor.Funcs{Get: func(ctx context.Context, cl ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {

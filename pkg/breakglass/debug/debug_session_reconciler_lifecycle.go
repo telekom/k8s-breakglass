@@ -2063,7 +2063,7 @@ func (c *DebugSessionController) cleanupPodTemplateResources(ctx context.Context
 // Supports day, week, and year units (e.g., "1d", "1w", "1y") in addition to standard Go duration units.
 func (c *DebugSessionController) parseDuration(requested string, constraints *breakglassv1alpha1.DebugSessionConstraints) time.Duration {
 	defaultDur := time.Hour
-	maxDur := 4 * time.Hour
+	maxDur := defaultDebugSessionMaxDuration
 
 	if constraints != nil {
 		if d, err := breakglassv1alpha1.ParseDuration(constraints.DefaultDuration); err == nil && d > 0 {
