@@ -13,6 +13,26 @@ writes it.
 
 ## [Unreleased]
 
+## [0.3.0-rc.26] - 2026-12-03
+
+### Fixes
+
+- debug: enforce default renewal limits without template constraints ([#1817](https://github.com/telekom/k8s-breakglass/pull/1817))
+
+### Behaviour changes
+
+- DebugSession renewal now enforces the activation defaults when the resolved
+  template has no `constraints` block or leaves `maxDuration`/`maxRenewals`
+  unset: at most 3 renewals and a total lifetime of `4h` from
+  `status.startsAt`. Previously such sessions, including those created from the
+  debug-session catalogue chart, could be renewed without limit. Set explicit
+  template constraints if longer sessions are needed.
+
+### Dependencies
+
+- go: Bump github.com/aws/aws-sdk-go-v2/service/s3 ([#1818](https://github.com/telekom/k8s-breakglass/pull/1818))
+- Bump softprops/action-gh-release ([#1819](https://github.com/telekom/k8s-breakglass/pull/1819))
+
 ## [0.3.0-rc.25] - 2026-12-02
 
 ### Fixes
@@ -3110,7 +3130,8 @@ non-buggy case:
 
 ---
 
-[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.25...HEAD
+[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.26...HEAD
+[0.3.0-rc.26]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.25...v0.3.0-rc.26
 [0.3.0-rc.25]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.24...v0.3.0-rc.25
 [0.3.0-rc.24]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.23...v0.3.0-rc.24
 [0.3.0-rc.20]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.19...v0.3.0-rc.20
