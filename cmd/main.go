@@ -936,6 +936,9 @@ func validateServerTLS(server config.Server, httpEnabled bool) error {
 	if err := server.ValidateWebhook(); err != nil {
 		return fmt.Errorf("validate server TLS config: %w", err)
 	}
+	if err := server.ValidatePlainHTTP(); err != nil {
+		return fmt.Errorf("validate server TLS config: %w", err)
+	}
 	return nil
 }
 
