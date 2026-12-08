@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 468 | 348 | 375 | 272 | 0 | 0 | 0 |
+| controller | 468 | 348 | 376 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -517,7 +517,7 @@ concatenated message.
 | info | `Reloaded client CA bundle` | `file` | api.go |
 | info | `Session activity tracking enabled` |  | api.go |
 | info | `Starting HTTP server` | `address` | api.go |
-| info | `Starting HTTPS server` | `address`, `clientAuth`, `tlsMinVersion`, `tlsReload` | api.go |
+| info | `Starting HTTPS server` | `acceptPlainHTTP`, `address`, `clientAuth`, `tlsMinVersion`, `tlsReload` | api.go |
 | info | `http_request` | `cid`, `ip`†, `latency`, `method`, `path`†, `status`, `user_agent`† | api.go |
 | info | `identity provider loaded` | `authority`, `name`†, `type` | api.go |
 | info | `identity provider reloaded successfully` | `name`†, `type` | api.go |
@@ -527,6 +527,7 @@ concatenated message.
 | warn | `Failed to set trusted proxies` | `error`† | api.go |
 | warn | `HTTP server shutdown error` | `error`† | api.go |
 | warn | `OIDC proxy: server.allowOIDCProxyRedirects is enabled — the proxy will follow upstream 30x responses without re-checking the authority allowlist, which permits SSRF via a redirecting identity provider; unset this field to restore the secure default` |  | api.go |
+| warn | `The HTTPS server also serves plain HTTP (server.tlsAcceptPlainHTTP); turn it off when the proxy in front of it uses HTTPS` |  | api.go |
 | warn | `blocked_request_origin` | `cid`, `normalized_origin`†, `origin`† | api.go |
 | warn | `failed to parse OIDC authority URL` | `authority`, `error`† | api.go |
 | warn | `identity_provider_not_loaded` |  | api.go |
