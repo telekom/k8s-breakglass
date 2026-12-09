@@ -133,7 +133,9 @@ jobs:
   crd-validation:
     name: CRD Schema & API Server Validation
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Takes ~15 min on main already; api/ is a separate module, so its tests
+    # compile separately (go -C api test).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
