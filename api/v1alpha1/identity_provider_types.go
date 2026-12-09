@@ -17,15 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"context"
-
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // GroupSyncProvider defines which provider to use for group synchronization
@@ -300,43 +293,6 @@ type IdentityProvider struct {
 	Status IdentityProviderStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-identityprovider,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=identityproviders,verbs=create;update,versions=v1alpha1,name=identityprovider.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (idp *IdentityProvider) ValidateCreate(ctx context.Context, obj *IdentityProvider) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateIdentityProvider(obj)
-	var allErrs field.ErrorList
-	allErrs = append(allErrs, result.Errors...)
-
-	// Multi-IDP: Validate Issuer field for multi-IDP mode (must be unique - requires k8s client)
-	issuer := obj.Spec.Issuer
-	issuerPath := field.NewPath("spec", "issuer")
-	if issuer == "" {
-		issuer = obj.Spec.OIDC.Authority
-		issuerPath = field.NewPath("spec", "oidc", "authority")
-	}
-	allErrs = append(allErrs, ensureClusterWideUniqueIssuer(ctx, issuer, obj.Name, issuerPath)...)
-
-	var warnings admission.Warnings
-	if len(allErrs) == 0 {
-		return warnings, nil
-	}
-	return warnings, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "IdentityProvider"}, obj.Name, allErrs)
-}
-
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
-func (idp *IdentityProvider) ValidateUpdate(ctx context.Context, oldObj, newObj *IdentityProvider) (admission.Warnings, error) {
-	// For updates, perform same validations as create
-	return idp.ValidateCreate(ctx, newObj)
-}
-
-// ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type
-func (idp *IdentityProvider) ValidateDelete(ctx context.Context, obj *IdentityProvider) (admission.Warnings, error) {
-	// allow deletes
-	return nil, nil
-}
-
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 
@@ -359,12 +315,4 @@ func (idp *IdentityProvider) SetCondition(condition metav1.Condition) {
 // GetCondition retrieves a condition by type from the IdentityProvider status
 func (idp *IdentityProvider) GetCondition(condType string) *metav1.Condition {
 	return apimeta.FindStatusCondition(idp.Status.Conditions, condType)
-}
-
-// SetupWebhookWithManager registers webhooks for IdentityProvider
-func (idp *IdentityProvider) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &IdentityProvider{}).
-		WithValidator(idp).
-		Complete()
 }

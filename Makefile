@@ -175,7 +175,7 @@ test-ssa-envtest: setup-envtest ## Characterize SSA and optimistic status patche
 .PHONY: test-hard-expiry-unit
 test-hard-expiry-unit: vet ## Run the focused unit boundary tests for regular-session hard expiry.
 	go test $(GO_TEST_FLAGS) ./pkg/utils -run 'TestClampBreakglassSessionExpiry'
-	go -C api test $(GO_TEST_FLAGS) ./v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
+	go test $(GO_TEST_FLAGS) ./internal/webhook/v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
 	go test $(GO_TEST_FLAGS) ./pkg/audit -run 'Test(ManagerEmitSync|Service_EmitWhenDisabled|Service_EmitSyncRejectsConfiguredAsyncKafka|Service_ConfiguredSinkConstructionFailureDisablesRequiredAudit|Service_EnabledConfigWithoutSinksIsUnavailable)'
 	go test $(GO_TEST_FLAGS) ./pkg/mail -run 'TestService_EnqueueWhenDisabled'
 	go test $(GO_TEST_FLAGS) ./pkg/breakglass -run 'Test(DropApprovedSessionExpires|DropScheduledApprovedSessionExpiresAndPreservesApprovalHistory|ApproverCancelRunningSession|OwnerActionsMatchAlternateAuthIdentifiers|GetBreakglassSessionByNameExpiredApprovalMetadata|ExpireApprovedSessions|ExpirePendingSessions|ExpireIdleSessions|CleanupDuplicateSessions|DuplicateCleanupAudit|IsSessionAccessActive)'
@@ -193,7 +193,7 @@ test-hard-expiry-e2e: ## Run the focused multicluster hard-expiry behavior lane 
 .PHONY: validate-samples
 validate-samples: manifests ## Validate all YAML samples in config/samples against CRD schemas.
 	@echo "Validating sample YAML files..."
-	go -C api test ./v1alpha1/... -run TestSamplesAreValid -v
+	go test ./internal/webhook/v1alpha1 -run TestSamplesAreValid -v
 	@echo "Sample validation passed"
 
 .PHONY: validate-crds

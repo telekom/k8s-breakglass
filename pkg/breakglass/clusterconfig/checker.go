@@ -9,6 +9,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/api/v1alpha1/applyconfiguration/ssa"
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
@@ -92,7 +93,7 @@ func (ccc ClusterConfigChecker) runOnce(ctx context.Context, lg *zap.SugaredLogg
 
 		// Perform structural validation using shared validation function.
 		// This catches malformed resources that somehow bypassed the admission webhook.
-		validationResult := breakglassv1alpha1.ValidateClusterConfig(&cc)
+		validationResult := webhookv1alpha1.ValidateClusterConfig(&cc)
 		if !validationResult.IsValid() {
 			msg := "ClusterConfig failed structural validation: " + validationResult.ErrorMessage()
 			lg.Warnw(msg, "cluster", cc.Name)

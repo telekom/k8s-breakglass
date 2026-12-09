@@ -1,0 +1,21 @@
+---
+section: Breaking changes
+---
+
+- Go API of `github.com/telekom/k8s-breakglass/api/v1alpha1` (#PR): the
+  admission webhooks moved to the controller's `internal/webhook/v1alpha1`
+  package, so the api module no longer depends on controller-runtime's
+  client and webhook packages, sprig, zap or kube-apiserver's CEL validation.
+  Removed from `api/v1alpha1`: the `ValidateCreate`, `ValidateUpdate`,
+  `ValidateDelete` and `SetupWebhookWithManager` methods of the CRD types,
+  `ValidateClusterConfig`, `ValidateIdentityProvider`,
+  `ValidateBreakglassSessionWithContext`, `CheckNameCollisions`,
+  `SetSessionCreatorReviews`, `InitWebhookClient`, `InitWebhookReader`,
+  `GetWebhookClient`, `GetWebhookReader`, `GetWebhookCache` and
+  `KubernetesIdentityConfig.Validate`/`ValidateWithDiscoveryURL`.
+  `SchemeBuilder` is now apimachinery's `runtime.SchemeBuilder` instead of
+  controller-runtime's deprecated `scheme.Builder`; `AddToScheme` is
+  unchanged. The other `Validate*` functions stay, joined by
+  `ValidateDebugSessionUpdate` and four field validators. Admission behaviour
+  is unchanged, except that the MailProvider "only one default" error names
+  the admitted provider instead of an empty name.

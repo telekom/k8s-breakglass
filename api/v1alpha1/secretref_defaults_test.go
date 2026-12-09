@@ -20,48 +20,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 )
-
-// TestRotatedRefreshTokenKeyCannotAliasRuntimeDefault is the regression test for
-// finding #190. Admission resolved an omitted refreshTokenSecretRef.key to
-// "value" while the runtime resolves it to "token", so
-// `rotatedRefreshTokenKey: token` with an omitted key was accepted as a
-// *distinct* key while the runtime read and wrote the same key — the rotated
-// token overwrote the seed token, risking permanent loss of spoke access once
-// the rotated token expires. Before the fix both asserts below fail (no error
-// is returned for "token").
-func TestRotatedRefreshTokenKeyCannotAliasRuntimeDefault(t *testing.T) {
-	ref := &SecretKeyReference{Name: "my-rt", Namespace: "breakglass-system"} // key omitted
-
-	t.Run("OIDCAuthConfig", func(t *testing.T) {
-		errs := validateOIDCAuthConfig(&OIDCAuthConfig{
-			IssuerURL:              "https://idp.example.com",
-			ClientID:               "breakglass",
-			Server:                 "https://api.cluster.example.com:6443",
-			RefreshTokenSecretRef:  ref,
-			RotatedRefreshTokenKey: DefaultRefreshTokenSecretKey,
-		}, field.NewPath("spec", "oidcAuth"))
-		require.NotEmpty(t, errs,
-			"rotatedRefreshTokenKey %q must be rejected: the runtime resolves an omitted key to it",
-			DefaultRefreshTokenSecretKey)
-		assert.Contains(t, errs.ToAggregate().Error(), "must differ")
-	})
-
-	t.Run("OIDCFromIdentityProviderConfig", func(t *testing.T) {
-		errs := validateOIDCFromIdentityProviderConfig(&OIDCFromIdentityProviderConfig{
-			Name:                   "my-idp",
-			Server:                 "https://api.cluster.example.com:6443",
-			RefreshTokenSecretRef:  ref,
-			RotatedRefreshTokenKey: DefaultRefreshTokenSecretKey,
-		}, field.NewPath("spec", "oidcFromIdentityProvider"))
-		require.NotEmpty(t, errs,
-			"rotatedRefreshTokenKey %q must be rejected: the runtime resolves an omitted key to it",
-			DefaultRefreshTokenSecretKey)
-		assert.Contains(t, errs.ToAggregate().Error(), "must differ")
-	})
-}
 
 func TestResolveSecretKey(t *testing.T) {
 	assert.Equal(t, "explicit", ResolveSecretKey(&SecretKeyReference{Key: "explicit"}, "fb"))
@@ -82,23 +41,6 @@ func TestReservedRefreshTokenKeys(t *testing.T) {
 		ReservedRefreshTokenKeys(&SecretKeyReference{}))
 	assert.Equal(t, []string{DefaultRefreshTokenSecretKey, DefaultSecretKey},
 		ReservedRefreshTokenKeys(nil))
-}
-
-func TestValidateRotatedRefreshTokenKey(t *testing.T) {
-	path := field.NewPath("spec", "oidcAuth")
-
-	assert.Nil(t, validateRotatedRefreshTokenKey("rotated", &SecretKeyReference{}, path))
-	assert.Nil(t, validateRotatedRefreshTokenKey("token", &SecretKeyReference{Key: "seed"}, path),
-		"an explicit seed key must not reserve the runtime default")
-
-	for _, bad := range []string{DefaultRefreshTokenSecretKey, DefaultSecretKey} {
-		err := validateRotatedRefreshTokenKey(bad, &SecretKeyReference{}, path)
-		if assert.NotNil(t, err, "key %q must be rejected", bad) {
-			assert.Contains(t, err.Error(), "must differ")
-			assert.Contains(t, err.Field, "rotatedRefreshTokenKey")
-		}
-	}
-	assert.NotNil(t, validateRotatedRefreshTokenKey("seed", &SecretKeyReference{Key: "seed"}, path))
 }
 
 // TestCASecretKeyConstantsAreConsistent documents the invariant that broke:

@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
 )
 
@@ -188,7 +189,7 @@ func (r *IdentityProviderReconciler) Reconcile(ctx context.Context, req reconcil
 
 	// Perform structural validation using shared validation function.
 	// This catches malformed resources that somehow bypassed the admission webhook.
-	validationResult := breakglassv1alpha1.ValidateIdentityProvider(idp)
+	validationResult := webhookv1alpha1.ValidateIdentityProvider(idp)
 	if !validationResult.IsValid() {
 		r.logger.Warnw("IdentityProvider failed structural validation, skipping reconciliation",
 			"name", req.Name,

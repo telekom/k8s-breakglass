@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+// SPDX-License-Identifier: Apache-2.0
+
 package v1alpha1
 
 import (
@@ -5,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -12,14 +16,14 @@ import (
 
 func TestCrossNamespaceNameUniqueness_BreakglassSession(t *testing.T) {
 	s := runtime.NewScheme()
-	if err := AddToScheme(s); err != nil {
+	if err := breakglassv1alpha1.AddToScheme(s); err != nil {
 		t.Fatalf("failed to add scheme: %v", err)
 	}
 
 	// existing object in namespace-a (must be a valid spec)
-	existing := &BreakglassSession{
+	existing := &breakglassv1alpha1.BreakglassSession{
 		ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-a"},
-		Spec:       BreakglassSessionSpec{Cluster: "cluster-1", User: "user@example.com", GrantedGroup: "some-group"},
+		Spec:       breakglassv1alpha1.BreakglassSessionSpec{Cluster: "cluster-1", User: "user@example.com", GrantedGroup: "some-group"},
 	}
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(existing).Build()
@@ -28,8 +32,8 @@ func TestCrossNamespaceNameUniqueness_BreakglassSession(t *testing.T) {
 	webhookCache = nil
 
 	// attempt create in namespace-b should be invalid due to name collision
-	attempt := &BreakglassSession{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-b"}, Spec: BreakglassSessionSpec{Cluster: "cluster-1", User: "user@example.com", GrantedGroup: "some-group"}}
-	_, err := attempt.ValidateCreate(context.Background(), attempt)
+	attempt := &breakglassv1alpha1.BreakglassSession{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-b"}, Spec: breakglassv1alpha1.BreakglassSessionSpec{Cluster: "cluster-1", User: "user@example.com", GrantedGroup: "some-group"}}
+	_, err := (&BreakglassSessionCustomValidator{}).ValidateCreate(context.Background(), attempt)
 	if err == nil {
 		t.Fatalf("expected validation error due to name collision, got nil")
 	}
@@ -40,17 +44,17 @@ func TestCrossNamespaceNameUniqueness_BreakglassSession(t *testing.T) {
 
 func TestCrossNamespaceNameUniqueness_BreakglassEscalation(t *testing.T) {
 	s := runtime.NewScheme()
-	if err := AddToScheme(s); err != nil {
+	if err := breakglassv1alpha1.AddToScheme(s); err != nil {
 		t.Fatalf("failed to add scheme: %v", err)
 	}
 
-	existing := &BreakglassEscalation{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-a"}, Spec: BreakglassEscalationSpec{EscalatedGroup: "g"}}
+	existing := &breakglassv1alpha1.BreakglassEscalation{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-a"}, Spec: breakglassv1alpha1.BreakglassEscalationSpec{EscalatedGroup: "g"}}
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(existing).Build()
 	webhookClient = fakeClient
 	webhookCache = nil
 
-	attempt := &BreakglassEscalation{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-b"}, Spec: BreakglassEscalationSpec{EscalatedGroup: "g"}}
-	_, err := attempt.ValidateCreate(context.Background(), attempt)
+	attempt := &breakglassv1alpha1.BreakglassEscalation{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-b"}, Spec: breakglassv1alpha1.BreakglassEscalationSpec{EscalatedGroup: "g"}}
+	_, err := (&BreakglassEscalationCustomValidator{}).ValidateCreate(context.Background(), attempt)
 	if err == nil {
 		t.Fatalf("expected validation error due to name collision, got nil")
 	}
@@ -61,17 +65,17 @@ func TestCrossNamespaceNameUniqueness_BreakglassEscalation(t *testing.T) {
 
 func TestCrossNamespaceNameUniqueness_ClusterConfig(t *testing.T) {
 	s := runtime.NewScheme()
-	if err := AddToScheme(s); err != nil {
+	if err := breakglassv1alpha1.AddToScheme(s); err != nil {
 		t.Fatalf("failed to add scheme: %v", err)
 	}
 
-	existing := &ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-a"}, Spec: ClusterConfigSpec{KubeconfigSecretRef: &SecretKeyReference{}}}
+	existing := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-a"}, Spec: breakglassv1alpha1.ClusterConfigSpec{KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{}}}
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(existing).Build()
 	webhookClient = fakeClient
 	webhookCache = nil
 
-	attempt := &ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-b"}, Spec: ClusterConfigSpec{KubeconfigSecretRef: &SecretKeyReference{}}}
-	_, err := attempt.ValidateCreate(context.Background(), attempt)
+	attempt := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "same-name", Namespace: "namespace-b"}, Spec: breakglassv1alpha1.ClusterConfigSpec{KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{}}}
+	_, err := (&ClusterConfigCustomValidator{}).ValidateCreate(context.Background(), attempt)
 	if err == nil {
 		t.Fatalf("expected validation error due to name collision, got nil")
 	}

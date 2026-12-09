@@ -17,16 +17,10 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"context"
-
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // DebugSessionTemplateMode defines the mode of operation for the debug session.
@@ -1315,8 +1309,6 @@ type DebugSessionTemplate struct {
 	Status DebugSessionTemplateStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-debugsessiontemplate,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=debugsessiontemplates,verbs=create;update,versions=v1alpha1,name=debugsessiontemplate.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
 // SetCondition updates or adds a condition in the DebugSessionTemplate status
 func (dst *DebugSessionTemplate) SetCondition(condition metav1.Condition) {
 	apimeta.SetStatusCondition(&dst.Status.Conditions, condition)
@@ -1325,39 +1317,6 @@ func (dst *DebugSessionTemplate) SetCondition(condition metav1.Condition) {
 // GetCondition retrieves a condition by type from the DebugSessionTemplate status
 func (dst *DebugSessionTemplate) GetCondition(condType string) *metav1.Condition {
 	return apimeta.FindStatusCondition(dst.Status.Conditions, condType)
-}
-
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (dst *DebugSessionTemplate) ValidateCreate(ctx context.Context, obj *DebugSessionTemplate) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDebugSessionTemplate(obj)
-	if result.IsValid() {
-		return result.Warnings, nil
-	}
-	return result.Warnings, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugSessionTemplate"}, obj.Name, result.Errors)
-}
-
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
-func (dst *DebugSessionTemplate) ValidateUpdate(ctx context.Context, oldObj, newObj *DebugSessionTemplate) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDebugSessionTemplate(newObj)
-	if result.IsValid() {
-		return result.Warnings, nil
-	}
-	return result.Warnings, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugSessionTemplate"}, newObj.Name, result.Errors)
-}
-
-// ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type
-func (dst *DebugSessionTemplate) ValidateDelete(ctx context.Context, obj *DebugSessionTemplate) (admission.Warnings, error) {
-	return nil, nil
-}
-
-// SetupWebhookWithManager registers webhooks for DebugSessionTemplate
-func (dst *DebugSessionTemplate) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &DebugSessionTemplate{}).
-		WithValidator(dst).
-		Complete()
 }
 
 func validateDebugSessionTemplateSpec(template *DebugSessionTemplate) field.ErrorList {

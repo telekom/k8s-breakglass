@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/cert"
 	"github.com/telekom/k8s-breakglass/pkg/cli"
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
@@ -81,7 +82,7 @@ func Setup(
 		if err != nil {
 			return fmt.Errorf("create client for session creator checks: %w", err)
 		}
-		breakglassv1alpha1.SetSessionCreatorReviews(clientset.AuthorizationV1().SubjectAccessReviews())
+		webhookv1alpha1.SetSessionCreatorReviews(clientset.AuthorizationV1().SubjectAccessReviews())
 		log.Infow("Direct session creation requires the session creator RBAC verb", "verb", breakglassv1alpha1.SessionCreatorVerb)
 	}
 
@@ -103,13 +104,9 @@ func Setup(
 	}
 	log.Infow("Webhook health check handlers registered")
 
-	type webhookRegistrar interface {
-		SetupWebhookWithManager(ctrl.Manager) error
-	}
-
-	registerWebhook := func(r webhookRegistrar, name string, mgr ctrl.Manager, log *zap.SugaredLogger) error {
+	registerWebhook := func(setup func(ctrl.Manager) error, name string, mgr ctrl.Manager, log *zap.SugaredLogger) error {
 		log.Debugf("Starting webhook registration for %s", name)
-		if err := r.SetupWebhookWithManager(mgr); err != nil {
+		if err := setup(mgr); err != nil {
 			return fmt.Errorf("failed to setup %s webhook with manager: %w", name, err)
 		}
 		log.Infof("Successfully registered %s webhook", name)
@@ -118,40 +115,40 @@ func Setup(
 
 	// Register validating webhooks (conditionally based on enableValidatingWebhooks)
 	if enableValidatingWebhooks {
-		if err := registerWebhook(&breakglassv1alpha1.BreakglassSession{}, "BreakglassSession", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupBreakglassSessionWebhookWithManager, "BreakglassSession", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.BreakglassEscalation{}, "BreakglassEscalation", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupBreakglassEscalationWebhookWithManager, "BreakglassEscalation", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.ClusterConfig{}, "ClusterConfig", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupClusterConfigWebhookWithManager, "ClusterConfig", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.IdentityProvider{}, "IdentityProvider", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupIdentityProviderWebhookWithManager, "IdentityProvider", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.MailProvider{}, "MailProvider", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupMailProviderWebhookWithManager, "MailProvider", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.DenyPolicy{}, "DenyPolicy", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupDenyPolicyWebhookWithManager, "DenyPolicy", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.DebugSession{}, "DebugSession", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupDebugSessionWebhookWithManager, "DebugSession", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.DebugSessionTemplate{}, "DebugSessionTemplate", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupDebugSessionTemplateWebhookWithManager, "DebugSessionTemplate", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.DebugPodTemplate{}, "DebugPodTemplate", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupDebugPodTemplateWebhookWithManager, "DebugPodTemplate", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.AuditConfig{}, "AuditConfig", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupAuditConfigWebhookWithManager, "AuditConfig", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.DebugSessionClusterBinding{}, "DebugSessionClusterBinding", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupDebugSessionClusterBindingWebhookWithManager, "DebugSessionClusterBinding", mgr, log); err != nil {
 			return err
 		}
-		if err := registerWebhook(&breakglassv1alpha1.DebugSessionCleanupAcknowledgement{}, "DebugSessionCleanupAcknowledgement", mgr, log); err != nil {
+		if err := registerWebhook(webhookv1alpha1.SetupDebugSessionCleanupAcknowledgementWebhookWithManager, "DebugSessionCleanupAcknowledgement", mgr, log); err != nil {
 			return err
 		}
 	} else {

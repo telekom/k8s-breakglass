@@ -4,16 +4,7 @@
 package v1alpha1
 
 import (
-	"context"
-	"fmt"
-
-	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // CleanupAcknowledgedIdentity names one DebugSession cleanup residual by its
@@ -187,45 +178,4 @@ type DebugSessionCleanupAcknowledgementStatus struct {
 	Message string `json:"message,omitempty"`
 	// processedAt is when the controller processed the acknowledgement.
 	ProcessedAt metav1.Time `json:"processedAt"`
-}
-
-// +kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-debugsessioncleanupacknowledgement,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=debugsessioncleanupacknowledgements,verbs=create;update,versions=v1alpha1,name=debugsessioncleanupacknowledgement.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
-// ValidateCreate requires acknowledgedBy to equal the requesting user.
-func (a *DebugSessionCleanupAcknowledgement) ValidateCreate(ctx context.Context, obj *DebugSessionCleanupAcknowledgement) (admission.Warnings, error) {
-	path := field.NewPath("spec").Child("acknowledgedBy")
-	req, err := admission.RequestFromContext(ctx)
-	var errs field.ErrorList
-	switch {
-	case err != nil || req.UserInfo.Username == "":
-		errs = append(errs, field.Forbidden(path, "an authenticated admission request is required"))
-	case obj.Spec.AcknowledgedBy != req.UserInfo.Username:
-		errs = append(errs, field.Invalid(path, obj.Spec.AcknowledgedBy, fmt.Sprintf("must equal the requesting user %q", req.UserInfo.Username)))
-	}
-	if len(errs) == 0 {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: GroupVersion.Group, Kind: "DebugSessionCleanupAcknowledgement"}, obj.Name, errs)
-}
-
-// ValidateUpdate rejects any spec change. The CRD rule self == oldSelf
-// enforces the same, but CEL validation is not enabled on every supported
-// hub (Kubernetes 1.24), and a changed acknowledgedBy would keep the
-// creation timestamp the controller trusts.
-func (a *DebugSessionCleanupAcknowledgement) ValidateUpdate(_ context.Context, oldObj, newObj *DebugSessionCleanupAcknowledgement) (admission.Warnings, error) {
-	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: GroupVersion.Group, Kind: "DebugSessionCleanupAcknowledgement"}, newObj.Name,
-		field.ErrorList{field.Forbidden(field.NewPath("spec"), "is immutable; create a new acknowledgement instead")})
-}
-
-// ValidateDelete allows deletion; processed outcomes stay in session status.
-func (a *DebugSessionCleanupAcknowledgement) ValidateDelete(context.Context, *DebugSessionCleanupAcknowledgement) (admission.Warnings, error) {
-	return nil, nil
-}
-
-// SetupWebhookWithManager registers the acknowledgement webhook.
-func (a *DebugSessionCleanupAcknowledgement) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr, &DebugSessionCleanupAcknowledgement{}).WithValidator(a).Complete()
 }

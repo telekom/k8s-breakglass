@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -25,17 +26,17 @@ func TestSessionValidateCreateAuthorizesCreators(t *testing.T) {
 	const service = "system:serviceaccount:breakglass-system:manager"
 	asCaller := func(username, resource string, groups ...string) context.Context {
 		return admission.NewContextWithRequest(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-			Resource:  metav1.GroupVersionResource{Group: GroupVersion.Group, Version: GroupVersion.Version, Resource: resource},
+			Resource:  metav1.GroupVersionResource{Group: breakglassv1alpha1.GroupVersion.Group, Version: breakglassv1alpha1.GroupVersion.Version, Resource: resource},
 			Namespace: "team-a",
 			UserInfo:  authenticationv1.UserInfo{Username: username, Groups: groups},
 		}})
 	}
-	newDebug := func() *DebugSession {
-		return &DebugSession{Spec: DebugSessionSpec{Cluster: "cluster", TemplateRef: "template", RequestedBy: "alice@example.com"}}
+	newDebug := func() *breakglassv1alpha1.DebugSession {
+		return &breakglassv1alpha1.DebugSession{Spec: breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster", TemplateRef: "template", RequestedBy: "alice@example.com"}}
 	}
-	newBreakglass := func() *BreakglassSession {
-		return &BreakglassSession{ObjectMeta: metav1.ObjectMeta{Name: "s1"},
-			Spec: BreakglassSessionSpec{Cluster: "cluster", User: "alice@example.com", GrantedGroup: "admins"}}
+	newBreakglass := func() *breakglassv1alpha1.BreakglassSession {
+		return &breakglassv1alpha1.BreakglassSession{ObjectMeta: metav1.ObjectMeta{Name: "s1"},
+			Spec: breakglassv1alpha1.BreakglassSessionSpec{Cluster: "cluster", User: "alice@example.com", GrantedGroup: "admins"}}
 	}
 
 	cases := []struct {
@@ -75,9 +76,9 @@ func TestSessionValidateCreateAuthorizesCreators(t *testing.T) {
 				return asCaller(tc.username, resource, tc.groups...)
 			}
 			debug := newDebug()
-			_, debugErr := debug.ValidateCreate(contextFor("debugsessions"), debug)
+			_, debugErr := (&DebugSessionCustomValidator{}).ValidateCreate(contextFor("debugsessions"), debug)
 			bg := newBreakglass()
-			_, bgErr := bg.ValidateCreate(contextFor("breakglasssessions"), bg)
+			_, bgErr := (&BreakglassSessionCustomValidator{}).ValidateCreate(contextFor("breakglasssessions"), bg)
 			for kind, err := range map[string]error{"DebugSession": debugErr, "BreakglassSession": bgErr} {
 				if tc.allowed && err != nil {
 					t.Errorf("%s: expected creation to be admitted, got %v", kind, err)
@@ -137,12 +138,12 @@ func TestSessionValidateCreateChecksCreatorVerb(t *testing.T) {
 			t.Cleanup(func() { SetSessionCreatorReviews(nil) })
 
 			ctx := admission.NewContextWithRequest(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-				Resource:  metav1.GroupVersionResource{Group: GroupVersion.Group, Version: "v1alpha1", Resource: "debugsessions"},
+				Resource:  metav1.GroupVersionResource{Group: breakglassv1alpha1.GroupVersion.Group, Version: "v1alpha1", Resource: "debugsessions"},
 				Namespace: "team-a",
 				UserInfo:  authenticationv1.UserInfo{Username: "kubernetes-admin", Groups: []string{"kubeadm:cluster-admins"}},
 			}})
-			debug := &DebugSession{Spec: DebugSessionSpec{Cluster: "cluster", TemplateRef: "template", RequestedBy: "alice@example.com"}}
-			_, err := debug.ValidateCreate(ctx, debug)
+			debug := &breakglassv1alpha1.DebugSession{Spec: breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster", TemplateRef: "template", RequestedBy: "alice@example.com"}}
+			_, err := (&DebugSessionCustomValidator{}).ValidateCreate(ctx, debug)
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("expected creation to be admitted, got %v", err)
 			}
@@ -153,8 +154,8 @@ func TestSessionValidateCreateChecksCreatorVerb(t *testing.T) {
 				t.Fatalf("expected one SubjectAccessReview, got %d", len(seen))
 			}
 			attrs := seen[0].Spec.ResourceAttributes
-			if seen[0].Spec.User != "kubernetes-admin" || attrs.Verb != SessionCreatorVerb || attrs.Resource != "debugsessions" ||
-				attrs.Group != GroupVersion.Group || attrs.Namespace != "team-a" {
+			if seen[0].Spec.User != "kubernetes-admin" || attrs.Verb != breakglassv1alpha1.SessionCreatorVerb || attrs.Resource != "debugsessions" ||
+				attrs.Group != breakglassv1alpha1.GroupVersion.Group || attrs.Namespace != "team-a" {
 				t.Fatalf("unexpected review spec: %+v", seen[0].Spec)
 			}
 		})

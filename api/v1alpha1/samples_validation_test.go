@@ -20,7 +20,6 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -32,115 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
-
-// TestSamplesAreValid validates deployment samples and shared dev ClusterConfig examples
-// can be parsed and conform to the CRD schema. This ensures samples are always up-to-date
-// with the API types and don't have typos or missing required fields.
-func TestSamplesAreValid(t *testing.T) {
-	// Build the scheme with all our types
-	scheme := runtime.NewScheme()
-	if err := AddToScheme(scheme); err != nil {
-		t.Fatalf("Failed to add scheme: %v", err)
-	}
-
-	// Create a decoder for our types
-	codecFactory := serializer.NewCodecFactory(scheme)
-	decoder := codecFactory.UniversalDeserializer()
-
-	// Find samples directory relative to this test file
-	samplesDir := findSamplesDir(t)
-
-	// Get all YAML files in the samples directory
-	files, err := filepath.Glob(filepath.Join(samplesDir, "*.yaml"))
-	if err != nil {
-		t.Fatalf("Failed to glob samples: %v", err)
-	}
-
-	if len(files) == 0 {
-		t.Fatalf("No sample files found in %s", samplesDir)
-	}
-
-	files = append(files, filepath.Join(samplesDir, "..", "dev", "resources", "crs", "cluster-configs-test.yaml"))
-	t.Logf("Found %d sample/config fixtures", len(files))
-
-	// Track validated resources by kind for coverage reporting
-	validatedKinds := make(map[string]int)
-	totalDocs := 0
-	skippedDocs := 0
-
-	for _, file := range files {
-		t.Run(filepath.Base(file), func(t *testing.T) {
-			data, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatalf("Failed to read file: %v", err)
-			}
-
-			// Split multi-document YAML files
-			docs := splitYAMLDocuments(t, data)
-
-			for i, doc := range docs {
-				totalDocs++
-
-				// Skip empty documents
-				if len(bytes.TrimSpace(doc)) == 0 {
-					skippedDocs++
-					continue
-				}
-
-				// Skip non-breakglass resources (e.g., Secrets, ConfigMaps in samples)
-				if !isBreakglassResource(doc) {
-					skippedDocs++
-					continue
-				}
-
-				// Decode the object
-				obj, gvk, err := decoder.Decode(doc, nil, nil)
-				if err != nil {
-					t.Errorf("Document %d: failed to decode: %v\nContent:\n%s", i+1, err, truncateForError(doc))
-					continue
-				}
-
-				// Run validation based on type
-				if err := validateDecodedObject(obj); err != nil {
-					t.Errorf("Document %d (%s): validation failed: %v", i+1, gvk.Kind, err)
-					continue
-				}
-
-				validatedKinds[gvk.Kind]++
-				t.Logf("Document %d: successfully validated %s", i+1, gvk.Kind)
-			}
-		})
-	}
-
-	// Report coverage
-	t.Logf("\n=== Sample Validation Summary ===")
-	t.Logf("Total documents: %d", totalDocs)
-	t.Logf("Skipped (non-breakglass): %d", skippedDocs)
-	t.Logf("Validated resources by kind:")
-	for kind, count := range validatedKinds {
-		t.Logf("  - %s: %d", kind, count)
-	}
-
-	// Ensure we have samples for all CRD types
-	requiredKinds := []string{
-		"BreakglassEscalation",
-		"BreakglassSession",
-		"ClusterConfig",
-		"IdentityProvider",
-		"MailProvider",
-		"DenyPolicy",
-		"DebugSessionTemplate",
-		"DebugPodTemplate",
-		"DebugSession",
-		"AuditConfig",
-	}
-
-	for _, kind := range requiredKinds {
-		if validatedKinds[kind] == 0 {
-			t.Errorf("Missing sample for CRD kind: %s", kind)
-		}
-	}
-}
 
 // TestSampleCoverage ensures every major feature has at least one sample
 func TestSampleCoverage(t *testing.T) {
@@ -413,66 +303,6 @@ func splitYAMLDocuments(t *testing.T, data []byte) [][]byte {
 func isBreakglassResource(doc []byte) bool {
 	// Quick check for our API group
 	return bytes.Contains(doc, []byte("breakglass.t-caas.telekom.com"))
-}
-
-// validateDecodedObject runs validation on a decoded object
-func validateDecodedObject(obj runtime.Object) error {
-	switch o := obj.(type) {
-	case *BreakglassEscalation:
-		result := ValidateBreakglassEscalation(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *BreakglassSession:
-		result := ValidateBreakglassSession(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *ClusterConfig:
-		result := ValidateClusterConfig(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *IdentityProvider:
-		result := ValidateIdentityProvider(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *MailProvider:
-		result := ValidateMailProvider(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *DenyPolicy:
-		result := ValidateDenyPolicy(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *DebugSessionTemplate:
-		result := ValidateDebugSessionTemplate(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *DebugPodTemplate:
-		result := ValidateDebugPodTemplate(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *DebugSession:
-		result := ValidateDebugSession(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	case *AuditConfig:
-		result := ValidateAuditConfig(o)
-		if len(result.Errors) > 0 {
-			return fmt.Errorf("validation errors: %v", result.Errors)
-		}
-	default:
-		// Unknown type - just ensure it decoded successfully
-		return nil
-	}
-	return nil
 }
 
 // truncateForError truncates content for error messages

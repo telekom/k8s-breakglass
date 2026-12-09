@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -309,7 +311,7 @@ func asUser(user string) context.Context {
 func TestCleanupAcknowledgementWebhookVerifiesTheActor(t *testing.T) {
 	ds := failingSession(t)
 	ack := acknowledgement(ds, "a", acknowledgedPolicyExceptions...)
-	validator := &breakglassv1alpha1.DebugSessionCleanupAcknowledgement{}
+	validator := &webhookv1alpha1.DebugSessionCleanupAcknowledgementCustomValidator{}
 	_, err := validator.ValidateCreate(asUser("operator@example.com"), ack)
 	require.NoError(t, err)
 	_, err = validator.ValidateCreate(asUser("requester@example.com"), ack)

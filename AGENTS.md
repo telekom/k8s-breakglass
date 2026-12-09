@@ -35,7 +35,8 @@ This project uses hierarchical `AGENTS.md` files to provide context-specific ins
 
 ```
 cmd/main.go                    Entry point (5 deployment patterns)
-api/v1alpha1/                  CRD types, webhooks, fuzz tests
+api/v1alpha1/                  CRD types, pure validation, fuzz tests (separate Go module)
+internal/webhook/v1alpha1/     Admission webhooks; validation that needs a client or CEL
 pkg/breakglass/                Session lifecycle, group checking, identity
   clusterconfig/               Cluster config readiness checker
   debug/                       Debug session API, reconciler, kubectl exec
@@ -87,7 +88,7 @@ manifest with keyless Cosign.
 7. **Documentation mandatory**: Update `docs/` with every code change.
 8. **No CHANGELOG edits**: Never edit `CHANGELOG.md` in a PR. The squash-merged PR title (Conventional Commit) is the changelog line; add a `changes/<pr>.md` fragment for upgrade notes, breaking or behaviour changes (`changes/README.md`).
 9. **E2E sessions**: Use API helpers (`e2e/helpers/api.go`), not direct K8s client creation.
-10. **Fuzz tests**: Exist at `api/v1alpha1/fuzz_test.go`, `pkg/breakglass/fuzz_test.go`, and `pkg/breakglass/debug/fuzz_test.go`.
+10. **Fuzz tests**: Exist at `api/v1alpha1/fuzz_test.go`, `internal/webhook/v1alpha1/fuzz_test.go`, `pkg/breakglass/fuzz_test.go`, and `pkg/breakglass/debug/fuzz_test.go`.
 11. **Strict Readiness Enforcement**: Unready clusters (`Ready=False`) MUST be hidden from Escalation API by default (`activeOnly=true`) and MUST be blocked from session requests at the controller level.
 12. **Utility-image mutation boundary**: Bind every supplied repair flag to an immutable controller-owned approval tuple, reject duplicates and irrelevant flags, pin kernel object identity (for example ifindex) across preflight and mutation, and make volume leases crash-recoverable only for the same immutable operation.
 

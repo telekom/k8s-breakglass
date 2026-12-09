@@ -1,13 +1,5 @@
 package v1alpha1
 
-import (
-	"fmt"
-	"slices"
-	"strings"
-
-	"k8s.io/apimachinery/pkg/util/validation/field"
-)
-
 // Default data keys used when a SecretKeyReference omits its Key field.
 //
 // Historically each call site inlined its own default string, which drifted
@@ -71,16 +63,4 @@ func ReservedRefreshTokenKeys(ref *SecretKeyReference) []string {
 		return []string{ref.Key}
 	}
 	return []string{DefaultRefreshTokenSecretKey, DefaultSecretKey}
-}
-
-// validateRotatedRefreshTokenKey rejects a rotatedRefreshTokenKey that aliases
-// any key the seed token may be read from. Returns nil when the key is safe.
-func validateRotatedRefreshTokenKey(rotatedKey string, ref *SecretKeyReference, fieldPath *field.Path) *field.Error {
-	reserved := ReservedRefreshTokenKeys(ref)
-	if !slices.Contains(reserved, rotatedKey) {
-		return nil
-	}
-	return field.Invalid(fieldPath.Child("rotatedRefreshTokenKey"), rotatedKey,
-		fmt.Sprintf("must differ from the key in refreshTokenSecretRef to avoid overwriting the original token "+
-			"(reserved seed-token keys: %s)", strings.Join(reserved, ", ")))
 }
