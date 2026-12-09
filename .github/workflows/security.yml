@@ -48,8 +48,11 @@ jobs:
         id: scan
         continue-on-error: true
         run: |
-          govulncheck ./...
-          (cd api && govulncheck ./...)
+          # Scan both modules even if the first scan fails.
+          status=0
+          if ! govulncheck ./...; then status=1; fi
+          if ! (cd api && govulncheck ./...); then status=1; fi
+          exit "$status"
 
       - name: Report security scan status
         if: always() && (steps.install.outcome != 'success' || steps.scan.outcome != 'success')

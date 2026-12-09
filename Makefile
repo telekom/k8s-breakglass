@@ -86,6 +86,7 @@ test-release-security: ## Run release and OCI security behavioral tests.
 	bash hack/test-chart-sbom.sh
 	bash hack/test-slsa-provenance.sh
 	bash hack/test-release-inventory.sh
+	bash hack/test-verify-api-require.sh
 	bash hack/verify-catalogue-supply-chain-test.sh
 	bash utils/images/tests/verify-oci-attestations-test.sh
 
@@ -108,8 +109,10 @@ verify-acceptance-matrix: ## Verify every DebugSession acceptance matrix row cit
 
 .PHONY: vulncheck
 vulncheck: govulncheck ## Run govulncheck to check for known vulnerabilities.
-	$(GOVULNCHECK) ./...
-	cd api && $(GOVULNCHECK) ./...
+	@status=0; \
+	$(GOVULNCHECK) ./... || status=1; \
+	(cd api && $(GOVULNCHECK) ./...) || status=1; \
+	exit $$status
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
