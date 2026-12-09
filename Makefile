@@ -52,10 +52,12 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, Dee
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	$(GOLANGCI_LINT) run --timeout=5m
+	cd api && $(GOLANGCI_LINT) run --timeout=5m
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 	$(GOLANGCI_LINT) run --fix --timeout=5m
+	cd api && $(GOLANGCI_LINT) run --fix --timeout=5m
 
 .PHONY: lint-verbose
 lint-verbose: golangci-lint ## Run golangci-lint with verbose output
@@ -68,6 +70,7 @@ lint-new: golangci-lint ## Run golangci-lint only on new/changed code (requires 
 .PHONY: lint-strict
 lint-strict: golangci-lint ## Run golangci-lint with extended timeout (CI-friendly).
 	$(GOLANGCI_LINT) run --timeout 10m
+	cd api && $(GOLANGCI_LINT) run --timeout 10m
 
 .PHONY: verify-release-provenance
 verify-release-provenance: ## Verify release image provenance signs the registry digest.
@@ -108,6 +111,7 @@ vulncheck: govulncheck ## Run govulncheck to check for known vulnerabilities.
 .PHONY: fmt
 fmt: ## Run go fmt against code.
 	go fmt ./...
+	go -C api fmt ./...
 
 # Test configuration — override GO_TEST_COUNT='' locally to re-enable caching.
 GO_TEST_COUNT ?= 1
@@ -117,6 +121,7 @@ E2E_EXCLUDE := grep -vE '/e2e($$|/)'
 .PHONY: vet
 vet: ## Run go vet against code.
 	go vet ./...
+	go -C api vet ./...
 
 .PHONY: cross-compile
 cross-compile: ## Compile artifact packages for every supported Unix target.
@@ -135,6 +140,7 @@ prepare-test: ## Regenerate code/manifests, format Go files, and run vet before 
 .PHONY: test
 test: vet ## Run all unit tests (controller + CLI) without mutating generated or formatted files.
 	go test $(GO_TEST_FLAGS) $$(go list ./... | $(E2E_EXCLUDE)) -coverprofile cover.out
+	go -C api test $(GO_TEST_FLAGS) ./... -coverprofile ../cover-api.out
 
 .PHONY: test-cluster-clients
 test-cluster-clients: setup-envtest ## Characterize remote client invalidation, freshness and recording generation fencing against a real API server.
@@ -154,10 +160,11 @@ test-validator-integration: ## Build and run the validator against a disposable 
 .PHONY: test-controller
 test-controller: vet ## Run controller unit tests (excludes bgctl and e2e) without mutating generated or formatted files.
 	go test $(GO_TEST_FLAGS) $$(go list ./... | $(E2E_EXCLUDE) | grep -v bgctl) -coverprofile cover-controller.out
+	go -C api test $(GO_TEST_FLAGS) ./... -coverprofile ../cover-api.out
 
 .PHONY: test-ssa-envtest
 test-ssa-envtest: setup-envtest ## Characterize SSA and optimistic status patches against a real API server.
-	assets="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(abspath $(LOCALBIN)) -p path)" && test -n "$$assets" && CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$assets" go test $(GO_TEST_FLAGS) ./pkg/utils ./api/v1alpha1/applyconfiguration/ssa ./pkg/config ./pkg/cluster ./pkg/breakglass ./pkg/breakglass/escalation ./pkg/breakglass/debug ./pkg/webhook -run '^TestSSAEnvtest' -v
+	assets="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(abspath $(LOCALBIN)) -p path)" && test -n "$$assets" && CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$assets" go test $(GO_TEST_FLAGS) ./pkg/utils ./internal/ssatest ./pkg/config ./pkg/cluster ./pkg/breakglass ./pkg/breakglass/escalation ./pkg/breakglass/debug ./pkg/webhook -run '^TestSSAEnvtest' -v
 
 .PHONY: test-hard-expiry-unit
 test-hard-expiry-unit: vet ## Run the focused unit boundary tests for regular-session hard expiry.
@@ -245,7 +252,7 @@ test-cli-e2e: ## Run bgctl CLI tests (basic tests only - full E2E requires E2E_T
 	go test -v ./e2e/cli/...
 
 # Version and build metadata
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo "dev")
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 
@@ -435,9 +442,17 @@ changelog-release: ## Write the next section into CHANGELOG.md as RELEASE and de
 	@test -n "$(RELEASE)" || { echo "usage: make changelog-release RELEASE=0.3.0-rc.14"; exit 1; }
 	@GIT_CLIFF="$(GIT_CLIFF)" python3 -B hack/changelog.py release "$(RELEASE)"
 
-RELEASE_TAG ?= $(shell git describe --tags --abbrev=0 2>/dev/null)
+RELEASE_TAG ?= $(shell git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null)
 
 RELEASE_DIR ?= out
 
 $(RELEASE_DIR):
 	mkdir -p $(RELEASE_DIR)/
+
+.PHONY: verify-api-require
+verify-api-require: ## Fail while go.mod requires the api module at v0.0.0 (unresolvable outside this repo).
+	@if grep -qE '^[[:space:]]*(require[[:space:]]+)?github\.com/telekom/k8s-breakglass/api v0\.0\.0([[:space:]]|$$)' go.mod; then \
+		echo "go.mod requires github.com/telekom/k8s-breakglass/api v0.0.0, which consumers of the root module cannot resolve." >&2; \
+		echo "Run: go get github.com/telekom/k8s-breakglass/api@main && go mod tidy" >&2; \
+		exit 1; \
+	fi

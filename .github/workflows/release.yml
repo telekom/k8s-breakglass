@@ -40,6 +40,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify api module requirement
+        run: make verify-api-require
+
       - name: Require tag on main branch
         run: |
           if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then

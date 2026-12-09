@@ -16,6 +16,7 @@ ARG BUILD_DATE=unknown
 
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum api/
 RUN go mod download
 COPY cmd/cluster-validator ./cmd/cluster-validator
 COPY pkg/clustervalidator ./pkg/clustervalidator
