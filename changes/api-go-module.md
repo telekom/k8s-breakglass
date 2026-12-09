@@ -3,7 +3,7 @@ section: Upgrade notes
 ---
 
 - The CRD Go types under `api/` are now the separate module
-  `github.com/telekom/k8s-breakglass/api`. Import paths are unchanged. Go
+  `github.com/telekom/k8s-breakglass/api` (#1840). Import paths are unchanged. Go
   consumers that import `github.com/telekom/k8s-breakglass/api/...` get the
   new module added by `go mod tidy`, and no longer inherit the controller's
   dependencies. Release tags are mirrored to `api/vX.Y.Z`. Consumers that

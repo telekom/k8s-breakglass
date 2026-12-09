@@ -152,6 +152,7 @@ directories without introducing another published base image.
 | Dependency surface | Update owner |
 | --- | --- |
 | Root `go.mod` / `go.sum`, including indirect modules | Dependabot `gomod` |
+| `api/go.mod` / `api/go.sum` (minimum versions for consumers of the api module) | By hand, when the api code needs newer dependencies or `govulncheck` flags a minimum |
 | Source-built utility tools: `utils/network-debug/pwru` (pwru) and `utils/images/storage-debug/kubestr` (kubestr) `go.mod` / `go.sum`, including the linked `golang.org/x/*` modules | Dependabot `gomod` |
 | Frontend `package.json` / `package-lock.json`, production and development dependencies | Dependabot `npm` |
 | Pinned actions in `.github/workflows/` | Dependabot `github-actions` |

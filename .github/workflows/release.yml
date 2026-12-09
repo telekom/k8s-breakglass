@@ -41,7 +41,7 @@ jobs:
           fetch-depth: 0
 
       - name: Verify api module requirement
-        run: make verify-api-require
+        run: make verify-api-require RELEASE_TAG="${GITHUB_REF_NAME}"
 
       - name: Require tag on main branch
         run: |
@@ -1046,3 +1046,34 @@ jobs:
             release-${{ github.ref_name }}-checksums.txt
             sbom-${{ github.ref_name }}.spdx.json
           body_path: changelog/release-notes.md
+
+  # api/ is a separate Go module: Go resolves its versions from api/vX.Y.Z
+  # tags. Tag only after validate-tag accepted the release (main, green CI,
+  # go.mod requires api at this version).
+  api-module-tag:
+    needs: [validate-tag]
+    if: github.repository_owner == 'telekom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create api/${{ github.ref_name }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: api/${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null); then
+            sha=$(jq -r .object.sha <<<"${ref}")
+            if [ "$(jq -r .object.type <<<"${ref}")" = tag ]; then
+              sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq .object.sha)
+            fi
+            if [ "${sha}" != "${GITHUB_SHA}" ]; then
+              echo "::error::${TAG} already exists at ${sha}, expected ${GITHUB_SHA}"
+              exit 1
+            fi
+            echo "${TAG} already exists"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}"

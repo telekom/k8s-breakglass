@@ -55,6 +55,8 @@ dependencies:
       - any-glob-to-any-file:
           - 'go.mod'
           - 'go.sum'
+          - 'api/go.mod'
+          - 'api/go.sum'
           - 'versions.env'
           - 'frontend/package.json'
           - 'frontend/package-lock.json'

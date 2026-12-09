@@ -47,7 +47,9 @@ jobs:
       - name: Run govulncheck
         id: scan
         continue-on-error: true
-        run: govulncheck ./...
+        run: |
+          govulncheck ./...
+          (cd api && govulncheck ./...)
 
       - name: Report security scan status
         if: always() && (steps.install.outcome != 'success' || steps.scan.outcome != 'success')

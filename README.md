@@ -353,7 +353,7 @@ The CRD Go types are a separate module, so consumers don't inherit the controlle
 go get github.com/telekom/k8s-breakglass/api@vX.Y.Z
 ```
 
-Each release tag `vX.Y.Z` is mirrored to `api/vX.Y.Z` by CI, starting with the first release that contains the module (until then, use `@main`). When you switch to it, upgrade or drop any requirement on the root module `github.com/telekom/k8s-breakglass` at a version that still contains `api/`, otherwise Go reports an ambiguous import.
+Each release `vX.Y.Z` also gets the tag `api/vX.Y.Z`, starting with the first release that contains the module (until then, use `@main`). When you switch to it, upgrade or drop any requirement on the root module `github.com/telekom/k8s-breakglass` at a version that still contains `api/`, otherwise Go reports an ambiguous import.
 
 ## Code of Conduct
 

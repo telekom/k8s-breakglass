@@ -62,10 +62,12 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 .PHONY: lint-verbose
 lint-verbose: golangci-lint ## Run golangci-lint with verbose output
 	$(GOLANGCI_LINT) run --timeout=5m -v
+	cd api && $(GOLANGCI_LINT) run --timeout=5m -v
 
 .PHONY: lint-new
 lint-new: golangci-lint ## Run golangci-lint only on new/changed code (requires git)
 	$(GOLANGCI_LINT) run --timeout=5m --new
+	cd api && $(GOLANGCI_LINT) run --timeout=5m --new
 
 .PHONY: lint-strict
 lint-strict: golangci-lint ## Run golangci-lint with extended timeout (CI-friendly).
@@ -107,6 +109,7 @@ verify-acceptance-matrix: ## Verify every DebugSession acceptance matrix row cit
 .PHONY: vulncheck
 vulncheck: govulncheck ## Run govulncheck to check for known vulnerabilities.
 	$(GOVULNCHECK) ./...
+	cd api && $(GOVULNCHECK) ./...
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -169,7 +172,7 @@ test-ssa-envtest: setup-envtest ## Characterize SSA and optimistic status patche
 .PHONY: test-hard-expiry-unit
 test-hard-expiry-unit: vet ## Run the focused unit boundary tests for regular-session hard expiry.
 	go test $(GO_TEST_FLAGS) ./pkg/utils -run 'TestClampBreakglassSessionExpiry'
-	go test $(GO_TEST_FLAGS) ./api/v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
+	go -C api test $(GO_TEST_FLAGS) ./v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
 	go test $(GO_TEST_FLAGS) ./pkg/audit -run 'Test(ManagerEmitSync|Service_EmitWhenDisabled|Service_EmitSyncRejectsConfiguredAsyncKafka|Service_ConfiguredSinkConstructionFailureDisablesRequiredAudit|Service_EnabledConfigWithoutSinksIsUnavailable)'
 	go test $(GO_TEST_FLAGS) ./pkg/mail -run 'TestService_EnqueueWhenDisabled'
 	go test $(GO_TEST_FLAGS) ./pkg/breakglass -run 'Test(DropApprovedSessionExpires|DropScheduledApprovedSessionExpiresAndPreservesApprovalHistory|ApproverCancelRunningSession|OwnerActionsMatchAlternateAuthIdentifiers|GetBreakglassSessionByNameExpiredApprovalMetadata|ExpireApprovedSessions|ExpirePendingSessions|ExpireIdleSessions|CleanupDuplicateSessions|DuplicateCleanupAudit|IsSessionAccessActive)'
@@ -187,17 +190,17 @@ test-hard-expiry-e2e: ## Run the focused multicluster hard-expiry behavior lane 
 .PHONY: validate-samples
 validate-samples: manifests ## Validate all YAML samples in config/samples against CRD schemas.
 	@echo "Validating sample YAML files..."
-	go test ./api/v1alpha1/... -run TestSamplesAreValid -v
+	go -C api test ./v1alpha1/... -run TestSamplesAreValid -v
 	@echo "Sample validation passed"
 
 .PHONY: validate-crds
 validate-crds: manifests setup-envtest ## Validate CRD schemas offline and against a real envtest API server.
 	@echo "Validating CRD schemas (offline)..."
-	go test ./api/v1alpha1/... -run TestCRDSchemaValidation -v -count=1
+	go -C api test ./v1alpha1/... -run TestCRDSchemaValidation -v -count=1
 	@echo "Validating CRDs against envtest API server..."
-	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./api/v1alpha1/... -run TestCRDInstallation -v -count=1
+	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go -C api test ./v1alpha1/... -run TestCRDInstallation -v -count=1
 	@echo "Validating constrained-impersonation CRD schema accept/reject cases against envtest..."
-	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./api/v1alpha1/... -run 'TestCRDSchema_' -v -count=1
+	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go -C api test ./v1alpha1/... -run 'TestCRDSchema_' -v -count=1
 	@echo "Validating approved binding snapshot SSA and activation..."
 	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./pkg/breakglass/debug -run '^(TestApprovedBindingSnapshotServerSideApplyThenActivation|TestPendingApprovalSnapshotsOnRealAPIServer)$$' -v -count=1
 	@echo "CRD validation passed"
@@ -441,6 +444,7 @@ changelog: ## Print the next release section: commits since the last tag plus ch
 changelog-release: ## Write the next section into CHANGELOG.md as RELEASE and delete changes/*.md.
 	@test -n "$(RELEASE)" || { echo "usage: make changelog-release RELEASE=0.3.0-rc.14"; exit 1; }
 	@GIT_CLIFF="$(GIT_CLIFF)" python3 -B hack/changelog.py release "$(RELEASE)"
+	go mod edit -require=github.com/telekom/k8s-breakglass/api@v$(RELEASE)
 
 RELEASE_TAG ?= $(shell git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null)
 
@@ -450,9 +454,10 @@ $(RELEASE_DIR):
 	mkdir -p $(RELEASE_DIR)/
 
 .PHONY: verify-api-require
-verify-api-require: ## Fail while go.mod requires the api module at v0.0.0 (unresolvable outside this repo).
-	@if grep -qE '^[[:space:]]*(require[[:space:]]+)?github\.com/telekom/k8s-breakglass/api v0\.0\.0([[:space:]]|$$)' go.mod; then \
-		echo "go.mod requires github.com/telekom/k8s-breakglass/api v0.0.0, which consumers of the root module cannot resolve." >&2; \
-		echo "Run: go get github.com/telekom/k8s-breakglass/api@main && go mod tidy" >&2; \
+verify-api-require: ## Fail unless go.mod requires the api module at RELEASE_TAG (make changelog-release sets it).
+	@test -n "$(RELEASE_TAG)" || { echo "usage: make verify-api-require RELEASE_TAG=vX.Y.Z" >&2; exit 1; }
+	@if ! grep -qE '^[[:space:]]*(require[[:space:]]+)?github\.com/telekom/k8s-breakglass/api $(subst .,\.,$(RELEASE_TAG))([[:space:]]|$$)' go.mod; then \
+		echo "go.mod must require github.com/telekom/k8s-breakglass/api $(RELEASE_TAG): consumers of the root module resolve the api module from that tag." >&2; \
+		echo "Run: go mod edit -require=github.com/telekom/k8s-breakglass/api@$(RELEASE_TAG) (make changelog-release does this)." >&2; \
 		exit 1; \
 	fi

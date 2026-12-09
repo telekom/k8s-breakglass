@@ -161,7 +161,7 @@ func FuzzValidateIdentifierFormat(f *testing.F) {
     })
 }
 ```
-Run fuzz tests with: `go test -fuzz=FuzzValidateIdentifierFormat ./api/v1alpha1/ -fuzztime=30s`
+Run fuzz tests with: `go -C api test -fuzz=FuzzValidateIdentifierFormat ./v1alpha1/ -fuzztime=30s`
 
 ### Build Tags
 - `//go:build e2e` — E2E test files, compiled with `-tags=e2e`; at runtime, tests skip unless `E2E_TEST=true`
