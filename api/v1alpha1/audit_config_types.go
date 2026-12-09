@@ -519,5 +519,5 @@ type AuditConfigList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&AuditConfig{}, &AuditConfigList{})
+	objects = append(objects, &AuditConfig{}, &AuditConfigList{})
 }

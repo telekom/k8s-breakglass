@@ -1414,7 +1414,7 @@ type DebugSessionTemplateList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugSessionTemplate{}, &DebugSessionTemplateList{})
+	objects = append(objects, &DebugSessionTemplate{}, &DebugSessionTemplateList{})
 }
 
 // DebugSessionArtifactCollection enables only controller-owned fixed recipes.

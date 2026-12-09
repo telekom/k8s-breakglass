@@ -304,7 +304,7 @@ type IdentityProviderList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&IdentityProvider{}, &IdentityProviderList{})
+	objects = append(objects, &IdentityProvider{}, &IdentityProviderList{})
 }
 
 // SetCondition adds or updates a condition on the IdentityProvider status

@@ -666,4 +666,4 @@ type ClusterConfigList struct {
 	Items           []ClusterConfig `json:"items"`
 }
 
-func init() { SchemeBuilder.Register(&ClusterConfig{}, &ClusterConfigList{}) }
+func init() { objects = append(objects, &ClusterConfig{}, &ClusterConfigList{}) }

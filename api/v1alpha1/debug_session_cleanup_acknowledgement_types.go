@@ -140,7 +140,7 @@ type DebugSessionCleanupAcknowledgementList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugSessionCleanupAcknowledgement{}, &DebugSessionCleanupAcknowledgementList{})
+	objects = append(objects, &DebugSessionCleanupAcknowledgement{}, &DebugSessionCleanupAcknowledgementList{})
 }
 
 // CleanupAcknowledgementTransition is the session's cleanup state before an

@@ -319,5 +319,5 @@ type BreakglassSessionList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&BreakglassSession{}, &BreakglassSessionList{})
+	objects = append(objects, &BreakglassSession{}, &BreakglassSessionList{})
 }

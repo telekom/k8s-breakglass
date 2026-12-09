@@ -196,5 +196,5 @@ type MailProviderList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&MailProvider{}, &MailProviderList{})
+	objects = append(objects, &MailProvider{}, &MailProviderList{})
 }

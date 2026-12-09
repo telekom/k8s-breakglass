@@ -376,4 +376,4 @@ type DenyPolicyList struct {
 	Items           []DenyPolicy `json:"items"`
 }
 
-func init() { SchemeBuilder.Register(&DenyPolicy{}, &DenyPolicyList{}) }
+func init() { objects = append(objects, &DenyPolicy{}, &DenyPolicyList{}) }

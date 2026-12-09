@@ -154,4 +154,4 @@ type HotfixRecordList struct {
 	Items           []HotfixRecord `json:"items"`
 }
 
-func init() { SchemeBuilder.Register(&HotfixRecord{}, &HotfixRecordList{}) }
+func init() { objects = append(objects, &HotfixRecord{}, &HotfixRecordList{}) }

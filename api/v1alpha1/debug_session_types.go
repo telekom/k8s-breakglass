@@ -1396,7 +1396,7 @@ type DebugSessionList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugSession{}, &DebugSessionList{})
+	objects = append(objects, &DebugSession{}, &DebugSessionList{})
 }
 
 // AllowsExpiredActiveEphemeralOperationFailure retains the failure-only compatibility contract.

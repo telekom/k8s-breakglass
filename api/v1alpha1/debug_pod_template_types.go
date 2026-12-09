@@ -311,5 +311,5 @@ type DebugPodTemplateList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugPodTemplate{}, &DebugPodTemplateList{})
+	objects = append(objects, &DebugPodTemplate{}, &DebugPodTemplateList{})
 }

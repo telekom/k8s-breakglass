@@ -368,7 +368,7 @@ type DebugSessionClusterBindingList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugSessionClusterBinding{}, &DebugSessionClusterBindingList{})
+	objects = append(objects, &DebugSessionClusterBinding{}, &DebugSessionClusterBindingList{})
 }
 
 // GetConditions returns the binding's conditions.

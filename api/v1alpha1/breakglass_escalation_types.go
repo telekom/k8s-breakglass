@@ -464,4 +464,4 @@ type BreakglassEscalationList struct {
 	Items           []BreakglassEscalation `json:"items"`
 }
 
-func init() { SchemeBuilder.Register(&BreakglassEscalation{}, &BreakglassEscalationList{}) }
+func init() { objects = append(objects, &BreakglassEscalation{}, &BreakglassEscalationList{}) }
