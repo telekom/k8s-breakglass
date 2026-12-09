@@ -26,6 +26,7 @@ RUN go mod download
 COPY cmd/ cmd/
 COPY api/ api/
 COPY pkg/ pkg/
+COPY internal/ internal/
 
 # Build
 # When TARGETARCH is set (e.g., via BuildKit/buildx --platform), it is forwarded to GOARCH
