@@ -461,11 +461,6 @@ func TestIsValidDomainChar(t *testing.T) {
 	assert.False(t, isValidDomainChar('@'))
 }
 
-// containsIgnoreCase is a helper for case-insensitive string matching in tests
-func containsIgnoreCase(s, substr string) bool {
-	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
-}
-
 // TestWarnNamespaceConstraintIssues_NilConstraints tests nil handling
 func TestWarnNamespaceConstraintIssues_NilConstraints(t *testing.T) {
 	warnings := warnNamespaceConstraintIssues(nil, "")

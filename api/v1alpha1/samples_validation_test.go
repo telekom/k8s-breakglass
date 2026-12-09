@@ -304,13 +304,3 @@ func isBreakglassResource(doc []byte) bool {
 	// Quick check for our API group
 	return bytes.Contains(doc, []byte("breakglass.t-caas.telekom.com"))
 }
-
-// truncateForError truncates content for error messages
-func truncateForError(data []byte) string {
-	s := string(data)
-	lines := strings.Split(s, "\n")
-	if len(lines) > 15 {
-		return strings.Join(lines[:15], "\n") + "\n... (truncated)"
-	}
-	return s
-}
