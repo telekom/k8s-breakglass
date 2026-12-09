@@ -2,7 +2,7 @@
 section: Breaking changes
 ---
 
-- Go API of `github.com/telekom/k8s-breakglass/api/v1alpha1` (#PR): the
+- Go API of `github.com/telekom/k8s-breakglass/api/v1alpha1` (#1841): the
   admission webhooks moved to the controller's `internal/webhook/v1alpha1`
   package, so the api module no longer depends on controller-runtime's
   client and webhook packages, sprig, zap or kube-apiserver's CEL validation.
