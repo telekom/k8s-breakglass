@@ -17,19 +17,14 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
-	"text/template"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Masterminds/sprig/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
@@ -110,7 +105,7 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 	if escalation.Spec.EscalatedGroup == "" {
 		result.Errors = append(result.Errors, field.Required(specPath.Child("escalatedGroup"), "escalatedGroup is required"))
 	} else {
-		result.Errors = append(result.Errors, validateIdentifierFormat(escalation.Spec.EscalatedGroup, specPath.Child("escalatedGroup"))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(escalation.Spec.EscalatedGroup, specPath.Child("escalatedGroup"))...)
 	}
 
 	// Validate allowed section
@@ -130,16 +125,16 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 
 	// Validate allowed groups
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Allowed.Groups, allowedGroupsPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Allowed.Groups, allowedGroupsPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Allowed.Groups, allowedGroupsPath)...)
 	for i, grp := range escalation.Spec.Allowed.Groups {
-		result.Errors = append(result.Errors, validateIdentifierFormat(grp, allowedGroupsPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(grp, allowedGroupsPath.Index(i))...)
 	}
 
 	// Validate allowed clusters
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
 	for i, cluster := range escalation.Spec.Allowed.Clusters {
-		result.Errors = append(result.Errors, validateIdentifierFormat(cluster, allowedClustersPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(cluster, allowedClustersPath.Index(i))...)
 	}
 	result.Errors = append(result.Errors, validateClusterGlobPatterns(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
 	if escalation.Spec.Allowed.ClusterSelector != nil {
@@ -185,15 +180,15 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 	}
 
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Approvers.Groups, approverGroupsPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Approvers.Groups, approverGroupsPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Approvers.Groups, approverGroupsPath)...)
 	for i, grp := range escalation.Spec.Approvers.Groups {
-		result.Errors = append(result.Errors, validateIdentifierFormat(grp, approverGroupsPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(grp, approverGroupsPath.Index(i))...)
 	}
 
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Approvers.Users, approverUsersPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Approvers.Users, approverUsersPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Approvers.Users, approverUsersPath)...)
 	for i, user := range escalation.Spec.Approvers.Users {
-		result.Errors = append(result.Errors, validateIdentifierFormat(user, approverUsersPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(user, approverUsersPath.Index(i))...)
 	}
 
 	// Validate additional list fields
@@ -201,11 +196,11 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 
 	// Validate email domains
 	if len(escalation.Spec.AllowedApproverDomains) > 0 {
-		result.Errors = append(result.Errors, validateEmailDomainList(escalation.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
+		result.Errors = append(result.Errors, ValidateEmailDomainList(escalation.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
 	}
 
 	// Validate optional mail provider reference format
-	result.Errors = append(result.Errors, validateIdentifierFormat(escalation.Spec.MailProvider, specPath.Child("mailProvider"))...)
+	result.Errors = append(result.Errors, ValidateIdentifierFormat(escalation.Spec.MailProvider, specPath.Child("mailProvider"))...)
 
 	// Validate timeout relationships
 	result.Errors = append(result.Errors, validateTimeoutRelationships(&escalation.Spec, specPath)...)
@@ -221,10 +216,10 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 	}
 
 	// Multi-IDP validations
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProviders, specPath.Child("allowedIdentityProviders"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProviders, specPath.Child("allowedIdentityProviders"))...)
 	result.Errors = append(result.Errors, validateIDPFieldCombinations(&escalation.Spec, specPath)...)
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForRequests, specPath.Child("allowedIdentityProvidersForRequests"))...)
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForApprovers, specPath.Child("allowedIdentityProvidersForApprovers"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForRequests, specPath.Child("allowedIdentityProvidersForRequests"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForApprovers, specPath.Child("allowedIdentityProvidersForApprovers"))...)
 
 	return result
 }
@@ -353,7 +348,7 @@ func ValidateIdentityProvider(idp *IdentityProvider) *ValidationResult {
 		result.Errors = append(result.Errors, field.Required(oidcPath.Child("clientID"), "OIDC clientID is required"))
 	} else {
 		// Validate clientID format (should not contain spaces or special chars)
-		result.Errors = append(result.Errors, validateIdentifierFormat(idp.Spec.OIDC.ClientID, oidcPath.Child("clientID"))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(idp.Spec.OIDC.ClientID, oidcPath.Child("clientID"))...)
 	}
 
 	if idp.Spec.OIDC.ExpectedAudience == "" {
@@ -427,12 +422,12 @@ func ValidateIdentityProvider(idp *IdentityProvider) *ValidationResult {
 			if idp.Spec.Keycloak.Realm == "" {
 				result.Errors = append(result.Errors, field.Required(keycloakPath.Child("realm"), "keycloak realm is required"))
 			} else {
-				result.Errors = append(result.Errors, validateIdentifierFormat(idp.Spec.Keycloak.Realm, keycloakPath.Child("realm"))...)
+				result.Errors = append(result.Errors, ValidateIdentifierFormat(idp.Spec.Keycloak.Realm, keycloakPath.Child("realm"))...)
 			}
 			if idp.Spec.Keycloak.ClientID == "" {
 				result.Errors = append(result.Errors, field.Required(keycloakPath.Child("clientID"), "keycloak clientID is required"))
 			} else {
-				result.Errors = append(result.Errors, validateIdentifierFormat(idp.Spec.Keycloak.ClientID, keycloakPath.Child("clientID"))...)
+				result.Errors = append(result.Errors, ValidateIdentifierFormat(idp.Spec.Keycloak.ClientID, keycloakPath.Child("clientID"))...)
 			}
 			// Validate clientSecretRef is complete when Keycloak is configured
 			secretRefPath := keycloakPath.Child("clientSecretRef")
@@ -491,7 +486,7 @@ func ValidateClusterConfig(cc *ClusterConfig) *ValidationResult {
 	}
 
 	// Validate IdentityProviderRefs format
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(cc.Spec.IdentityProviderRefs, specPath.Child("identityProviderRefs"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(cc.Spec.IdentityProviderRefs, specPath.Child("identityProviderRefs"))...)
 	if cc.Spec.KubernetesIdentity != nil {
 		if cc.Spec.UserIdentifierClaim != "" {
 			result.Errors = append(result.Errors, field.Forbidden(specPath.Child("userIdentifierClaim"), "cannot be combined with kubernetesIdentity"))
@@ -505,10 +500,10 @@ func ValidateClusterConfig(cc *ClusterConfig) *ValidationResult {
 	}
 
 	// Validate approver domains format and duplicates
-	result.Errors = append(result.Errors, validateEmailDomainList(cc.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
+	result.Errors = append(result.Errors, ValidateEmailDomainList(cc.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
 
 	// Validate optional mail provider reference format
-	result.Errors = append(result.Errors, validateIdentifierFormat(cc.Spec.MailProvider, specPath.Child("mailProvider"))...)
+	result.Errors = append(result.Errors, ValidateIdentifierFormat(cc.Spec.MailProvider, specPath.Child("mailProvider"))...)
 
 	return result
 }
@@ -1159,152 +1154,6 @@ func ValidateDebugSessionTemplate(template *DebugSessionTemplate) *ValidationRes
 }
 
 // ==================== BreakglassSession Validation ====================
-
-// tryRenderTemplateString performs a best-effort dry-run render of a Go template string.
-// It builds a sample AuxiliaryResourceContext with placeholder values, executes the template,
-// and checks that the rendered output is valid YAML. Returns warnings (never errors) because
-// the sample data may not satisfy all template conditions.
-// vars provides extra deploy variable defaults to populate .vars in the context.
-func tryRenderTemplateString(templateStr string, vars map[string]string) []string {
-	if templateStr == "" || !strings.Contains(templateStr, "{{") {
-		return nil // Not a templated string, nothing to dry-run
-	}
-
-	// Build sample context matching AuxiliaryResourceContext
-	sampleCtx := AuxiliaryResourceContext{
-		Session: AuxiliaryResourceSessionContext{
-			UID:         "validation-session-uid",
-			Name:        "validation-session",
-			Namespace:   "breakglass-system",
-			Cluster:     "validation-cluster",
-			RequestedBy: "user@example.com",
-			ApprovedBy:  "approver@example.com",
-			Reason:      "validation dry-run",
-			ExpiresAt:   time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		},
-		Target: AuxiliaryResourceTargetContext{
-			Namespace:   "debug-namespace",
-			ClusterName: "validation-cluster",
-		},
-		Labels: map[string]string{
-			"app.kubernetes.io/managed-by":          "breakglass",
-			"breakglass.t-caas.telekom.com/session": "validation-session",
-		},
-		Annotations: map[string]string{
-			"breakglass.t-caas.telekom.com/cluster": "validation-cluster",
-		},
-		Template: AuxiliaryResourceTemplateContext{
-			Name:        "validation-template",
-			DisplayName: "Validation Template",
-		},
-		Binding: AuxiliaryResourceBindingContext{
-			Name:      "validation-binding",
-			Namespace: "breakglass-system",
-		},
-		Vars: map[string]string{},
-		Now:  time.Now().Format(time.RFC3339),
-	}
-
-	// Populate Vars from provided defaults
-	for k, v := range vars {
-		sampleCtx.Vars[k] = v
-	}
-
-	// Convert to map[string]interface{} to match runtime rendering
-	ctxJSON, err := json.Marshal(sampleCtx)
-	if err != nil {
-		return []string{fmt.Sprintf("dry-run: failed to build sample context: %v", err)}
-	}
-	var ctxMap map[string]interface{}
-	if err := json.Unmarshal(ctxJSON, &ctxMap); err != nil {
-		return []string{fmt.Sprintf("dry-run: failed to build sample context: %v", err)}
-	}
-
-	// Build function map matching the runtime renderer
-	funcMap := sprig.FuncMap()
-	delete(funcMap, "env")
-	delete(funcMap, "expandenv")
-	funcMap["yamlQuote"] = strconv.Quote
-	funcMap["toYaml"] = func(v interface{}) string { return "" }
-	funcMap["fromYaml"] = func(s string) map[string]interface{} { return nil }
-	funcMap["resourceQuantity"] = func(s string) string { return s }
-	funcMap["truncName"] = func(maxLen int, s string) string {
-		if len(s) <= maxLen {
-			return s
-		}
-		return s[:maxLen]
-	}
-	funcMap["k8sName"] = func(s string) string { return strings.ToLower(s) }
-	funcMap["parseQuantity"] = func(s string) interface{} { return s }
-	funcMap["formatQuantity"] = func(q interface{}) string { return "" }
-	// required must return a placeholder value (not nil) so piped operations succeed
-	funcMap["required"] = func(args ...interface{}) (interface{}, error) {
-		return "PLACEHOLDER", nil
-	}
-	funcMap["indent"] = func(spaces int, s string) string {
-		if spaces <= 0 {
-			return s
-		}
-		padding := strings.Repeat(" ", spaces)
-		return padding + strings.ReplaceAll(s, "\n", "\n"+padding)
-	}
-	funcMap["nindent"] = func(spaces int, s string) string {
-		if spaces <= 0 {
-			return "\n" + s
-		}
-		padding := strings.Repeat(" ", spaces)
-		return "\n" + padding + strings.ReplaceAll(s, "\n", "\n"+padding)
-	}
-	funcMap["yamlSafe"] = func(v interface{}) string { return strconv.Quote(fmt.Sprint(v)) }
-
-	// Parse template
-	tmpl, err := template.New("dry-run").Funcs(funcMap).Parse(templateStr)
-	if err != nil {
-		// Parse errors are already caught by validateGoTemplateSyntax
-		return nil
-	}
-
-	// Execute template with sample context
-	var buf cappedTemplateBuffer
-	if err := tmpl.Execute(&buf, ctxMap); err != nil {
-		return []string{fmt.Sprintf("dry-run render warning: template execution failed with sample data: %v", err)}
-	}
-
-	// Validate that each rendered YAML document is valid
-	var warnings []string
-	rendered := buf.String()
-	if strings.TrimSpace(rendered) == "" {
-		return nil // Empty output is fine (conditionals may suppress all content)
-	}
-
-	documents := yamlDocSeparator.Split(rendered, -1)
-	for i, doc := range documents {
-		trimmed := strings.TrimSpace(doc)
-		if trimmed == "" {
-			continue
-		}
-		var obj map[string]interface{}
-		if err := yaml.Unmarshal([]byte(trimmed), &obj); err != nil {
-			warnings = append(warnings, fmt.Sprintf(
-				"dry-run render warning: document %d produced invalid YAML with sample data: %v", i+1, err))
-		}
-	}
-
-	return warnings
-}
-
-const maxTemplateOutputBytes = 1 << 20
-
-type cappedTemplateBuffer struct {
-	bytes.Buffer
-}
-
-func (b *cappedTemplateBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxTemplateOutputBytes {
-		return 0, fmt.Errorf("rendered template exceeds %d bytes", maxTemplateOutputBytes)
-	}
-	return b.Buffer.Write(p)
-}
 
 // validateTemplateStringFormat validates the first YAML document in a templateString
 // to ensure it uses a supported format: bare PodSpec, Pod, Deployment, DaemonSet, or Job.

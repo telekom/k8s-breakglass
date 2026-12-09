@@ -959,7 +959,6 @@ func (ds *DebugSession) ValidateCreate(ctx context.Context, obj *DebugSession) (
 	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugSession"}, obj.Name, result.Errors)
 }
 
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
 func validateDebugSessionMonotonicStatusFields(oldObj, newObj *DebugSession) field.ErrorList {
 	var errs field.ErrorList
 	now := time.Now().UTC()
@@ -1288,7 +1287,10 @@ func isTerminalDebugSessionState(state DebugSessionState) bool {
 	return state == DebugSessionStateRejected || state == DebugSessionStateExpired || state == DebugSessionStateTerminated || state == DebugSessionStateFailed
 }
 
-func (ds *DebugSession) ValidateUpdate(ctx context.Context, oldObj, newObj *DebugSession) (admission.Warnings, error) {
+// ValidateDebugSessionUpdate returns the update invariants of a DebugSession:
+// the spec and admission policy are immutable, status counters and timestamps
+// only move forward, and resolved snapshots cannot change once persisted.
+func ValidateDebugSessionUpdate(oldObj, newObj *DebugSession) field.ErrorList {
 	var allErrs field.ErrorList
 
 	if !reflect.DeepEqual(newObj.Spec, oldObj.Spec) {
@@ -1366,7 +1368,12 @@ func (ds *DebugSession) ValidateUpdate(ctx context.Context, oldObj, newObj *Debu
 		allErrs = append(allErrs, field.Invalid(field.NewPath("status").Child("resolvedBinding"), newObj.Status.ResolvedBinding,
 			"resolvedBinding is immutable once the resolved template is persisted"))
 	}
+	return allErrs
+}
 
+// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
+func (ds *DebugSession) ValidateUpdate(ctx context.Context, oldObj, newObj *DebugSession) (admission.Warnings, error) {
+	allErrs := ValidateDebugSessionUpdate(oldObj, newObj)
 	if len(allErrs) == 0 {
 		return nil, nil
 	}

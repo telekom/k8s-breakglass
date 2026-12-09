@@ -473,24 +473,24 @@ func validateBreakglassEscalationAdditionalLists(spec *BreakglassEscalationSpec,
 
 	hiddenFromUIPath := specPath.Child("approvers").Child("hiddenFromUI")
 	allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.Approvers.HiddenFromUI, hiddenFromUIPath)...)
-	allErrs = append(allErrs, validateStringListNoDuplicates(spec.Approvers.HiddenFromUI, hiddenFromUIPath)...)
+	allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.Approvers.HiddenFromUI, hiddenFromUIPath)...)
 
 	clusterConfigRefsPath := specPath.Child("clusterConfigRefs")
 	allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
-	allErrs = append(allErrs, validateStringListNoDuplicates(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
+	allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
 	allErrs = append(allErrs, validateClusterGlobPatterns(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
 
 	denyPolicyRefsPath := specPath.Child("denyPolicyRefs")
 	allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.DenyPolicyRefs, denyPolicyRefsPath)...)
-	allErrs = append(allErrs, validateStringListNoDuplicates(spec.DenyPolicyRefs, denyPolicyRefsPath)...)
+	allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.DenyPolicyRefs, denyPolicyRefsPath)...)
 
 	if spec.NotificationExclusions != nil {
 		usersPath := specPath.Child("notificationExclusions").Child("users")
 		groupsPath := specPath.Child("notificationExclusions").Child("groups")
 		allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.NotificationExclusions.Users, usersPath)...)
 		allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.NotificationExclusions.Groups, groupsPath)...)
-		allErrs = append(allErrs, validateStringListNoDuplicates(spec.NotificationExclusions.Users, usersPath)...)
-		allErrs = append(allErrs, validateStringListNoDuplicates(spec.NotificationExclusions.Groups, groupsPath)...)
+		allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.NotificationExclusions.Users, usersPath)...)
+		allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.NotificationExclusions.Groups, groupsPath)...)
 	}
 
 	return allErrs

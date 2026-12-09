@@ -63,7 +63,7 @@ func FuzzValidateIdentifierFormat(f *testing.F) {
 		path := field.NewPath("test")
 
 		// validateIdentifierFormat should never panic
-		errs := validateIdentifierFormat(value, path)
+		errs := ValidateIdentifierFormat(value, path)
 
 		// Basic invariants
 		if len(value) > 253 && len(errs) == 0 {
@@ -170,7 +170,7 @@ func FuzzValidateStringListNoDuplicates(f *testing.F) {
 		}
 
 		// validateStringListNoDuplicates should never panic
-		_ = validateStringListNoDuplicates(values, path)
+		_ = ValidateStringListNoDuplicates(values, path)
 	})
 }
 
@@ -199,7 +199,7 @@ func FuzzValidateEmailDomainList(f *testing.F) {
 		}
 
 		// validateEmailDomainList should never panic
-		_ = validateEmailDomainList(domains, path)
+		_ = ValidateEmailDomainList(domains, path)
 	})
 }
 

@@ -237,13 +237,13 @@ func TestBreakglassEscalationAllowedIdentityProvidersValidation(t *testing.T) {
 func TestBreakglassEscalationAllowedIdentityProvidersFormatting(t *testing.T) {
 	path := field.NewPath("spec").Child("allowedIdentityProviders")
 
-	err := validateIdentityProviderRefsFormat([]string{"", "idp-a"}, path)
+	err := ValidateIdentityProviderRefsFormat([]string{"", "idp-a"}, path)
 	assert.Len(t, err, 1)
 
-	err = validateIdentityProviderRefsFormat([]string{"idp-a", "idp-a"}, path)
+	err = ValidateIdentityProviderRefsFormat([]string{"idp-a", "idp-a"}, path)
 	assert.Len(t, err, 1)
 
-	err = validateIdentityProviderRefsFormat([]string{"idp-a", "idp-b"}, path)
+	err = ValidateIdentityProviderRefsFormat([]string{"idp-a", "idp-b"}, path)
 	assert.Empty(t, err)
 }
 
@@ -269,7 +269,7 @@ func TestBreakglassEscalationEmptyAllowedIdentityProvidersAllowed(t *testing.T) 
 		},
 	}
 
-	err := validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProviders, field.NewPath("spec").Child("allowedIdentityProviders"))
+	err := ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProviders, field.NewPath("spec").Child("allowedIdentityProviders"))
 	// May error due to unique name check, but not due to empty IDP list
 	assert.Empty(t, err)
 }

@@ -360,14 +360,14 @@ func TestValidateHTTPSURL_InvalidFormat(t *testing.T) {
 
 // TestValidateIdentifierFormat tests identifier format validation
 func TestValidateIdentifierFormat_Empty(t *testing.T) {
-	errs := validateIdentifierFormat("", field.NewPath("test"))
+	errs := ValidateIdentifierFormat("", field.NewPath("test"))
 	assert.Nil(t, errs)
 }
 
 func TestValidateIdentifierFormat_Valid(t *testing.T) {
 	validIdentifiers := []string{"cluster-admin", "user@example.com", "group_name", "valid-123"}
 	for _, id := range validIdentifiers {
-		errs := validateIdentifierFormat(id, field.NewPath("test"))
+		errs := ValidateIdentifierFormat(id, field.NewPath("test"))
 		assert.Nil(t, errs, "should accept valid identifier: %s", id)
 	}
 }
@@ -376,7 +376,7 @@ func TestValidateIdentifierFormat_WithGlobPatterns(t *testing.T) {
 	// Glob patterns should be valid in identifiers
 	validPatterns := []string{"user-*", "dev-?", "team[0-9]", "admin|power"}
 	for _, pattern := range validPatterns {
-		errs := validateIdentifierFormat(pattern, field.NewPath("test"))
+		errs := ValidateIdentifierFormat(pattern, field.NewPath("test"))
 		assert.Nil(t, errs, "should accept glob pattern: %s", pattern)
 	}
 }
@@ -3002,7 +3002,7 @@ func TestValidateStringListNoDuplicates_EdgeCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := validateStringListNoDuplicates(tt.list, fieldPath)
+			errs := ValidateStringListNoDuplicates(tt.list, fieldPath)
 			if tt.wantErr {
 				assert.NotEmpty(t, errs, "expected error for list: %v", tt.list)
 			} else {
@@ -3098,7 +3098,7 @@ func TestValidateIdentifierFormat_EdgeCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := validateIdentifierFormat(tt.id, fieldPath)
+			errs := ValidateIdentifierFormat(tt.id, fieldPath)
 			if tt.wantErr {
 				assert.NotEmpty(t, errs, "expected error for id: %s", tt.id)
 			} else {

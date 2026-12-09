@@ -14,7 +14,6 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/Masterminds/sprig/v3"
 	"go.uber.org/zap"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -286,7 +285,7 @@ func validateIdentityProviderRefs(
 	}
 
 	var errs field.ErrorList
-	errs = append(errs, validateStringListNoDuplicates(refs, path)...)
+	errs = append(errs, ValidateStringListNoDuplicates(refs, path)...)
 
 	for i, ref := range refs {
 		if ref == "" {
@@ -333,13 +332,15 @@ func validateIdentityProviderRefs(
 	return errs
 }
 
-func validateIdentityProviderRefsFormat(refs []string, path *field.Path) field.ErrorList {
+// ValidateIdentityProviderRefsFormat checks that identity provider references
+// are neither empty nor duplicated.
+func ValidateIdentityProviderRefsFormat(refs []string, path *field.Path) field.ErrorList {
 	if len(refs) == 0 || path == nil {
 		return nil
 	}
 
 	var errs field.ErrorList
-	errs = append(errs, validateStringListNoDuplicates(refs, path)...)
+	errs = append(errs, ValidateStringListNoDuplicates(refs, path)...)
 	for i, ref := range refs {
 		if strings.TrimSpace(ref) == "" {
 			errs = append(errs, field.Required(path.Index(i), "identity provider reference cannot be empty"))
@@ -729,8 +730,8 @@ func validateSessionIdentityProviderAuthorization(
 	)}
 }
 
-// validateIdentifierFormat validates that an identifier (like group name, user email, cluster name) follows reasonable patterns
-func validateIdentifierFormat(value string, fieldPath *field.Path) field.ErrorList {
+// ValidateIdentifierFormat validates that an identifier (like group name, user email, cluster name) follows reasonable patterns
+func ValidateIdentifierFormat(value string, fieldPath *field.Path) field.ErrorList {
 	if value == "" {
 		return nil
 	}
@@ -830,8 +831,8 @@ func validateHTTPSURL(urlStr string, fieldPath *field.Path) field.ErrorList {
 	return errs
 }
 
-// validateEmailDomainList validates that email domains are reasonable
-func validateEmailDomainList(domains []string, fieldPath *field.Path) field.ErrorList {
+// ValidateEmailDomainList validates that email domains are reasonable
+func ValidateEmailDomainList(domains []string, fieldPath *field.Path) field.ErrorList {
 	if len(domains) == 0 {
 		return nil
 	}
@@ -878,8 +879,8 @@ func isValidDomainChar(ch rune) bool {
 		ch == '.' || ch == '-'
 }
 
-// validateStringListNoDuplicates validates that a string list has no duplicates
-func validateStringListNoDuplicates(values []string, fieldPath *field.Path) field.ErrorList {
+// ValidateStringListNoDuplicates validates that a string list has no duplicates
+func ValidateStringListNoDuplicates(values []string, fieldPath *field.Path) field.ErrorList {
 	if len(values) == 0 {
 		return nil
 	}
@@ -1121,7 +1122,7 @@ func validateOIDCFromIdentityProviderConfig(cfg *OIDCFromIdentityProviderConfig,
 
 	// Validate scopes - check for duplicates
 	if len(cfg.Scopes) > 0 {
-		errs = append(errs, validateStringListNoDuplicates(cfg.Scopes, fieldPath.Child("scopes"))...)
+		errs = append(errs, ValidateStringListNoDuplicates(cfg.Scopes, fieldPath.Child("scopes"))...)
 	}
 
 	// fallbackPolicy is only valid when refreshTokenSecretRef is set
@@ -1235,7 +1236,7 @@ func validateOIDCAuthConfig(oidc *OIDCAuthConfig, fieldPath *field.Path) field.E
 
 	// Validate scopes - check for duplicates
 	if len(oidc.Scopes) > 0 {
-		errs = append(errs, validateStringListNoDuplicates(oidc.Scopes, fieldPath.Child("scopes"))...)
+		errs = append(errs, ValidateStringListNoDuplicates(oidc.Scopes, fieldPath.Child("scopes"))...)
 	}
 
 	// fallbackPolicy is only valid when refreshTokenSecretRef is set
@@ -1562,7 +1563,7 @@ func validateDebugRequestReasonConfig(cfg *DebugRequestReasonConfig, fieldPath *
 
 	// Validate suggestedReasons are not empty
 	errs = append(errs, validateStringListEntriesNotEmpty(cfg.SuggestedReasons, fieldPath.Child("suggestedReasons"))...)
-	errs = append(errs, validateStringListNoDuplicates(cfg.SuggestedReasons, fieldPath.Child("suggestedReasons"))...)
+	errs = append(errs, ValidateStringListNoDuplicates(cfg.SuggestedReasons, fieldPath.Child("suggestedReasons"))...)
 
 	return errs
 }
@@ -1845,7 +1846,8 @@ func validateVariableValidation(v *VariableValidation, inputType ExtraDeployInpu
 }
 
 // validateGoTemplateSyntax checks if a Go template string is syntactically valid.
-// It parses the template with sprig functions to ensure all function calls are valid.
+// It parses the template with the functions of the runtime renderer (sprig plus
+// the breakglass helpers) to ensure all function calls are valid.
 // This catches syntax errors like unclosed braces, invalid function names, etc.
 // Note: This only validates syntax, not that the template will execute correctly
 // with actual runtime data (which depends on context variables).
@@ -1854,30 +1856,7 @@ func validateGoTemplateSyntax(templateStr string) error {
 		return nil
 	}
 
-	// Create function map with sprig functions plus common custom functions
-	// This ensures template functions like yamlQuote, default, etc. are recognized
-	// Use sprig.FuncMap() (not TxtFuncMap) to match runtime template rendering behavior
-	funcMap := sprig.FuncMap()
-	delete(funcMap, "env")
-	delete(funcMap, "expandenv")
-
-	// Add custom breakglass template functions that are used at runtime.
-	// These are stubs - we only need them to parse, not execute correctly.
-	funcMap["yamlQuote"] = func(s string) string { return s }
-	funcMap["toYaml"] = func(v interface{}) string { return "" }
-	funcMap["fromYaml"] = func(s string) map[string]interface{} { return nil }
-	funcMap["resourceQuantity"] = func(s string) string { return s }
-
-	// Additional custom functions present in the runtime template renderer.
-	// Implemented as minimal stubs so that templates using them pass syntax validation.
-	funcMap["truncName"] = func(s string, maxLen int) string { return s }
-	funcMap["k8sName"] = func(s string) string { return s }
-	funcMap["parseQuantity"] = func(s string) interface{} { return s }
-	funcMap["formatQuantity"] = func(q interface{}) string { return "" }
-	funcMap["required"] = func(args ...interface{}) (interface{}, error) { return nil, nil }
-	funcMap["indent"] = func(spaces int, s string) string { return s }
-	funcMap["nindent"] = func(spaces int, s string) string { return s }
-	funcMap["yamlSafe"] = func(v interface{}) interface{} { return v }
+	funcMap := templateSyntaxFuncs()
 
 	// Parse the template - this validates syntax
 	tmpl, err := template.New("syntax-check").Funcs(funcMap).Parse(templateStr)

@@ -32,7 +32,7 @@ func TestValidateIdentifierFormat(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := validateIdentifierFormat(tc.value, field.NewPath("test"))
+			errs := ValidateIdentifierFormat(tc.value, field.NewPath("test"))
 			hasError := len(errs) > 0
 
 			if tc.shouldFail && !hasError {
@@ -128,7 +128,7 @@ func TestValidateEmailDomainList(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := validateEmailDomainList(tc.domains, field.NewPath("domains"))
+			errs := ValidateEmailDomainList(tc.domains, field.NewPath("domains"))
 			hasError := len(errs) > 0
 
 			if tc.shouldFail && !hasError {
@@ -160,7 +160,7 @@ func TestValidateStringListNoDuplicates(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := validateStringListNoDuplicates(tc.values, field.NewPath("test"))
+			errs := ValidateStringListNoDuplicates(tc.values, field.NewPath("test"))
 			hasError := len(errs) > 0
 
 			if tc.shouldFail && !hasError {
