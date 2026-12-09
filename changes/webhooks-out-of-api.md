@@ -4,8 +4,10 @@ section: Breaking changes
 
 - Go API of `github.com/telekom/k8s-breakglass/api/v1alpha1` (#1841): the
   admission webhooks moved to the controller's `internal/webhook/v1alpha1`
-  package, so the api module no longer depends on controller-runtime's
-  client and webhook packages, sprig, zap or kube-apiserver's CEL validation.
+  package, so `api/v1alpha1` no longer imports controller-runtime, sprig,
+  zap or kube-apiserver's CEL validation, and `api/go.mod` drops sprig and
+  zap. controller-runtime stays in `api/go.mod` for the
+  `api/v1alpha1/applyconfiguration/ssa` helper.
   Removed from `api/v1alpha1`: the `ValidateCreate`, `ValidateUpdate`,
   `ValidateDelete` and `SetupWebhookWithManager` methods of the CRD types,
   `ValidateClusterConfig`, `ValidateIdentityProvider`,
