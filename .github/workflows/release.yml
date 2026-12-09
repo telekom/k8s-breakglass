@@ -945,7 +945,17 @@ jobs:
   release:
     # NOTE: Does not depend on `artifactory` intentionally — Artifactory is a
     # best-effort mirror and should not block GitHub Release creation.
-    needs: [prepare, assemble, publish-chart, validate-tag, changelog]
+    needs: [prepare, assemble, publish-chart, validate-tag, changelog, api-module-tag]
+    # The release references api/vX.Y.Z, so it waits for that tag. Forks skip
+    # api-module-tag; every other dependency must still succeed.
+    if: >-
+      ${{ !cancelled()
+      && needs.prepare.result == 'success'
+      && needs.assemble.result == 'success'
+      && needs.publish-chart.result == 'success'
+      && needs.validate-tag.result == 'success'
+      && needs.changelog.result == 'success'
+      && contains(fromJSON('["success","skipped"]'), needs.api-module-tag.result) }}
     permissions:
       contents: write
       packages: read
