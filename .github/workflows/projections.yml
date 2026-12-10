@@ -49,10 +49,13 @@ jobs:
           # keep this in sync with the version above.
           version: v0.4.0
           fail-on-error: true
-          # The action posts only when this is the string 'true'. Fork PRs and
-          # PRs triggered by Dependabot get a read-only token; they keep the
-          # job summary only.
-          comment: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+          # The action posts only when this is the string 'true'. Fork PRs get a
+          # read-only token, as do runs Dependabot triggers; Dependabot PRs
+          # keep the job summary only, whoever triggers the run.
+          comment: >-
+            ${{ github.event.pull_request.head.repo.full_name == github.repository
+            && github.event.pull_request.user.login != 'dependabot[bot]'
+            && github.actor != 'dependabot[bot]' }}
 
       - name: Report failure without blocking
         if: failure()
