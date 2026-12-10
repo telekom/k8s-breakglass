@@ -347,7 +347,7 @@ See [DenyPolicy Documentation](./docs/deny-policy.md) for details.
 
 ### Go API module
 
-The CRD Go types are a separate module, so consumers don't inherit the controller's dependencies:
+The CRD Go types are a separate module, so consumers don't inherit the controller's dependencies. It holds the types and their pure validation; the admission webhooks are part of the controller:
 
 ```sh
 go get github.com/telekom/k8s-breakglass/api@vX.Y.Z

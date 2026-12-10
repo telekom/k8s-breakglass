@@ -6,7 +6,8 @@ Go-based Kubernetes controller (controller-runtime) + Vue/TypeScript frontend (V
 
 **Core Components:**
 - `cmd/main.go` — Entry point with 5 deployment patterns (monolith, webhook-only, api-only, frontend-only, cleanup-only)
-- `api/v1alpha1/` — CRD types with kubebuilder markers + admission webhooks
+- `api/v1alpha1/` — CRD types with kubebuilder markers and pure validation (its own Go module)
+- `internal/webhook/v1alpha1/` — Admission webhooks (one `CustomValidator` per CRD) and validation that needs a client or kube-apiserver CEL
 - `pkg/breakglass/` — Session/escalation business logic, approval workflows, cleanup routines
 - `pkg/api/` — Gin HTTP server, REST endpoints (shared with frontend)
 - `pkg/webhook/` — Kubernetes authorization webhook (SubjectAccessReview)
@@ -131,7 +132,8 @@ upstream aliases such as `PatchApplyResult.String`.
 
 | Area | Files |
 |------|-------|
-| API types & webhooks | `api/v1alpha1/*_types.go`, `validation_helpers.go` |
+| API types | `api/v1alpha1/*_types.go`, `api/v1alpha1/validation*.go` |
+| Admission webhooks | `internal/webhook/v1alpha1/*_webhook.go`, `validation*.go` |
 | Deployment patterns | `cmd/main.go` (DEPLOYMENT PATTERNS comment block) |
 | Session lifecycle | `pkg/breakglass/session_controller.go`, `cleanup_task.go` |
 | Escalation logic | `pkg/breakglass/escalation/escalation_manager.go`, `escalation_controller.go` |
@@ -145,7 +147,7 @@ upstream aliases such as `PatchApplyResult.String`.
 ## Testing Patterns
 
 - Unit tests colocated: `*_test.go` alongside source
-- Fuzz tests: `api/v1alpha1/fuzz_test.go`, `pkg/breakglass/fuzz_test.go`, `pkg/breakglass/debug/fuzz_test.go`
+- Fuzz tests: `api/v1alpha1/fuzz_test.go`, `internal/webhook/v1alpha1/fuzz_test.go`, `pkg/breakglass/fuzz_test.go`, `pkg/breakglass/debug/fuzz_test.go`
 - Frontend: `frontend/tests/`, `npm test` (Vitest)
 - E2E: See "Running E2E Tests Locally" section below
 
@@ -343,8 +345,8 @@ Before modifying or using CRD types:
 - **ALWAYS read `api/v1alpha1/*_types.go` first** to understand the actual struct fields
 - Check the exact field names, types, and JSON tags before writing code that uses them
 - Do not assume field names - they may differ from what you expect (e.g., `ClusterConfigRefs` vs `ClusterRefs`)
-- Look at existing validation in `*_webhook.go` files before adding new validation logic
-- Check `validation_helpers.go` for reusable validation functions
+- Look at existing validation in `internal/webhook/v1alpha1/*_webhook.go` files before adding new validation logic
+- Check `api/v1alpha1/validation_helpers.go` (pure) and `internal/webhook/v1alpha1/validation_helpers.go` (client, CEL) for reusable validation functions
 
 ### 3. Go File Structure
 When creating new Go files, ensure correct structure:

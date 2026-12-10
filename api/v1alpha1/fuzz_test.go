@@ -63,7 +63,7 @@ func FuzzValidateIdentifierFormat(f *testing.F) {
 		path := field.NewPath("test")
 
 		// validateIdentifierFormat should never panic
-		errs := validateIdentifierFormat(value, path)
+		errs := ValidateIdentifierFormat(value, path)
 
 		// Basic invariants
 		if len(value) > 253 && len(errs) == 0 {
@@ -74,73 +74,6 @@ func FuzzValidateIdentifierFormat(f *testing.F) {
 		if value == "" && len(errs) > 0 {
 			t.Errorf("unexpected error for empty value: %v", errs)
 		}
-	})
-}
-
-// FuzzValidateURLFormat tests URL validation with fuzzed inputs
-func FuzzValidateURLFormat(f *testing.F) {
-	seeds := []string{
-		"",
-		"https://example.com",
-		"http://localhost:8080",
-		"https://keycloak.example.com/auth",
-		"https://user:pass@host.com/path?query=1#frag",
-		"ftp://example.com",
-		"javascript:alert(1)",
-		"data:text/html,<script>alert(1)</script>",
-		"file:///etc/passwd",
-		"://missing-scheme",
-		"https://",
-		"http://",
-		"not-a-url",
-		"https://example.com:99999", // Invalid port
-		"https://[::1]:8080",        // IPv6
-		string(make([]byte, 10000)), // Very long
-	}
-
-	for _, seed := range seeds {
-		f.Add(seed)
-	}
-
-	f.Fuzz(func(t *testing.T, url string) {
-		path := field.NewPath("test")
-
-		// validateURLFormat should never panic
-		_ = validateURLFormat(url, path)
-
-		// Empty values should be allowed
-		if url == "" {
-			errs := validateURLFormat(url, path)
-			if len(errs) > 0 {
-				t.Errorf("unexpected error for empty URL: %v", errs)
-			}
-		}
-	})
-}
-
-// FuzzValidateHTTPSURL tests HTTPS URL validation with fuzzed inputs
-func FuzzValidateHTTPSURL(f *testing.F) {
-	seeds := []string{
-		"",
-		"https://secure.example.com",
-		"http://insecure.example.com",
-		"HTTPS://UPPERCASE.COM",
-		"hTTpS://mixed.case.com",
-		"https://",
-		"http://",
-		"javascript:alert(1)",
-		"ftp://example.com",
-	}
-
-	for _, seed := range seeds {
-		f.Add(seed)
-	}
-
-	f.Fuzz(func(t *testing.T, url string) {
-		path := field.NewPath("test")
-
-		// validateHTTPSURL should never panic
-		_ = validateHTTPSURL(url, path)
 	})
 }
 
@@ -170,7 +103,7 @@ func FuzzValidateStringListNoDuplicates(f *testing.F) {
 		}
 
 		// validateStringListNoDuplicates should never panic
-		_ = validateStringListNoDuplicates(values, path)
+		_ = ValidateStringListNoDuplicates(values, path)
 	})
 }
 
@@ -199,7 +132,7 @@ func FuzzValidateEmailDomainList(f *testing.F) {
 		}
 
 		// validateEmailDomainList should never panic
-		_ = validateEmailDomainList(domains, path)
+		_ = ValidateEmailDomainList(domains, path)
 	})
 }
 

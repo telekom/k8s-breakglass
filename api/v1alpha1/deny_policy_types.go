@@ -1,15 +1,9 @@
 package v1alpha1
 
 import (
-	"context"
-
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // DenyPolicyConditionType defines condition types for DenyPolicy resources.
@@ -321,8 +315,6 @@ type DenyPolicy struct {
 	Status DenyPolicyStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-denypolicy,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=denypolicies,verbs=create;update,versions=v1alpha1,name=denypolicy.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
 // SetCondition updates or adds a condition in the DenyPolicy status
 func (dp *DenyPolicy) SetCondition(condition metav1.Condition) {
 	apimeta.SetStatusCondition(&dp.Status.Conditions, condition)
@@ -331,39 +323,6 @@ func (dp *DenyPolicy) SetCondition(condition metav1.Condition) {
 // GetCondition retrieves a condition from the DenyPolicy status by type
 func (dp *DenyPolicy) GetCondition(condType string) *metav1.Condition {
 	return apimeta.FindStatusCondition(dp.Status.Conditions, condType)
-}
-
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (dp *DenyPolicy) ValidateCreate(ctx context.Context, obj *DenyPolicy) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDenyPolicy(obj)
-	if result.IsValid() {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DenyPolicy"}, obj.Name, result.Errors)
-}
-
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
-func (dp *DenyPolicy) ValidateUpdate(ctx context.Context, oldObj, newObj *DenyPolicy) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDenyPolicy(newObj)
-	if result.IsValid() {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DenyPolicy"}, newObj.Name, result.Errors)
-}
-
-// ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type
-func (dp *DenyPolicy) ValidateDelete(ctx context.Context, obj *DenyPolicy) (admission.Warnings, error) {
-	return nil, nil
-}
-
-// SetupWebhookWithManager registers webhooks for DenyPolicy
-func (dp *DenyPolicy) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &DenyPolicy{}).
-		WithValidator(dp).
-		Complete()
 }
 
 func validateDenyPolicySpec(policy *DenyPolicy) field.ErrorList {
@@ -417,4 +376,4 @@ type DenyPolicyList struct {
 	Items           []DenyPolicy `json:"items"`
 }
 
-func init() { SchemeBuilder.Register(&DenyPolicy{}, &DenyPolicyList{}) }
+func init() { objects = append(objects, &DenyPolicy{}, &DenyPolicyList{}) }

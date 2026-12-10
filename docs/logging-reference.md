@@ -444,17 +444,6 @@ concatenated message.
 
 ### controller
 
-#### `api/v1alpha1`
-
-| Level | Message | Fields | File |
-|---|---|---|---|
-| warn | `ensureClusterWideUniqueName called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateIdentityProviderFields called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateIdentityProviderRefs called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateMailProviderReference called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateSessionIdentityProviderAuthorization called without context, using fallback` |  | validation_helpers.go |
-| error | `CRITICAL: ensureClusterWideUniqueIssuer called without context - creating timeout-bounded fallback` |  | validation_helpers.go |
-
 #### `cmd`
 
 | Level | Message | Fields | File |
@@ -494,6 +483,17 @@ concatenated message.
 | warn | `Transitional kubernetes.approverGroupCaseInsensitiveFallback is enabled: approver groups may resolve by a unique case-insensitive Keycloak match` |  | main.go |
 | warn | `artifact storage shutdown error` | `error`† | main.go |
 | error | `background component failed, shutting down: %s` |  | main.go |
+
+#### `internal/webhook/v1alpha1`
+
+| Level | Message | Fields | File |
+|---|---|---|---|
+| warn | `ensureClusterWideUniqueName called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateIdentityProviderFields called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateIdentityProviderRefs called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateMailProviderReference called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateSessionIdentityProviderAuthorization called without context, using fallback` |  | validation_helpers.go |
+| error | `CRITICAL: ensureClusterWideUniqueIssuer called without context - creating timeout-bounded fallback` |  | validation_helpers.go |
 
 #### `pkg/api`
 

@@ -107,6 +107,14 @@ verify-docs-snippets: ## Verify docs and workflow snippets use current dev workl
 verify-acceptance-matrix: ## Verify every DebugSession acceptance matrix row cites an existing test.
 	bash hack/check-acceptance-matrix.sh
 
+.PHONY: verify-api-deps
+verify-api-deps: ## Fail if api/v1alpha1 (non-test code) depends on controller-runtime, cel-go or sprig.
+	@deps=$$(go -C api list -deps ./v1alpha1) || exit 1; \
+	if printf '%s\n' "$$deps" | grep -E '^(sigs\.k8s\.io/controller-runtime|github\.com/google/cel-go|github\.com/Masterminds/sprig)(/|$$)' >&2; then \
+		echo "api/v1alpha1 must not depend on the packages above (see api/AGENTS.md)" >&2; exit 1; \
+	fi; \
+	echo "api/v1alpha1 dependencies OK"
+
 .PHONY: vulncheck
 vulncheck: govulncheck ## Run govulncheck to check for known vulnerabilities.
 	@status=0; \
@@ -175,7 +183,7 @@ test-ssa-envtest: setup-envtest ## Characterize SSA and optimistic status patche
 .PHONY: test-hard-expiry-unit
 test-hard-expiry-unit: vet ## Run the focused unit boundary tests for regular-session hard expiry.
 	go test $(GO_TEST_FLAGS) ./pkg/utils -run 'TestClampBreakglassSessionExpiry'
-	go -C api test $(GO_TEST_FLAGS) ./v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
+	go test $(GO_TEST_FLAGS) ./internal/webhook/v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
 	go test $(GO_TEST_FLAGS) ./pkg/audit -run 'Test(ManagerEmitSync|Service_EmitWhenDisabled|Service_EmitSyncRejectsConfiguredAsyncKafka|Service_ConfiguredSinkConstructionFailureDisablesRequiredAudit|Service_EnabledConfigWithoutSinksIsUnavailable)'
 	go test $(GO_TEST_FLAGS) ./pkg/mail -run 'TestService_EnqueueWhenDisabled'
 	go test $(GO_TEST_FLAGS) ./pkg/breakglass -run 'Test(DropApprovedSessionExpires|DropScheduledApprovedSessionExpiresAndPreservesApprovalHistory|ApproverCancelRunningSession|OwnerActionsMatchAlternateAuthIdentifiers|GetBreakglassSessionByNameExpiredApprovalMetadata|ExpireApprovedSessions|ExpirePendingSessions|ExpireIdleSessions|CleanupDuplicateSessions|DuplicateCleanupAudit|IsSessionAccessActive)'
@@ -193,7 +201,7 @@ test-hard-expiry-e2e: ## Run the focused multicluster hard-expiry behavior lane 
 .PHONY: validate-samples
 validate-samples: manifests ## Validate all YAML samples in config/samples against CRD schemas.
 	@echo "Validating sample YAML files..."
-	go -C api test ./v1alpha1/... -run TestSamplesAreValid -v
+	go test ./internal/webhook/v1alpha1 -run TestSamplesAreValid -v
 	@echo "Sample validation passed"
 
 .PHONY: validate-crds

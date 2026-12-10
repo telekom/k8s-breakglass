@@ -12,6 +12,7 @@ on:
       - 'pkg/**'
       - 'cmd/**'
       - 'api/**'
+      - 'internal/**'
       - 'charts/**'
   workflow_dispatch: {}
 

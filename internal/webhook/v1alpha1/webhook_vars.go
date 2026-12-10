@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+// SPDX-License-Identifier: Apache-2.0
+
 package v1alpha1
 
 import (
@@ -10,6 +13,7 @@ import (
 // webhookClientOnce ensures the webhook client is initialized exactly once,
 // preventing race conditions when multiple SetupWebhookWithManager calls occur.
 var webhookClientOnce sync.Once
+
 var webhookReaderOnce sync.Once
 
 // webhookClient and webhookCache are populated by each CRD's SetupWebhookWithManager
@@ -21,6 +25,7 @@ var webhookClient client.Client
 // admission checks that must bypass the informer cache. It is protected by
 // webhookReaderOnce to prevent race conditions during parallel setup.
 var webhookReader client.Reader
+
 var webhookCache cache.Cache
 
 // InitWebhookClient initializes the webhook client and cache exactly once.

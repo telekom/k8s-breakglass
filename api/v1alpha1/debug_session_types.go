@@ -17,21 +17,16 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"context"
 	"reflect"
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // DebugSessionState represents the current state of a debug session.
@@ -931,8 +926,6 @@ type DebugSession struct {
 	Status DebugSessionStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-debugsession,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=debugsessions;debugsessions/status,verbs=create;update,versions=v1alpha1,name=debugsession.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
 // SetCondition updates or adds a condition in the DebugSession status
 func (ds *DebugSession) SetCondition(condition metav1.Condition) {
 	apimeta.SetStatusCondition(&ds.Status.Conditions, condition)
@@ -943,23 +936,6 @@ func (ds *DebugSession) GetCondition(condType string) *metav1.Condition {
 	return apimeta.FindStatusCondition(ds.Status.Conditions, condType)
 }
 
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (ds *DebugSession) ValidateCreate(ctx context.Context, obj *DebugSession) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDebugSession(obj)
-	result.Errors = append(result.Errors, validateSessionCreator(ctx)...)
-	if obj.Status.State == DebugSessionStateActive &&
-		(obj.Status.ExpiresAt == nil || obj.Status.ExpiresAt.IsZero() || !time.Now().Before(obj.Status.ExpiresAt.Time)) {
-		result.Errors = append(result.Errors, field.Invalid(field.NewPath("status").Child("expiresAt"),
-			obj.Status.ExpiresAt, "an active debug session must have a future expiry"))
-	}
-	if result.IsValid() {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugSession"}, obj.Name, result.Errors)
-}
-
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
 func validateDebugSessionMonotonicStatusFields(oldObj, newObj *DebugSession) field.ErrorList {
 	var errs field.ErrorList
 	now := time.Now().UTC()
@@ -1288,7 +1264,14 @@ func isTerminalDebugSessionState(state DebugSessionState) bool {
 	return state == DebugSessionStateRejected || state == DebugSessionStateExpired || state == DebugSessionStateTerminated || state == DebugSessionStateFailed
 }
 
-func (ds *DebugSession) ValidateUpdate(ctx context.Context, oldObj, newObj *DebugSession) (admission.Warnings, error) {
+// ValidateDebugSessionUpdate returns the update invariants of a DebugSession:
+// the spec and admission policy are immutable, status counters and timestamps
+// only move forward, and resolved snapshots cannot change once persisted.
+func ValidateDebugSessionUpdate(oldObj, newObj *DebugSession) field.ErrorList {
+	if oldObj == nil || newObj == nil {
+		return field.ErrorList{field.Required(field.NewPath(""), "debugSession cannot be nil")}
+	}
+
 	var allErrs field.ErrorList
 
 	if !reflect.DeepEqual(newObj.Spec, oldObj.Spec) {
@@ -1366,22 +1349,7 @@ func (ds *DebugSession) ValidateUpdate(ctx context.Context, oldObj, newObj *Debu
 		allErrs = append(allErrs, field.Invalid(field.NewPath("status").Child("resolvedBinding"), newObj.Status.ResolvedBinding,
 			"resolvedBinding is immutable once the resolved template is persisted"))
 	}
-
-	if len(allErrs) == 0 {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugSession"}, newObj.Name, allErrs)
-}
-func (ds *DebugSession) ValidateDelete(ctx context.Context, obj *DebugSession) (admission.Warnings, error) {
-	return nil, nil
-}
-
-// SetupWebhookWithManager registers webhooks for DebugSession
-func (ds *DebugSession) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &DebugSession{}).
-		WithValidator(ds).
-		Complete()
+	return allErrs
 }
 
 func validateDebugSessionSpec(session *DebugSession) field.ErrorList {
@@ -1432,7 +1400,7 @@ type DebugSessionList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugSession{}, &DebugSessionList{})
+	objects = append(objects, &DebugSession{}, &DebugSessionList{})
 }
 
 // AllowsExpiredActiveEphemeralOperationFailure retains the failure-only compatibility contract.

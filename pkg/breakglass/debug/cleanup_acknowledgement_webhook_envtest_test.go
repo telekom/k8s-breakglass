@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -71,7 +73,7 @@ func TestPlatformCleanupAcknowledgementWebhookEnvtest(t *testing.T) {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
 		WebhookServer: webhook.NewServer(webhook.Options{Host: opts.LocalServingHost, Port: opts.LocalServingPort, CertDir: opts.LocalServingCertDir})})
 	require.NoError(t, err)
-	require.NoError(t, (&breakglassv1alpha1.DebugSessionCleanupAcknowledgement{}).SetupWebhookWithManager(mgr))
+	require.NoError(t, webhookv1alpha1.SetupDebugSessionCleanupAcknowledgementWebhookWithManager(mgr))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = mgr.Start(ctx) }()

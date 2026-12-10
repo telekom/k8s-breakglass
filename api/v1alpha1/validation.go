@@ -17,22 +17,15 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
-	"text/template"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Masterminds/sprig/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -110,7 +103,7 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 	if escalation.Spec.EscalatedGroup == "" {
 		result.Errors = append(result.Errors, field.Required(specPath.Child("escalatedGroup"), "escalatedGroup is required"))
 	} else {
-		result.Errors = append(result.Errors, validateIdentifierFormat(escalation.Spec.EscalatedGroup, specPath.Child("escalatedGroup"))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(escalation.Spec.EscalatedGroup, specPath.Child("escalatedGroup"))...)
 	}
 
 	// Validate allowed section
@@ -130,16 +123,16 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 
 	// Validate allowed groups
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Allowed.Groups, allowedGroupsPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Allowed.Groups, allowedGroupsPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Allowed.Groups, allowedGroupsPath)...)
 	for i, grp := range escalation.Spec.Allowed.Groups {
-		result.Errors = append(result.Errors, validateIdentifierFormat(grp, allowedGroupsPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(grp, allowedGroupsPath.Index(i))...)
 	}
 
 	// Validate allowed clusters
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
 	for i, cluster := range escalation.Spec.Allowed.Clusters {
-		result.Errors = append(result.Errors, validateIdentifierFormat(cluster, allowedClustersPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(cluster, allowedClustersPath.Index(i))...)
 	}
 	result.Errors = append(result.Errors, validateClusterGlobPatterns(escalation.Spec.Allowed.Clusters, allowedClustersPath)...)
 	if escalation.Spec.Allowed.ClusterSelector != nil {
@@ -185,15 +178,15 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 	}
 
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Approvers.Groups, approverGroupsPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Approvers.Groups, approverGroupsPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Approvers.Groups, approverGroupsPath)...)
 	for i, grp := range escalation.Spec.Approvers.Groups {
-		result.Errors = append(result.Errors, validateIdentifierFormat(grp, approverGroupsPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(grp, approverGroupsPath.Index(i))...)
 	}
 
 	result.Errors = append(result.Errors, validateStringListEntriesNotEmpty(escalation.Spec.Approvers.Users, approverUsersPath)...)
-	result.Errors = append(result.Errors, validateStringListNoDuplicates(escalation.Spec.Approvers.Users, approverUsersPath)...)
+	result.Errors = append(result.Errors, ValidateStringListNoDuplicates(escalation.Spec.Approvers.Users, approverUsersPath)...)
 	for i, user := range escalation.Spec.Approvers.Users {
-		result.Errors = append(result.Errors, validateIdentifierFormat(user, approverUsersPath.Index(i))...)
+		result.Errors = append(result.Errors, ValidateIdentifierFormat(user, approverUsersPath.Index(i))...)
 	}
 
 	// Validate additional list fields
@@ -201,11 +194,11 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 
 	// Validate email domains
 	if len(escalation.Spec.AllowedApproverDomains) > 0 {
-		result.Errors = append(result.Errors, validateEmailDomainList(escalation.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
+		result.Errors = append(result.Errors, ValidateEmailDomainList(escalation.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
 	}
 
 	// Validate optional mail provider reference format
-	result.Errors = append(result.Errors, validateIdentifierFormat(escalation.Spec.MailProvider, specPath.Child("mailProvider"))...)
+	result.Errors = append(result.Errors, ValidateIdentifierFormat(escalation.Spec.MailProvider, specPath.Child("mailProvider"))...)
 
 	// Validate timeout relationships
 	result.Errors = append(result.Errors, validateTimeoutRelationships(&escalation.Spec, specPath)...)
@@ -221,10 +214,10 @@ func ValidateBreakglassEscalation(escalation *BreakglassEscalation) *ValidationR
 	}
 
 	// Multi-IDP validations
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProviders, specPath.Child("allowedIdentityProviders"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProviders, specPath.Child("allowedIdentityProviders"))...)
 	result.Errors = append(result.Errors, validateIDPFieldCombinations(&escalation.Spec, specPath)...)
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForRequests, specPath.Child("allowedIdentityProvidersForRequests"))...)
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForApprovers, specPath.Child("allowedIdentityProvidersForApprovers"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForRequests, specPath.Child("allowedIdentityProvidersForRequests"))...)
+	result.Errors = append(result.Errors, ValidateIdentityProviderRefsFormat(escalation.Spec.AllowedIdentityProvidersForApprovers, specPath.Child("allowedIdentityProvidersForApprovers"))...)
 
 	return result
 }
@@ -291,290 +284,9 @@ func ValidateBreakglassSession(session *BreakglassSession) *ValidationResult {
 	return result
 }
 
-// ValidateBreakglassSessionWithContext performs validation that requires a k8s client.
-// This includes IDP field validation and session authorization checks.
-func ValidateBreakglassSessionWithContext(ctx context.Context, session *BreakglassSession) *ValidationResult {
-	// Start with basic validation
-	result := ValidateBreakglassSession(session)
-	if session == nil {
-		return result
-	}
-
-	specPath := field.NewPath("spec")
-
-	// Validate IDP tracking fields
-	result.Errors = append(result.Errors, validateIdentityProviderFields(
-		ctx,
-		session.Spec.IdentityProviderName,
-		session.Spec.IdentityProviderIssuer,
-		specPath.Child("identityProviderName"),
-		specPath.Child("identityProviderIssuer"),
-	)...)
-
-	// Validate IDP is allowed by matching escalation
-	result.Errors = append(result.Errors, validateSessionIdentityProviderAuthorization(
-		ctx,
-		session.Spec.Cluster,
-		session.Spec.GrantedGroup,
-		session.Spec.IdentityProviderName,
-		specPath.Child("identityProviderName"),
-	)...)
-
-	return result
-}
-
 // ==================== IdentityProvider Validation ====================
 
-// ValidateIdentityProvider performs comprehensive validation on an IdentityProvider.
-// This function is used by both webhooks and reconcilers to ensure consistent validation.
-func ValidateIdentityProvider(idp *IdentityProvider) *ValidationResult {
-	result := &ValidationResult{
-		Errors:   field.ErrorList{},
-		Warnings: []string{},
-	}
-
-	if idp == nil {
-		result.Errors = append(result.Errors, field.Required(field.NewPath(""), "identityProvider cannot be nil"))
-		return result
-	}
-
-	specPath := field.NewPath("spec")
-	oidcPath := specPath.Child("oidc")
-
-	// Validate required OIDC fields
-	if idp.Spec.OIDC.Authority == "" {
-		result.Errors = append(result.Errors, field.Required(oidcPath.Child("authority"), "OIDC authority is required"))
-	} else {
-		result.Errors = append(result.Errors, validateURLFormat(idp.Spec.OIDC.Authority, oidcPath.Child("authority"))...)
-		result.Errors = append(result.Errors, validateHTTPSURL(idp.Spec.OIDC.Authority, oidcPath.Child("authority"))...)
-	}
-
-	if idp.Spec.OIDC.ClientID == "" {
-		result.Errors = append(result.Errors, field.Required(oidcPath.Child("clientID"), "OIDC clientID is required"))
-	} else {
-		// Validate clientID format (should not contain spaces or special chars)
-		result.Errors = append(result.Errors, validateIdentifierFormat(idp.Spec.OIDC.ClientID, oidcPath.Child("clientID"))...)
-	}
-
-	if idp.Spec.OIDC.ExpectedAudience == "" {
-		result.Errors = append(result.Errors, field.Required(oidcPath.Child("expectedAudience"), "OIDC expectedAudience is required"))
-	}
-	result.Errors = append(result.Errors, validateOIDCOptions(&idp.Spec.OIDC, oidcPath)...)
-
-	issuer := idp.Spec.Issuer
-	if issuer == "" {
-		issuer = idp.Spec.OIDC.Authority
-	}
-	if idp.Spec.KubernetesIdentity != nil {
-		if idp.Spec.UserIdentifierClaim != "" {
-			result.Errors = append(result.Errors, field.Forbidden(specPath.Child("userIdentifierClaim"), "cannot be combined with kubernetesIdentity"))
-		}
-		if idp.Spec.UserIdentifierPrefix != "" {
-			result.Errors = append(result.Errors, field.Forbidden(specPath.Child("userIdentifierPrefix"), "cannot be combined with kubernetesIdentity"))
-		}
-		result.Errors = append(result.Errors, prefixFieldErrors(idp.Spec.KubernetesIdentity.ValidateWithDiscoveryURL(issuer, effectiveOIDCAudiences(idp.Spec.OIDC), idp.Spec.OIDC.DiscoveryURL), specPath.Child("kubernetesIdentity"))...)
-	} else {
-		// Discovery and issuer restrictions are part of kube-apiserver's OIDC
-		// contract even when the legacy shorthand mapping is used. Validate those
-		// fields through the upstream validator rather than maintaining a second
-		// URL policy here.
-		legacyClaim := string(idp.Spec.UserIdentifierClaim)
-		if legacyClaim == "" {
-			legacyClaim = "sub"
-		}
-		legacyPrefix := idp.Spec.UserIdentifierPrefix
-		legacyPolicy := &KubernetesIdentityConfig{ClaimMappings: apiserverv1.ClaimMappings{
-			Username: apiserverv1.PrefixedClaimOrExpression{Claim: legacyClaim, Prefix: &legacyPrefix},
-		}}
-		result.Errors = append(result.Errors, prefixFieldErrors(legacyPolicy.ValidateWithDiscoveryURL(issuer, effectiveOIDCAudiences(idp.Spec.OIDC), idp.Spec.OIDC.DiscoveryURL), oidcPath)...)
-	}
-
-	if idp.Spec.OIDC.InsecureSkipVerify {
-		result.Errors = append(result.Errors, field.Forbidden(oidcPath.Child("insecureSkipVerify"),
-			"insecureSkipVerify is not supported for IdentityProvider OIDC/JWKS authentication; configure certificateAuthority"))
-	}
-
-	// Validate JWKS endpoint if provided
-	if idp.Spec.OIDC.JWKSEndpoint != "" {
-		jwksPath := oidcPath.Child("jwksEndpoint")
-		result.Errors = append(result.Errors, validateURLFormat(idp.Spec.OIDC.JWKSEndpoint, jwksPath)...)
-		result.Errors = append(result.Errors, validateHTTPSURL(idp.Spec.OIDC.JWKSEndpoint, jwksPath)...)
-	}
-
-	// Validate optional issuer field
-	if idp.Spec.Issuer != "" {
-		issuerPath := specPath.Child("issuer")
-		result.Errors = append(result.Errors, validateURLFormat(idp.Spec.Issuer, issuerPath)...)
-		result.Errors = append(result.Errors, validateHTTPSURL(idp.Spec.Issuer, issuerPath)...)
-	}
-
-	// Validate Keycloak config if groupSyncProvider is Keycloak
-	if idp.Spec.GroupSyncProvider == GroupSyncProviderKeycloak {
-		if idp.Spec.Keycloak == nil {
-			result.Errors = append(result.Errors, field.Required(specPath.Child("keycloak"), "keycloak configuration is required when groupSyncProvider is Keycloak"))
-		} else {
-			keycloakPath := specPath.Child("keycloak")
-			if idp.Spec.Keycloak.InsecureSkipVerify {
-				result.Errors = append(result.Errors, field.Forbidden(keycloakPath.Child("insecureSkipVerify"),
-					"insecureSkipVerify is not supported for IdentityProvider Keycloak group synchronization; configure certificateAuthority"))
-			}
-			if idp.Spec.Keycloak.BaseURL == "" {
-				result.Errors = append(result.Errors, field.Required(keycloakPath.Child("baseURL"), "keycloak baseURL is required"))
-			} else {
-				result.Errors = append(result.Errors, validateURLFormat(idp.Spec.Keycloak.BaseURL, keycloakPath.Child("baseURL"))...)
-				result.Errors = append(result.Errors, validateHTTPSURL(idp.Spec.Keycloak.BaseURL, keycloakPath.Child("baseURL"))...)
-			}
-			if idp.Spec.Keycloak.Realm == "" {
-				result.Errors = append(result.Errors, field.Required(keycloakPath.Child("realm"), "keycloak realm is required"))
-			} else {
-				result.Errors = append(result.Errors, validateIdentifierFormat(idp.Spec.Keycloak.Realm, keycloakPath.Child("realm"))...)
-			}
-			if idp.Spec.Keycloak.ClientID == "" {
-				result.Errors = append(result.Errors, field.Required(keycloakPath.Child("clientID"), "keycloak clientID is required"))
-			} else {
-				result.Errors = append(result.Errors, validateIdentifierFormat(idp.Spec.Keycloak.ClientID, keycloakPath.Child("clientID"))...)
-			}
-			// Validate clientSecretRef is complete when Keycloak is configured
-			secretRefPath := keycloakPath.Child("clientSecretRef")
-			if idp.Spec.Keycloak.ClientSecretRef.Name == "" {
-				result.Errors = append(result.Errors, field.Required(secretRefPath.Child("name"), "secret name is required"))
-			}
-			if idp.Spec.Keycloak.ClientSecretRef.Namespace == "" {
-				result.Errors = append(result.Errors, field.Required(secretRefPath.Child("namespace"), "secret namespace is required"))
-			}
-			// Validate cacheTTL duration if provided (supports day units like "7d")
-			if idp.Spec.Keycloak.CacheTTL != "" {
-				if _, err := ParseDuration(idp.Spec.Keycloak.CacheTTL); err != nil {
-					result.Errors = append(result.Errors, field.Invalid(keycloakPath.Child("cacheTTL"), idp.Spec.Keycloak.CacheTTL, fmt.Sprintf("invalid duration: %v", err)))
-				}
-			}
-			// Validate requestTimeout duration if provided (supports day units like "7d")
-			if idp.Spec.Keycloak.RequestTimeout != "" {
-				if _, err := ParseDuration(idp.Spec.Keycloak.RequestTimeout); err != nil {
-					result.Errors = append(result.Errors, field.Invalid(keycloakPath.Child("requestTimeout"), idp.Spec.Keycloak.RequestTimeout, fmt.Sprintf("invalid duration: %v", err)))
-				}
-			}
-		}
-	} else if idp.Spec.Keycloak != nil {
-		result.Errors = append(result.Errors, field.Invalid(specPath.Child("keycloak"), idp.Spec.Keycloak, "groupSyncProvider must be set to 'Keycloak' when keycloak configuration is provided"))
-	}
-
-	return result
-}
-
 // ==================== ClusterConfig Validation ====================
-
-// ValidateClusterConfig performs comprehensive validation on a ClusterConfig.
-// This function is used by both webhooks and reconcilers to ensure consistent validation.
-func ValidateClusterConfig(cc *ClusterConfig) *ValidationResult {
-	result := &ValidationResult{
-		Errors:   field.ErrorList{},
-		Warnings: []string{},
-	}
-
-	if cc == nil {
-		result.Errors = append(result.Errors, field.Required(field.NewPath(""), "clusterConfig cannot be nil"))
-		return result
-	}
-
-	specPath := field.NewPath("spec")
-
-	// Validate auth config (includes kubeconfigSecretRef or OIDC)
-	result.Errors = append(result.Errors, validateClusterAuthConfig(cc.Spec, specPath)...)
-
-	// Validate QPS/Burst if specified
-	if cc.Spec.QPS != nil && *cc.Spec.QPS < 1 {
-		result.Errors = append(result.Errors, field.Invalid(specPath.Child("qps"), *cc.Spec.QPS, "qps must be at least 1"))
-	}
-	if cc.Spec.Burst != nil && *cc.Spec.Burst < 1 {
-		result.Errors = append(result.Errors, field.Invalid(specPath.Child("burst"), *cc.Spec.Burst, "burst must be at least 1"))
-	}
-
-	// Validate IdentityProviderRefs format
-	result.Errors = append(result.Errors, validateIdentityProviderRefsFormat(cc.Spec.IdentityProviderRefs, specPath.Child("identityProviderRefs"))...)
-	if cc.Spec.KubernetesIdentity != nil {
-		if cc.Spec.UserIdentifierClaim != "" {
-			result.Errors = append(result.Errors, field.Forbidden(specPath.Child("userIdentifierClaim"), "cannot be combined with kubernetesIdentity"))
-		}
-		if cc.Spec.UserIdentifierPrefix != nil {
-			result.Errors = append(result.Errors, field.Forbidden(specPath.Child("userIdentifierPrefix"), "cannot be combined with kubernetesIdentity"))
-		}
-		// ClusterConfig does not own the target API server's issuer/audience;
-		// validate policy shape against syntactically valid placeholders.
-		result.Errors = append(result.Errors, prefixFieldErrors(cc.Spec.KubernetesIdentity.Validate("https://issuer.invalid", []string{"audience.invalid"}), specPath.Child("kubernetesIdentity"))...)
-	}
-
-	// Validate approver domains format and duplicates
-	result.Errors = append(result.Errors, validateEmailDomainList(cc.Spec.AllowedApproverDomains, specPath.Child("allowedApproverDomains"))...)
-
-	// Validate optional mail provider reference format
-	result.Errors = append(result.Errors, validateIdentifierFormat(cc.Spec.MailProvider, specPath.Child("mailProvider"))...)
-
-	return result
-}
-
-func effectiveOIDCAudiences(config OIDCConfig) []string {
-	audiences := make([]string, 0, len(config.Audiences)+1)
-	if config.ExpectedAudience != "" {
-		audiences = append(audiences, config.ExpectedAudience)
-	}
-	for _, audience := range config.Audiences {
-		if audience == "" {
-			continue
-		}
-		seen := false
-		for _, existing := range audiences {
-			if existing == audience {
-				seen = true
-				break
-			}
-		}
-		if !seen {
-			audiences = append(audiences, audience)
-		}
-	}
-	return audiences
-}
-
-func validateOIDCOptions(config *OIDCConfig, path *field.Path) field.ErrorList {
-	var errs field.ErrorList
-	seenAudiences := map[string]struct{}{}
-	if config.ExpectedAudience != "" {
-		seenAudiences[config.ExpectedAudience] = struct{}{}
-	}
-	for i, audience := range config.Audiences {
-		itemPath := path.Child("audiences").Index(i)
-		if strings.TrimSpace(audience) == "" {
-			errs = append(errs, field.Required(itemPath, "audience must not be empty"))
-		}
-		if _, exists := seenAudiences[audience]; exists {
-			errs = append(errs, field.Duplicate(itemPath, audience))
-		}
-		seenAudiences[audience] = struct{}{}
-	}
-	for i, alg := range config.SupportedSigningAlgs {
-		itemPath := path.Child("supportedSigningAlgs").Index(i)
-		if strings.TrimSpace(alg) == "" {
-			errs = append(errs, field.Required(itemPath, "signing algorithm must not be empty"))
-		}
-	}
-	if config.DiscoveryURL != "" {
-		errs = append(errs, validateURLFormat(config.DiscoveryURL, path.Child("discoveryURL"))...)
-		errs = append(errs, validateHTTPSURL(config.DiscoveryURL, path.Child("discoveryURL"))...)
-	}
-	return errs
-}
-
-func prefixFieldErrors(errs field.ErrorList, prefix *field.Path) field.ErrorList {
-	for _, err := range errs {
-		if err.Field == "" {
-			err.Field = prefix.String()
-		} else {
-			err.Field = prefix.Child(err.Field).String()
-		}
-	}
-	return errs
-}
 
 // ==================== DenyPolicy Validation ====================
 
@@ -1159,152 +871,6 @@ func ValidateDebugSessionTemplate(template *DebugSessionTemplate) *ValidationRes
 }
 
 // ==================== BreakglassSession Validation ====================
-
-// tryRenderTemplateString performs a best-effort dry-run render of a Go template string.
-// It builds a sample AuxiliaryResourceContext with placeholder values, executes the template,
-// and checks that the rendered output is valid YAML. Returns warnings (never errors) because
-// the sample data may not satisfy all template conditions.
-// vars provides extra deploy variable defaults to populate .vars in the context.
-func tryRenderTemplateString(templateStr string, vars map[string]string) []string {
-	if templateStr == "" || !strings.Contains(templateStr, "{{") {
-		return nil // Not a templated string, nothing to dry-run
-	}
-
-	// Build sample context matching AuxiliaryResourceContext
-	sampleCtx := AuxiliaryResourceContext{
-		Session: AuxiliaryResourceSessionContext{
-			UID:         "validation-session-uid",
-			Name:        "validation-session",
-			Namespace:   "breakglass-system",
-			Cluster:     "validation-cluster",
-			RequestedBy: "user@example.com",
-			ApprovedBy:  "approver@example.com",
-			Reason:      "validation dry-run",
-			ExpiresAt:   time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		},
-		Target: AuxiliaryResourceTargetContext{
-			Namespace:   "debug-namespace",
-			ClusterName: "validation-cluster",
-		},
-		Labels: map[string]string{
-			"app.kubernetes.io/managed-by":          "breakglass",
-			"breakglass.t-caas.telekom.com/session": "validation-session",
-		},
-		Annotations: map[string]string{
-			"breakglass.t-caas.telekom.com/cluster": "validation-cluster",
-		},
-		Template: AuxiliaryResourceTemplateContext{
-			Name:        "validation-template",
-			DisplayName: "Validation Template",
-		},
-		Binding: AuxiliaryResourceBindingContext{
-			Name:      "validation-binding",
-			Namespace: "breakglass-system",
-		},
-		Vars: map[string]string{},
-		Now:  time.Now().Format(time.RFC3339),
-	}
-
-	// Populate Vars from provided defaults
-	for k, v := range vars {
-		sampleCtx.Vars[k] = v
-	}
-
-	// Convert to map[string]interface{} to match runtime rendering
-	ctxJSON, err := json.Marshal(sampleCtx)
-	if err != nil {
-		return []string{fmt.Sprintf("dry-run: failed to build sample context: %v", err)}
-	}
-	var ctxMap map[string]interface{}
-	if err := json.Unmarshal(ctxJSON, &ctxMap); err != nil {
-		return []string{fmt.Sprintf("dry-run: failed to build sample context: %v", err)}
-	}
-
-	// Build function map matching the runtime renderer
-	funcMap := sprig.FuncMap()
-	delete(funcMap, "env")
-	delete(funcMap, "expandenv")
-	funcMap["yamlQuote"] = strconv.Quote
-	funcMap["toYaml"] = func(v interface{}) string { return "" }
-	funcMap["fromYaml"] = func(s string) map[string]interface{} { return nil }
-	funcMap["resourceQuantity"] = func(s string) string { return s }
-	funcMap["truncName"] = func(maxLen int, s string) string {
-		if len(s) <= maxLen {
-			return s
-		}
-		return s[:maxLen]
-	}
-	funcMap["k8sName"] = func(s string) string { return strings.ToLower(s) }
-	funcMap["parseQuantity"] = func(s string) interface{} { return s }
-	funcMap["formatQuantity"] = func(q interface{}) string { return "" }
-	// required must return a placeholder value (not nil) so piped operations succeed
-	funcMap["required"] = func(args ...interface{}) (interface{}, error) {
-		return "PLACEHOLDER", nil
-	}
-	funcMap["indent"] = func(spaces int, s string) string {
-		if spaces <= 0 {
-			return s
-		}
-		padding := strings.Repeat(" ", spaces)
-		return padding + strings.ReplaceAll(s, "\n", "\n"+padding)
-	}
-	funcMap["nindent"] = func(spaces int, s string) string {
-		if spaces <= 0 {
-			return "\n" + s
-		}
-		padding := strings.Repeat(" ", spaces)
-		return "\n" + padding + strings.ReplaceAll(s, "\n", "\n"+padding)
-	}
-	funcMap["yamlSafe"] = func(v interface{}) string { return strconv.Quote(fmt.Sprint(v)) }
-
-	// Parse template
-	tmpl, err := template.New("dry-run").Funcs(funcMap).Parse(templateStr)
-	if err != nil {
-		// Parse errors are already caught by validateGoTemplateSyntax
-		return nil
-	}
-
-	// Execute template with sample context
-	var buf cappedTemplateBuffer
-	if err := tmpl.Execute(&buf, ctxMap); err != nil {
-		return []string{fmt.Sprintf("dry-run render warning: template execution failed with sample data: %v", err)}
-	}
-
-	// Validate that each rendered YAML document is valid
-	var warnings []string
-	rendered := buf.String()
-	if strings.TrimSpace(rendered) == "" {
-		return nil // Empty output is fine (conditionals may suppress all content)
-	}
-
-	documents := yamlDocSeparator.Split(rendered, -1)
-	for i, doc := range documents {
-		trimmed := strings.TrimSpace(doc)
-		if trimmed == "" {
-			continue
-		}
-		var obj map[string]interface{}
-		if err := yaml.Unmarshal([]byte(trimmed), &obj); err != nil {
-			warnings = append(warnings, fmt.Sprintf(
-				"dry-run render warning: document %d produced invalid YAML with sample data: %v", i+1, err))
-		}
-	}
-
-	return warnings
-}
-
-const maxTemplateOutputBytes = 1 << 20
-
-type cappedTemplateBuffer struct {
-	bytes.Buffer
-}
-
-func (b *cappedTemplateBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxTemplateOutputBytes {
-		return 0, fmt.Errorf("rendered template exceeds %d bytes", maxTemplateOutputBytes)
-	}
-	return b.Buffer.Write(p)
-}
 
 // validateTemplateStringFormat validates the first YAML document in a templateString
 // to ensure it uses a supported format: bare PodSpec, Pod, Deployment, DaemonSet, or Job.

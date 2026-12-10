@@ -16,6 +16,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/api/v1alpha1/applyconfiguration/ssa"
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
 
@@ -155,7 +156,7 @@ func (l *IdentityProviderLoader) LoadIdentityProviderByName(ctx context.Context,
 func (l *IdentityProviderLoader) convertToRuntimeConfig(ctx context.Context, idp *breakglassv1alpha1.IdentityProvider) (*IdentityProviderConfig, error) {
 	l.logger.Debugw("Converting IdentityProvider to runtime config", "name", idp.Name)
 
-	validationResult := breakglassv1alpha1.ValidateIdentityProvider(idp)
+	validationResult := webhookv1alpha1.ValidateIdentityProvider(idp)
 	if !validationResult.IsValid() {
 		return nil, fmt.Errorf("invalid IdentityProvider %s: %s", idp.Name, validationResult.ErrorMessage())
 	}

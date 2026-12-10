@@ -19,13 +19,9 @@ package v1alpha1
 import (
 	"context"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // BreakglassEscalationConditionType defines the type of condition for BreakglassEscalation status
@@ -385,8 +381,6 @@ type BreakglassEscalation struct {
 	Status BreakglassEscalationStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-breakglassescalation,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=breakglassescalations,verbs=create;update,versions=v1alpha1,name=breakglassescalation.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
 // SetCondition updates or adds a condition in the BreakglassEscalation status
 func (be *BreakglassEscalation) SetCondition(condition metav1.Condition) {
 	apimeta.SetStatusCondition(&be.Status.Conditions, condition)
@@ -419,41 +413,6 @@ func (be *BreakglassEscalation) IsReady() bool {
 		(be.Generation == 0 || cond.ObservedGeneration == be.Generation)
 }
 
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (be *BreakglassEscalation) ValidateCreate(ctx context.Context, obj *BreakglassEscalation) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateBreakglassEscalation(obj)
-	var allErrs field.ErrorList
-	allErrs = append(allErrs, result.Errors...)
-
-	// Additional webhook-only validations (require client access)
-	allErrs = append(allErrs, ensureClusterWideUniqueName(ctx, &BreakglassEscalationList{}, obj.Namespace, obj.Name, field.NewPath("metadata").Child("name"))...)
-
-	if len(allErrs) == 0 {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "BreakglassEscalation"}, obj.Name, allErrs)
-}
-
-func (be *BreakglassEscalation) ValidateUpdate(ctx context.Context, oldObj, newObj *BreakglassEscalation) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateBreakglassEscalation(newObj)
-	var allErrs field.ErrorList
-	allErrs = append(allErrs, result.Errors...)
-
-	// Additional webhook-only validations (require client access)
-	allErrs = append(allErrs, ensureClusterWideUniqueName(ctx, &BreakglassEscalationList{}, newObj.Namespace, newObj.Name, field.NewPath("metadata").Child("name"))...)
-
-	if len(allErrs) == 0 {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "BreakglassEscalation"}, newObj.Name, allErrs)
-}
-
-func (be *BreakglassEscalation) ValidateDelete(ctx context.Context, obj *BreakglassEscalation) (admission.Warnings, error) {
-	return nil, nil
-}
-
 // validateBreakglassEscalationSpec is deprecated - use ValidateBreakglassEscalation for shared validation.
 // This function is kept for backward compatibility but now delegates to the shared implementation.
 func validateBreakglassEscalationSpec(_ context.Context, escalation *BreakglassEscalation) field.ErrorList {
@@ -473,34 +432,27 @@ func validateBreakglassEscalationAdditionalLists(spec *BreakglassEscalationSpec,
 
 	hiddenFromUIPath := specPath.Child("approvers").Child("hiddenFromUI")
 	allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.Approvers.HiddenFromUI, hiddenFromUIPath)...)
-	allErrs = append(allErrs, validateStringListNoDuplicates(spec.Approvers.HiddenFromUI, hiddenFromUIPath)...)
+	allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.Approvers.HiddenFromUI, hiddenFromUIPath)...)
 
 	clusterConfigRefsPath := specPath.Child("clusterConfigRefs")
 	allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
-	allErrs = append(allErrs, validateStringListNoDuplicates(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
+	allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
 	allErrs = append(allErrs, validateClusterGlobPatterns(spec.ClusterConfigRefs, clusterConfigRefsPath)...)
 
 	denyPolicyRefsPath := specPath.Child("denyPolicyRefs")
 	allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.DenyPolicyRefs, denyPolicyRefsPath)...)
-	allErrs = append(allErrs, validateStringListNoDuplicates(spec.DenyPolicyRefs, denyPolicyRefsPath)...)
+	allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.DenyPolicyRefs, denyPolicyRefsPath)...)
 
 	if spec.NotificationExclusions != nil {
 		usersPath := specPath.Child("notificationExclusions").Child("users")
 		groupsPath := specPath.Child("notificationExclusions").Child("groups")
 		allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.NotificationExclusions.Users, usersPath)...)
 		allErrs = append(allErrs, validateStringListEntriesNotEmpty(spec.NotificationExclusions.Groups, groupsPath)...)
-		allErrs = append(allErrs, validateStringListNoDuplicates(spec.NotificationExclusions.Users, usersPath)...)
-		allErrs = append(allErrs, validateStringListNoDuplicates(spec.NotificationExclusions.Groups, groupsPath)...)
+		allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.NotificationExclusions.Users, usersPath)...)
+		allErrs = append(allErrs, ValidateStringListNoDuplicates(spec.NotificationExclusions.Groups, groupsPath)...)
 	}
 
 	return allErrs
-}
-
-func (be *BreakglassEscalation) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &BreakglassEscalation{}).
-		WithValidator(be).
-		Complete()
 }
 
 // +kubebuilder:object:root=true
@@ -512,4 +464,4 @@ type BreakglassEscalationList struct {
 	Items           []BreakglassEscalation `json:"items"`
 }
 
-func init() { SchemeBuilder.Register(&BreakglassEscalation{}, &BreakglassEscalationList{}) }
+func init() { objects = append(objects, &BreakglassEscalation{}, &BreakglassEscalationList{}) }

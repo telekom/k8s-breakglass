@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -354,7 +356,7 @@ func TestHandleRequestBreakglassSession_ShortDurationIdleTimeout(t *testing.T) {
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, underlying client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if session, ok := obj.(*breakglassv1alpha1.BreakglassSession); ok {
-					if _, err := session.ValidateCreate(ctx, session); err != nil {
+					if _, err := (&webhookv1alpha1.BreakglassSessionCustomValidator{}).ValidateCreate(ctx, session); err != nil {
 						return err
 					}
 					session.UID = "session"
@@ -443,7 +445,7 @@ func TestBuildSessionSpec_CustomDurationIdleTimeout(t *testing.T) {
 			spec, ok := wc.buildSessionSpec(c, request, "user@example.com", escalation, nil, nil, log)
 			require.True(t, ok)
 			session := &breakglassv1alpha1.BreakglassSession{Spec: spec}
-			_, err := session.ValidateCreate(context.Background(), session)
+			_, err := (&webhookv1alpha1.BreakglassSessionCustomValidator{}).ValidateCreate(context.Background(), session)
 			require.NoError(t, err, "API-built spec must pass admission")
 			require.Equal(t, tc.wantIdle, spec.IdleTimeout)
 			require.Equal(t, tc.wantValid, ParseMaxValidFor(spec, log), "controller must use requested hard validity")

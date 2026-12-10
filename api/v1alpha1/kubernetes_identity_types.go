@@ -6,11 +6,8 @@ package v1alpha1
 import (
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	apiserver "k8s.io/apiserver/pkg/apis/apiserver"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
-	apiservervalidation "k8s.io/apiserver/pkg/apis/apiserver/validation"
-	authenticationcel "k8s.io/apiserver/pkg/authentication/cel"
 )
 
 // KubernetesIdentityConfig contains the structured JWT identity mapping
@@ -54,25 +51,4 @@ func (c *KubernetesIdentityConfig) ToJWTAuthenticator(issuer string, audiences [
 		return apiserver.JWTAuthenticator{}, fmt.Errorf("convert Kubernetes identity configuration: %w", err)
 	}
 	return output, nil
-}
-
-// Validate validates this policy with the same compiler and validation rules
-// used by kube-apiserver. The issuer and audiences are supplied by the caller.
-func (c *KubernetesIdentityConfig) Validate(issuer string, audiences []string) field.ErrorList {
-	return c.ValidateWithDiscoveryURL(issuer, audiences, "")
-}
-
-// ValidateWithDiscoveryURL validates the policy and issuer settings using the
-// same kube-apiserver validator used for structured authentication.
-func (c *KubernetesIdentityConfig) ValidateWithDiscoveryURL(issuer string, audiences []string, discoveryURL string) field.ErrorList {
-	if c == nil {
-		return nil
-	}
-	authenticator, err := c.ToJWTAuthenticator(issuer, audiences)
-	if err != nil {
-		return field.ErrorList{field.Invalid(field.NewPath(""), nil, err.Error())}
-	}
-	authenticator.Issuer.DiscoveryURL = discoveryURL
-	_, errs := apiservervalidation.CompileAndValidateJWTAuthenticator(authenticationcel.NewDefaultCompiler(), authenticator, nil)
-	return errs
 }

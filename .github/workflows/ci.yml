@@ -59,6 +59,8 @@ jobs:
           cache: true
       - name: Verify formatting
         run: make fmt && git diff --exit-code -- '*.go' || { echo 'Please run make fmt'; exit 1; }
+      - name: Verify api/v1alpha1 stays free of controller dependencies
+        run: make verify-api-deps
       - name: Install tools (controller-gen, kustomize, golangci-lint)
         run: make controller-gen kustomize golangci-lint
       - name: Lint

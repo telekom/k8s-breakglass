@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "api/v1alpha1/**"
+      - "internal/webhook/**"
       - "config/crd/**"
       - "pkg/breakglass/debug/**"
       - "utils/node-maintenance/**"
