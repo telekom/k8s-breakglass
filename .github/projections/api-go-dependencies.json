@@ -1,0 +1,18 @@
+{
+  "id": "api-go-dependencies",
+  "title": "API module Go dependencies",
+  "description": "What importing github.com/telekom/k8s-breakglass/api pulls in: the modules api/go.mod requires.",
+  "extractor": "go-dependencies",
+  "renderer": "dependencies",
+  "inputs": {
+    "module": "api"
+  },
+  "presentation": {
+    "versionAttributes": [
+      "version",
+      "replace",
+      "go",
+      "toolchain"
+    ]
+  }
+}

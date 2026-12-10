@@ -1,0 +1,83 @@
+{
+  "id": "helm-rendered",
+  "title": "Rendered Helm charts",
+  "description": "helm template output of the charts, line by line; reviews what a template change renders.",
+  "extractor": "command-output",
+  "renderer": "text-diff",
+  "inputs": {
+    "commands": [
+      {
+        "id": "debug-session-catalogue-all-enabled",
+        "label": "helm template debug-session-catalogue charts/debug-session-catalogue -f ci/all-enabled-values.yaml",
+        "command": [
+          "helm",
+          "template",
+          "debug-session-catalogue",
+          "charts/debug-session-catalogue",
+          "-f",
+          "charts/debug-session-catalogue/ci/all-enabled-values.yaml"
+        ]
+      },
+      {
+        "id": "escalation-config-simple",
+        "label": "helm template escalation-config charts/escalation-config -f test-values/simple.yaml",
+        "command": [
+          "helm",
+          "template",
+          "escalation-config",
+          "charts/escalation-config",
+          "-f",
+          "charts/escalation-config/test-values/simple.yaml"
+        ]
+      },
+      {
+        "id": "escalation-config-multi-cluster",
+        "label": "helm template escalation-config charts/escalation-config -f test-values/multi-cluster.yaml",
+        "command": [
+          "helm",
+          "template",
+          "escalation-config",
+          "charts/escalation-config",
+          "-f",
+          "charts/escalation-config/test-values/multi-cluster.yaml"
+        ]
+      },
+      {
+        "id": "escalation-config-debug-session-bindings",
+        "label": "helm template escalation-config charts/escalation-config -f test-values/debug-session-bindings.yaml",
+        "command": [
+          "helm",
+          "template",
+          "escalation-config",
+          "charts/escalation-config",
+          "-f",
+          "charts/escalation-config/test-values/debug-session-bindings.yaml"
+        ]
+      },
+      {
+        "id": "escalation-config-deny-policies",
+        "label": "helm template escalation-config charts/escalation-config -f test-values/deny-policies.yaml",
+        "command": [
+          "helm",
+          "template",
+          "escalation-config",
+          "charts/escalation-config",
+          "-f",
+          "charts/escalation-config/test-values/deny-policies.yaml"
+        ]
+      },
+      {
+        "id": "escalation-config-node-maintenance",
+        "label": "helm template escalation-config charts/escalation-config -f test-values/node-maintenance.yaml",
+        "command": [
+          "helm",
+          "template",
+          "escalation-config",
+          "charts/escalation-config",
+          "-f",
+          "charts/escalation-config/test-values/node-maintenance.yaml"
+        ]
+      }
+    ]
+  }
+}

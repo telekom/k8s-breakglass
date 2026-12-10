@@ -70,7 +70,8 @@ pages() {
   rm -rf "${site}/pr/${pr}"
   if [[ "${action}" == publish ]]; then
     mkdir -p "${site}/pr/${pr}"
-    cp "${dir}"/*.html "${site}/pr/${pr}/"
+    # No pages when the PR changes no projection: the index then lists none.
+    find "${dir}" -maxdepth 1 -name '*.html' -exec cp {} "${site}/pr/${pr}/" \;
     (cd "${site}/pr/${pr}" && find . -maxdepth 1 -name '*.html' ! -name index.html | sed 's|^\./||' | sort) |
       page "${site}/pr/${pr}/index.html" "Projections previews of #${pr}"
   fi

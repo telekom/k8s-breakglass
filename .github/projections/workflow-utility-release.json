@@ -1,0 +1,9 @@
+{
+  "id": "workflow-utility-release",
+  "title": "Workflow: utility image release",
+  "extractor": "github-actions-jobs",
+  "renderer": "github-actions",
+  "inputs": {
+    "workflowPath": ".github/workflows/utility-release.yml"
+  }
+}

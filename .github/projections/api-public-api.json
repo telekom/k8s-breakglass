@@ -1,0 +1,20 @@
+{
+  "id": "api-public-api",
+  "title": "API module public API",
+  "description": "The exported Go API of github.com/telekom/k8s-breakglass/api, each change classified as breaking, additive or compatible by Go apidiff's rules.",
+  "extractor": "go-public-api",
+  "renderer": "api",
+  "comparator": ".github/projections/api-compatibility.comparator.yaml",
+  "inputs": {
+    "module": "api"
+  },
+  "execution": {
+    "timeoutMs": 600000,
+    "environment": [
+      "HOME",
+      "GOPATH",
+      "GOCACHE",
+      "GOMODCACHE"
+    ]
+  }
+}
