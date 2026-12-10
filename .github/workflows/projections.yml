@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
+# projections defined in .github/projections/ from the PR merge commit, writes
+# a job summary and uploads them as the `projections` artifact. Both
+# definitions use file-reading built-ins, so no repository code runs (trust is
+# off) and the job needs only contents: read.
+#
+# Allowed to fail: continue-on-error keeps the workflow run green and
+# ci-gate.yml ignores the job's check run by name. To remove the experiment,
+# delete this file and .github/projections/, and drop the name from
+# ci-gate.yml.
+name: Projections (experimental)
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: projections-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  projections:
+    # ci-gate.yml excludes this check run name; keep both in sync.
+    name: projections (experimental)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Project the merge commit
+        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+        with:
+          # Referenced by SHA, the action would install the latest CLI release;
+          # keep this in sync with the version above.
+          version: v0.4.0
+          fail-on-error: true
+
+      - name: Report failure without blocking
+        if: failure()
+        run: |
+          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
+          echo "::warning title=Projections (experimental)::${msg}"
+          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"

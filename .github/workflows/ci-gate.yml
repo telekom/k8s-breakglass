@@ -67,6 +67,8 @@ jobs:
             gh api --paginate "${api}/commits/${HEAD_SHA}/check-runs?per_page=100" |
               jq -rs --argjson dropped "${dropped}" '[.[].check_runs[]
                   | select(.name != "all-checks-green" and .name != "dependabot-auto-merge")
+                  # Allowed to fail: projections.yml (experimental, non-blocking).
+                  | select(.name != "projections (experimental)")
                   # The Dependabot config-validation check (".github/dependabot.yml") can stay
                   # queued for hours; only count it once it has completed.
                   | select(.app.slug != "dependabot" or .status == "completed")
