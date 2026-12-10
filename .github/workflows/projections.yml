@@ -4,16 +4,27 @@
 
 # Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
 # projections defined in .github/projections/ from the PR merge commit, writes
-# a job summary, posts it as one sticky PR comment (edited on later runs) and
-# uploads the projections as the `projections` artifact. Both definitions use
-# file-reading built-ins, so no repository code runs (trust is off). The job
-# needs contents: read, plus pull-requests: write for the comment; the token
-# reaches only the action's install and comment steps, never the extractors.
+# a job summary and uploads the projections as the `projections` artifact.
+# Both definitions use file-reading built-ins and built-in renderers, so no
+# repository code runs (trust is off). The token reaches only the action's
+# install, snapshot-commit and comment steps, never the extractors.
+#
+# Same-repository PRs that Dependabot neither opened nor triggered run the
+# `projections` job: it also renders light and dark PNG snapshots, commits
+# them under pull/<number>/ on the projections-snapshots branch and posts the
+# summary with those images as one sticky PR comment (edited on later runs).
+# Only that job gets write access. Fork and Dependabot PRs run
+# `projections-summary` with a read-only token: summary and artifact only.
+#
+# projections-snapshots only grows (the action never prunes it). Deleting the
+# branch resets it; the next PR run recreates it, and older comments then lose
+# their images.
 #
 # Allowed to fail: continue-on-error keeps the workflow run green and
-# ci-gate.yml ignores its workflow and check runs. To remove the experiment,
-# delete this file and .github/projections/, and drop both exclusions from
-# ci-gate.yml.
+# ci-gate.yml ignores this workflow's runs and the check runs whose name starts
+# with "projections (experimental". To remove the experiment, delete this file,
+# .github/projections/ and the projections-snapshots branch, and drop both
+# exclusions from ci-gate.yml.
 name: Projections (experimental)
 
 on:
@@ -28,14 +39,17 @@ concurrency:
 
 jobs:
   projections:
-    # ci-gate.yml excludes this check run name and this file; keep in sync.
+    if: >-
+      ${{ github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && github.actor != 'dependabot[bot]' }}
     name: projections (experimental)
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
-      contents: read
-      pull-requests: write # the sticky comment (comment: below)
+      contents: write # snapshots-branch: the PNGs the comment embeds
+      pull-requests: write # comment
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,13 +63,39 @@ jobs:
           # keep this in sync with the version above.
           version: v0.4.0
           fail-on-error: true
-          # The action posts only when this is the string 'true'. Fork PRs get a
-          # read-only token, as do runs Dependabot triggers; Dependabot PRs
-          # keep the job summary only, whoever triggers the run.
-          comment: >-
-            ${{ github.event.pull_request.head.repo.full_name == github.repository
-            && github.event.pull_request.user.login != 'dependabot[bot]'
-            && github.actor != 'dependabot[bot]' }}
+          comment: true
+          snapshots: go-dependencies, code-statistics
+          snapshots-branch: projections-snapshots
+
+      - name: Report failure without blocking
+        if: failure()
+        run: |
+          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
+          echo "::warning title=Projections (experimental)::${msg}"
+          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"
+
+  projections-summary:
+    if: >-
+      ${{ !(github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && github.actor != 'dependabot[bot]') }}
+    name: projections (experimental, summary only)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Project the merge commit
+        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+        with:
+          version: v0.4.0 # keep in sync with the projections job
+          fail-on-error: true
 
       - name: Report failure without blocking
         if: failure()
