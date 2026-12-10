@@ -60,13 +60,17 @@ jobs:
           collect() {
             local runs dropped
             runs="$(gh api --paginate "${api}/actions/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100" |
-              jq -cs --arg self "${self_path}" '[.[].workflow_runs[] | select(.path != $self)]
+              jq -cs --arg self "${self_path}" '[.[].workflow_runs[] | select(.path != $self)
+                  # Allowed to fail: projections.yml (experimental, non-blocking).
+                  | select(.path != ".github/workflows/projections.yml")]
                 | group_by(.workflow_id) | map(sort_by([.conclusion != "cancelled", .run_number]))')" &&
             jq -r '.[] | last | ["workflow " + .name, .status, .conclusion // ""] | @tsv' <<<"${runs}" &&
             dropped="$(jq -c '[.[] | .[:-1][] | select(.conclusion == "cancelled") | .check_suite_id]' <<<"${runs}")" &&
             gh api --paginate "${api}/commits/${HEAD_SHA}/check-runs?per_page=100" |
               jq -rs --argjson dropped "${dropped}" '[.[].check_runs[]
                   | select(.name != "all-checks-green" and .name != "dependabot-auto-merge")
+                  # Allowed to fail: projections.yml (experimental, non-blocking).
+                  | select(.name != "projections (experimental)")
                   # The Dependabot config-validation check (".github/dependabot.yml") can stay
                   # queued for hours; only count it once it has completed.
                   | select(.app.slug != "dependabot" or .status == "completed")
