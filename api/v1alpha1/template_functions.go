@@ -8,9 +8,7 @@ import "text/template"
 // sprigFunctionNames lists the functions of github.com/Masterminds/sprig/v3
 // (v3.3.0) that the debug session template renderer provides: sprig.FuncMap()
 // without env and expandenv. Parsing a template only needs the function names,
-// so the API module does not depend on sprig. The root module test
-// TestTemplateSyntaxKnowsRendererFunctions fails when this list and the
-// renderer drift apart.
+// so the API module does not depend on sprig.
 var sprigFunctionNames = []string{
 	"abbrev", "abbrevboth", "add", "add1", "add1f", "addf", "adler32sum", "ago", "all", "any",
 	"append", "atoi", "b32dec", "b32enc", "b64dec", "b64enc", "base", "bcrypt", "biggest",
@@ -42,10 +40,23 @@ var sprigFunctionNames = []string{
 }
 
 // breakglassTemplateFunctionNames are the non-sprig functions the syntax
-// check accepts.
+// check accepts: the renderer's own functions (its indent and nindent replace
+// sprig's, so they are in the list above) plus toYaml, fromYaml and
+// resourceQuantity, which the check has always accepted but the renderer does
+// not provide.
 var breakglassTemplateFunctionNames = []string{
 	"yamlQuote", "toYaml", "fromYaml", "resourceQuantity", "truncName", "k8sName",
-	"parseQuantity", "formatQuantity", "required", "indent", "nindent", "yamlSafe",
+	"parseQuantity", "formatQuantity", "required", "yamlSafe",
+}
+
+// TemplateSyntaxFunctionNames returns the names of the functions that the
+// template syntax check accepts. The root module test
+// TestTemplateSyntaxKnowsRendererFunctions requires them to equal the debug
+// template renderer's functions plus toYaml, fromYaml and resourceQuantity.
+func TemplateSyntaxFunctionNames() []string {
+	names := make([]string, 0, len(sprigFunctionNames)+len(breakglassTemplateFunctionNames))
+	names = append(names, sprigFunctionNames...)
+	return append(names, breakglassTemplateFunctionNames...)
 }
 
 // templateSyntaxFuncs returns a function map with a stub for every template
@@ -53,11 +64,9 @@ var breakglassTemplateFunctionNames = []string{
 // parses a template, so the stubs are enough for a syntax check.
 func templateSyntaxFuncs() template.FuncMap {
 	stub := func(...any) any { return nil }
-	funcs := make(template.FuncMap, len(sprigFunctionNames)+len(breakglassTemplateFunctionNames))
-	for _, name := range sprigFunctionNames {
-		funcs[name] = stub
-	}
-	for _, name := range breakglassTemplateFunctionNames {
+	names := TemplateSyntaxFunctionNames()
+	funcs := make(template.FuncMap, len(names))
+	for _, name := range names {
 		funcs[name] = stub
 	}
 	return funcs
