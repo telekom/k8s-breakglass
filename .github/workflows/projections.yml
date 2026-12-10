@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: write # the sticky comment (comment: below)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +47,10 @@ jobs:
           # keep this in sync with the version above.
           version: v0.4.0
           fail-on-error: true
+          # The action posts only when this is the string 'true'. Fork PRs and
+          # PRs triggered by Dependabot get a read-only token; they keep the
+          # job summary only.
+          comment: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
 
       - name: Report failure without blocking
         if: failure()
