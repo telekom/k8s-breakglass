@@ -4,14 +4,29 @@
 
 # Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
 # projections defined in .github/projections/ from the PR merge commit, writes
-# a job summary and uploads them as the `projections` artifact. Both
-# definitions use file-reading built-ins, so no repository code runs (trust is
-# off) and the job needs only contents: read.
+# a job summary and uploads the projections as the `projections` artifact.
+# Both definitions use file-reading built-ins and built-in renderers, so no
+# repository code runs (trust is off). The token reaches only the action's
+# install, snapshot-commit and comment steps, never the extractors.
+#
+# Same-repository PRs that Dependabot neither opened nor triggered run the
+# `projections` job: it also renders light and dark PNG snapshots, commits
+# them under pull/<number>/ on the projections-snapshots branch and posts the
+# summary with those images as one sticky PR comment (edited on later runs).
+# It also uploads self-contained interactive HTML pages of the commit and of
+# the change (`projections-html` artifact) and links them from the comment.
+# Only that job gets write access. Fork and Dependabot PRs run
+# `projections-summary` with a read-only token: summary and artifact only.
+#
+# projections-snapshots only grows (the action never prunes it). Deleting the
+# branch resets it; the next PR run recreates it, and older comments then lose
+# their images.
 #
 # Allowed to fail: continue-on-error keeps the workflow run green and
-# ci-gate.yml ignores its workflow and check runs. To remove the experiment,
-# delete this file and .github/projections/, and drop both exclusions from
-# ci-gate.yml.
+# ci-gate.yml ignores this workflow's runs and the check runs whose name starts
+# with "projections (experimental". To remove the experiment, delete this file,
+# .github/projections/ and the projections-snapshots branch, and drop both
+# exclusions from ci-gate.yml.
 name: Projections (experimental)
 
 on:
@@ -26,8 +41,105 @@ concurrency:
 
 jobs:
   projections:
-    # ci-gate.yml excludes this check run name and this file; keep in sync.
+    if: >-
+      ${{ github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && github.actor != 'dependabot[bot]' }}
     name: projections (experimental)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    permissions:
+      contents: write # snapshots-branch: the PNGs the comment embeds
+      pull-requests: write # comment
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit's parents, for compare HEAD^1..HEAD
+
+      - name: Project the merge commit
+        id: project
+        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+        with:
+          # Referenced by SHA, the action would install the latest CLI release;
+          # keep this in sync with the version above.
+          version: v0.4.0
+          fail-on-error: true
+          comment: true
+          snapshots: go-dependencies, code-statistics
+          # Best effort: two PRs committing at once race; the loser's comment
+          # links the snapshots artifact instead of showing the images.
+          snapshots-branch: projections-snapshots
+
+      # Self-contained interactive pages (open offline; no network, sandboxed
+      # renderers): <id>.html shows the merge commit, <id>.compare.html the PR's
+      # change against the base branch. Built-in extractors only read files, so
+      # no repository code runs and no token is in this step's environment.
+      - name: Build interactive HTML pages
+        env:
+          DOCUMENTS: ${{ steps.project.outputs.directory }}/projections
+        run: |
+          set -euo pipefail
+          # ponytail: the action exposes no CLI path output; this is where its
+          # install step puts the binary. Breaks if upstream moves it.
+          cli="${RUNNER_TEMP}/projections-cli/bin/projections"
+          out="${RUNNER_TEMP}/projections-html"
+          mkdir -p "${out}"
+          for document in "${DOCUMENTS}"/*.json; do
+            id="$(basename "${document}" .json)"
+            "${cli}" show --from "${document}" --html "${out}/${id}.html" >/dev/null
+            # The base commit's definition applies, so a PR can't redefine how
+            # its own change is shown; a projection the base lacks has no
+            # compare page.
+            if ! "${cli}" compare HEAD^1..HEAD -p "${id}" --html "${out}/${id}.compare.html"; then
+              echo "::warning title=Projection ${id}::No compare page; the base commit may not define it"
+            fi
+          done
+          ls -l "${out}"
+
+      - name: Upload interactive HTML pages
+        id: html
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: projections-html
+          path: ${{ runner.temp }}/projections-html
+          if-no-files-found: error
+
+      - name: Link the HTML pages from the summary and the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          URL: ${{ steps.html.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          line="**Interactive views:** download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change) in a browser; they work offline."
+          echo "${line}" >>"${GITHUB_STEP_SUMMARY}"
+          # The action rewrites its sticky comment on every run; append the line after it.
+          id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
+            --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- projections:sticky-comment -->"))) | .id' | head -n 1)"
+          if [[ -z "${id}" ]]; then
+            echo "::warning title=Projections (experimental)::No projections comment to link the HTML pages from"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --jq .body |
+            jq -Rs --arg line "${line}" '{body: (rtrimstr("\n") + "\n\n" + $line)}' |
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --input - >/dev/null
+
+      - name: Report failure without blocking
+        if: failure()
+        run: |
+          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
+          echo "::warning title=Projections (experimental)::${msg}"
+          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"
+
+  projections-summary:
+    if: >-
+      ${{ !(github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && github.actor != 'dependabot[bot]') }}
+    name: projections (experimental, summary only)
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 10
@@ -42,9 +154,7 @@ jobs:
       - name: Project the merge commit
         uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
         with:
-          # Referenced by SHA, the action would install the latest CLI release;
-          # keep this in sync with the version above.
-          version: v0.4.0
+          version: v0.4.0 # keep in sync with the projections job
           fail-on-error: true
 
       - name: Report failure without blocking
