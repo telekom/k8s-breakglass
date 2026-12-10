@@ -13,6 +13,12 @@ on:
 
 permissions: {}
 
+# The publisher's group: closing the PR cancels an in-flight projections run,
+# so it can't recreate the previews after they are removed.
+concurrency:
+  group: projections-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   cleanup:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
@@ -24,8 +30,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The merge ref can be gone once the PR is closed; the head stays.
-          ref: ${{ github.event.pull_request.head.sha }}
+          # The default branch's script: PRs branched before it existed can
+          # still have published previews, and no PR code gets the write token.
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: .github/scripts
 
