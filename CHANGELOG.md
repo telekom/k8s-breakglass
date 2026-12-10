@@ -13,6 +13,87 @@ writes it.
 
 ## [Unreleased]
 
+## [0.3.0-rc.27] - 2026-12-10
+
+### Breaking changes
+
+- api: move admission webhooks and client validation out of the api module ([#1841](https://github.com/telekom/k8s-breakglass/pull/1841))
+- Go API of `github.com/telekom/k8s-breakglass/api/v1alpha1` (#1841): the
+  admission webhooks moved to the controller's `internal/webhook/v1alpha1`
+  package, so `api/v1alpha1` no longer imports controller-runtime, sprig,
+  zap or kube-apiserver's CEL validation, and `api/go.mod` drops sprig and
+  zap. controller-runtime stays in `api/go.mod` for the
+  `api/v1alpha1/applyconfiguration/ssa` helper.
+  Removed from `api/v1alpha1`: the `ValidateCreate`, `ValidateUpdate`,
+  `ValidateDelete` and `SetupWebhookWithManager` methods of the CRD types,
+  `ValidateClusterConfig`, `ValidateIdentityProvider`,
+  `ValidateBreakglassSessionWithContext`, `CheckNameCollisions`,
+  `SetSessionCreatorReviews`, `InitWebhookClient`, `InitWebhookReader`,
+  `GetWebhookClient`, `GetWebhookReader`, `GetWebhookCache` and
+  `KubernetesIdentityConfig.Validate`/`ValidateWithDiscoveryURL`.
+  `SchemeBuilder` is now apimachinery's `runtime.SchemeBuilder` instead of
+  controller-runtime's deprecated `scheme.Builder`, so
+  `SchemeBuilder.Register(objs...)`, `SchemeBuilder.GroupVersion` and
+  `SchemeBuilder.Build()` are gone; use `GroupVersion` and `AddToScheme`,
+  which are unchanged. The other `Validate*` functions stay, joined by
+  `ValidateDebugSessionUpdate` and four field validators. Admission behaviour
+  is unchanged, except that the MailProvider "only one default" error names
+  the admitted provider instead of an empty name.
+
+### Upgrade notes
+
+- The CRD Go types under `api/` are now the separate module
+  `github.com/telekom/k8s-breakglass/api` (#1840). Import paths are unchanged.
+  Release tags are mirrored to `api/vX.Y.Z`. A consumer whose `go.mod` still
+  requires the root module at an earlier release keeps getting the api
+  packages, and all of the controller's dependencies, from that root
+  version: `go mod tidy` does not switch on its own. To get the smaller
+  dependency graph, run `go get github.com/telekom/k8s-breakglass/api@vX.Y.Z`
+  and drop the root requirement, or upgrade it to this release or later;
+  keeping an older root version next to the api module makes Go report an
+  ambiguous import. The root module itself is not meant to be imported by
+  other modules (it requires the api module as `v0.0.0` with a local
+  `replace`); releases are cut by pushing the tag alone.
+- `go install github.com/telekom/k8s-breakglass/cmd/bgctl@<version>` no
+  longer works for new releases: the root `go.mod` wires the api module
+  through a `replace` directive, which `go install` rejects. Install bgctl
+  from the release binaries or with `make build-bgctl` (#1840).
+
+### Features
+
+- api: publish the CRD types as a separate Go module ([#1840](https://github.com/telekom/k8s-breakglass/pull/1840))
+
+### CI, build and tests
+
+- labeler: apply PR labels from a workflow_run workflow ([#1848](https://github.com/telekom/k8s-breakglass/pull/1848))
+- add non-blocking githubnext/projections experiment ([#1849](https://github.com/telekom/k8s-breakglass/pull/1849))
+- release: release by tag only, without pinning the api module ([#1852](https://github.com/telekom/k8s-breakglass/pull/1852))
+- post the projections summary as a sticky PR comment ([#1850](https://github.com/telekom/k8s-breakglass/pull/1850))
+
+### Dependencies
+
+- npm: Bump the npm-minor-patch group in /frontend with 2 updates ([#1822](https://github.com/telekom/k8s-breakglass/pull/1822))
+- go: Bump the go-minor-patch group with 10 updates ([#1823](https://github.com/telekom/k8s-breakglass/pull/1823))
+- npm: Bump minimatch ([#1825](https://github.com/telekom/k8s-breakglass/pull/1825))
+- npm: Bump the vue-ecosystem group across 1 directory with 5 updates ([#1826](https://github.com/telekom/k8s-breakglass/pull/1826))
+- go: Bump the go-minor-patch group with 26 updates ([#1828](https://github.com/telekom/k8s-breakglass/pull/1828))
+- npm: Bump the npm-minor-patch group in /frontend with 6 updates ([#1827](https://github.com/telekom/k8s-breakglass/pull/1827))
+- utils: Bump github.com/go-openapi/swag/fileutils ([#1833](https://github.com/telekom/k8s-breakglass/pull/1833))
+- utils: Bump github.com/go-openapi/strfmt ([#1829](https://github.com/telekom/k8s-breakglass/pull/1829))
+- utils: Bump github.com/go-openapi/swag/cmdutils ([#1831](https://github.com/telekom/k8s-breakglass/pull/1831))
+- Bump actions/setup-node ([#1834](https://github.com/telekom/k8s-breakglass/pull/1834))
+- utils: Bump github.com/go-openapi/swag/conv ([#1832](https://github.com/telekom/k8s-breakglass/pull/1832))
+- utils: Bump github.com/go-openapi/swag ([#1830](https://github.com/telekom/k8s-breakglass/pull/1830))
+- npm: Bump vue-tsc in /frontend in the vue-ecosystem group ([#1835](https://github.com/telekom/k8s-breakglass/pull/1835))
+- utils: Bump github.com/go-openapi/jsonpointer ([#1837](https://github.com/telekom/k8s-breakglass/pull/1837))
+- go: Bump the go-minor-patch group with 2 updates ([#1836](https://github.com/telekom/k8s-breakglass/pull/1836))
+- npm: Bump jose in /frontend in the npm-minor-patch group ([#1838](https://github.com/telekom/k8s-breakglass/pull/1838))
+- go: Bump the go-minor-patch group with 3 updates ([#1839](https://github.com/telekom/k8s-breakglass/pull/1839))
+- npm: Bump vue-tsc in /frontend in the vue-ecosystem group ([#1842](https://github.com/telekom/k8s-breakglass/pull/1842))
+- go: Bump the go-minor-patch group with 2 updates ([#1844](https://github.com/telekom/k8s-breakglass/pull/1844))
+- utils: Bump golang.org/x/arch in /utils/network-debug/pwru ([#1846](https://github.com/telekom/k8s-breakglass/pull/1846))
+- utils: Bump golang.org/x/sys ([#1845](https://github.com/telekom/k8s-breakglass/pull/1845))
+
 ## [0.3.0-rc.26] - 2026-12-03
 
 ### Fixes
@@ -3130,7 +3211,8 @@ non-buggy case:
 
 ---
 
-[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.26...HEAD
+[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.27...HEAD
+[0.3.0-rc.27]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.26...v0.3.0-rc.27
 [0.3.0-rc.26]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.25...v0.3.0-rc.26
 [0.3.0-rc.25]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.24...v0.3.0-rc.25
 [0.3.0-rc.24]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.23...v0.3.0-rc.24
