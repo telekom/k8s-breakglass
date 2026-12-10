@@ -131,19 +131,13 @@ func TestSamplesAreValid(t *testing.T) {
 
 // findSamplesDir locates the config/samples directory relative to the test file
 func findSamplesDir(t *testing.T) string {
-	// Try relative paths from the test file location
-	candidates := []string{
-		"../../config/samples",    // From api/v1alpha1
-		"../../../config/samples", // Fallback
-		"./config/samples",        // From project root
-		"../../config/samples",    // Another relative path
-	}
+	// go test runs in internal/webhook/v1alpha1.
+	candidates := []string{"../../../config/samples"}
 
-	// Also try using the GOMOD to find project root
+	// Fall back to the directory of the nearest go.mod.
 	if wd, err := os.Getwd(); err == nil {
-		projectRoot := findProjectRoot(wd)
-		if projectRoot != "" {
-			candidates = append([]string{filepath.Join(projectRoot, "config", "samples")}, candidates...)
+		if projectRoot := findProjectRoot(wd); projectRoot != "" {
+			candidates = append(candidates, filepath.Join(projectRoot, "config", "samples"))
 		}
 	}
 
