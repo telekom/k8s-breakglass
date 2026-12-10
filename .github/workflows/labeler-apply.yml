@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Privileged half of the PR labeler. Runs from the default branch after
+# "PR Labeler" (labeler.yml) completes and labels the PR it recorded. It never
+# checks out or runs PR code: the PR number from the artifact is untrusted
+# input, the changed files and the diff size come from the API, and
+# actions/labeler reads .github/labeler.yml from the default branch through
+# the API. GitHub runs workflow_run workflows only from the default branch.
+name: PR Labeler Apply
+
+on:
+  workflow_run:
+    workflows: [PR Labeler]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Add Labels to PR
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # download the PR number artifact
+      contents: read # read .github/labeler.yml from the default branch
+      pull-requests: write # add and remove labels, comment on XL PRs
+    steps:
+      - name: Resolve pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "${RUN_PATH}" != .github/workflows/labeler.yml ]; then
+            echo "::error::Unexpected triggering workflow ${RUN_PATH}"
+            exit 1
+          fi
+          gh run download "${RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name pr-number --dir "${RUNNER_TEMP}/pr"
+          number="$(head -c 32 "${RUNNER_TEMP}/pr/number")"
+          if ! [[ "${number}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            echo "::error::Artifact does not contain a valid PR number"
+            exit 1
+          fi
+          # The artifact comes from PR-controlled code: only label the PR
+          # whose current head is the commit that produced it.
+          pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${number}" \
+            --jq '"\(.state) \(.head.sha) \(.additions + .deletions)"')"
+          read -r state head size <<< "${pr}"
+          if [ "${state}" != open ] || [ "${head}" != "${HEAD_SHA}" ]; then
+            echo "::notice::Skipping PR #${number}: ${state}, head ${head} is not ${HEAD_SHA}"
+            exit 0
+          fi
+          echo "number=${number}" >> "${GITHUB_OUTPUT}"
+          echo "size=${size}" >> "${GITHUB_OUTPUT}"
+
+      - name: Add labels based on changed files
+        if: steps.pr.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.pr.outputs.number }}
+          configuration-path: .github/labeler.yml
+
+      - name: Add size label
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          SIZE: ${{ steps.pr.outputs.size }}
+        run: |
+          # Additions + deletions, same thresholds as codelytv/pr-size-labeler
+          # had here; XL never fails the job.
+          if   [ "${SIZE}" -lt 10 ];   then label=size/XS
+          elif [ "${SIZE}" -lt 100 ];  then label=size/S
+          elif [ "${SIZE}" -lt 500 ];  then label=size/M
+          elif [ "${SIZE}" -lt 1000 ]; then label=size/L
+          else label=size/XL
+          fi
+          echo "PR #${PR_NUMBER}: ${SIZE} changed lines, ${label}"
+          api="repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}"
+          labels="$(gh api --paginate "${api}/labels" --jq '.[].name')"
+          if ! grep -qxF "${label}" <<< "${labels}"; then
+            gh api --method POST "${api}/labels" -f "labels[]=${label}" > /dev/null
+            if [ "${label}" = size/XL ]; then
+              gh api --method POST "${api}/comments" > /dev/null \
+                -f body='This PR is quite large. Consider breaking it into smaller PRs for easier review.'
+            fi
+          fi
+          while IFS= read -r old; do
+            case "${old}" in
+              size/XS | size/S | size/M | size/L | size/XL)
+                if [ "${old}" != "${label}" ]; then
+                  gh api --method DELETE "${api}/labels/${old/\//%2F}" > /dev/null
+                fi
+                ;;
+            esac
+          done <<< "${labels}"
