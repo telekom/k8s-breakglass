@@ -17,9 +17,10 @@ on:
 
 permissions: {}
 
-# One apply per PR branch at a time, so a run for an older head cannot
-# overwrite labels after the run for a newer head; the newer run re-reads the
-# PR after the older one finishes, and the head check skips outdated runs.
+# Every run labels the PR's current state (files and size are read from the
+# API when it runs), so any run, including one triggered by an older head or
+# one that replaced a pending run, leaves correct labels. The group only
+# serialises the label writes of one PR branch.
 concurrency:
   group: pr-labeler-apply-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
@@ -40,7 +41,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_PATH: ${{ github.event.workflow_run.path }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           if [ "${RUN_PATH}" != .github/workflows/labeler.yml ]; then
             echo "::error::Unexpected triggering workflow ${RUN_PATH}"
@@ -53,13 +55,18 @@ jobs:
             exit 1
           fi
           # The artifact comes from PR-controlled code: only label the PR
-          # whose current head is the commit that produced it.
+          # whose head branch produced it. Labels reflect the PR's current
+          # state, so an older head of the same branch is fine.
           pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${number}" \
-            --jq '"\(.state) \(.head.sha) \(.additions + .deletions)"')"
-          read -r state head size <<< "${pr}"
-          if [ "${state}" != open ] || [ "${head}" != "${HEAD_SHA}" ]; then
-            echo "::notice::Skipping PR #${number}: ${state}, head ${head} is not ${HEAD_SHA}"
+            --jq '[.state, .head.repo.full_name // "-", .head.ref, (.additions + .deletions)] | @tsv')"
+          IFS=$'\t' read -r state repo ref size <<< "${pr}"
+          if [ "${state}" != open ]; then
+            echo "::notice::Skipping PR #${number}: ${state}"
             exit 0
+          fi
+          if [ "${repo}" != "${HEAD_REPO}" ] || [ "${ref}" != "${HEAD_BRANCH}" ]; then
+            echo "::error::PR #${number} head ${repo}:${ref} did not produce this run (${HEAD_REPO}:${HEAD_BRANCH})"
+            exit 1
           fi
           echo "number=${number}" >> "${GITHUB_OUTPUT}"
           echo "size=${size}" >> "${GITHUB_OUTPUT}"
