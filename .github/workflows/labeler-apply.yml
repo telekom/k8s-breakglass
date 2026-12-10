@@ -17,6 +17,13 @@ on:
 
 permissions: {}
 
+# One apply per PR branch at a time, so a run for an older head cannot
+# overwrite labels after the run for a newer head; the newer run re-reads the
+# PR after the older one finishes, and the head check skips outdated runs.
+concurrency:
+  group: pr-labeler-apply-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
 jobs:
   label:
     name: Add Labels to PR
