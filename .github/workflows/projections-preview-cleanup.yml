@@ -5,27 +5,35 @@
 # Removes a closed PR's projections previews (see projections.yml): pr/<number>/
 # on gh-pages, with the root index regenerated, and pull/<number>/ on
 # projections-snapshots. Only same-repository PRs publish previews.
+#
+# GitHub skips pull_request workflows for a PR with merge conflicts, closing
+# included, so a weekly (or manual) sweep removes the previews of every PR
+# that is no longer open.
 name: Projections preview cleanup
 
 on:
   pull_request:
     types: [closed]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
 
 permissions: {}
 
 # The publisher's group: closing the PR cancels an in-flight projections run,
 # so it can't recreate the previews after they are removed.
 concurrency:
-  group: projections-${{ github.event.pull_request.number }}
+  group: projections-${{ github.event.pull_request.number || 'sweep' }}
   cancel-in-progress: true
 
 jobs:
   cleanup:
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +45,25 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Remove the PR's previews
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: .github/scripts/projections-pages.sh remove "${PR}"
+
+      - name: Remove the previews of PRs that are no longer open
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prs="$( {
+            gh api "repos/${GITHUB_REPOSITORY}/contents/pr?ref=gh-pages" --jq '.[] | select(.type == "dir") | .name' || true
+            gh api "repos/${GITHUB_REPOSITORY}/contents/pull?ref=projections-snapshots" --jq '.[] | select(.type == "dir") | .name' || true
+          } 2>/dev/null | sort -un)"
+          for pr in ${prs}; do
+            state="$(gh pr view "${pr}" -R "${GITHUB_REPOSITORY}" --json state --jq .state)"
+            if [[ "${state}" != OPEN ]]; then
+              echo "#${pr} is ${state}"
+              .github/scripts/projections-pages.sh remove "${pr}"
+            fi
+          done
