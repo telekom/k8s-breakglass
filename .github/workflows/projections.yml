@@ -105,6 +105,8 @@ jobs:
           out="${RUNNER_TEMP}/projections-html"
           mkdir -p "${out}"
           for document in "${DOCUMENTS}"/*.json; do
+            # Beside each extraction: <id>.verification.json, its rules' result.
+            jq -e '.format == "projections.extraction"' "${document}" >/dev/null || continue
             id="$(basename "${document}" .json)"
             # The base commit's definition applies, so a PR can't redefine how
             # its own change is shown; a projection the base lacks has no
