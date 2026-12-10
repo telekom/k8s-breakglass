@@ -4,7 +4,7 @@ go 1.27.4
 
 tool github.com/kastenhq/kubestr
 
-require golang.org/x/sys v0.50.0
+require golang.org/x/sys v0.51.0
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
