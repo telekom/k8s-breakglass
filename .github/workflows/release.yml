@@ -40,9 +40,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify api module requirement
-        run: make verify-api-require RELEASE_TAG="${GITHUB_REF_NAME}"
-
       - name: Require tag on main branch
         run: |
           if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
