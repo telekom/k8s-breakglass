@@ -258,7 +258,8 @@ func scan(root string) (map[string]*entry, map[string]bool, error) {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel != "." && skipDir(path, d.Name()) {
+			// api/ is a nested module, but it ships in the controller.
+			if rel != "." && rel != "api" && skipDir(path, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

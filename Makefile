@@ -52,22 +52,27 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, Dee
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	$(GOLANGCI_LINT) run --timeout=5m
+	cd api && $(GOLANGCI_LINT) run --timeout=5m
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 	$(GOLANGCI_LINT) run --fix --timeout=5m
+	cd api && $(GOLANGCI_LINT) run --fix --timeout=5m
 
 .PHONY: lint-verbose
 lint-verbose: golangci-lint ## Run golangci-lint with verbose output
 	$(GOLANGCI_LINT) run --timeout=5m -v
+	cd api && $(GOLANGCI_LINT) run --timeout=5m -v
 
 .PHONY: lint-new
 lint-new: golangci-lint ## Run golangci-lint only on new/changed code (requires git)
 	$(GOLANGCI_LINT) run --timeout=5m --new
+	cd api && $(GOLANGCI_LINT) run --timeout=5m --new
 
 .PHONY: lint-strict
 lint-strict: golangci-lint ## Run golangci-lint with extended timeout (CI-friendly).
 	$(GOLANGCI_LINT) run --timeout 10m
+	cd api && $(GOLANGCI_LINT) run --timeout 10m
 
 .PHONY: verify-release-provenance
 verify-release-provenance: ## Verify release image provenance signs the registry digest.
@@ -81,6 +86,7 @@ test-release-security: ## Run release and OCI security behavioral tests.
 	bash hack/test-chart-sbom.sh
 	bash hack/test-slsa-provenance.sh
 	bash hack/test-release-inventory.sh
+	bash hack/test-verify-api-require.sh
 	bash hack/verify-catalogue-supply-chain-test.sh
 	bash utils/images/tests/verify-oci-attestations-test.sh
 
@@ -103,11 +109,15 @@ verify-acceptance-matrix: ## Verify every DebugSession acceptance matrix row cit
 
 .PHONY: vulncheck
 vulncheck: govulncheck ## Run govulncheck to check for known vulnerabilities.
-	$(GOVULNCHECK) ./...
+	@status=0; \
+	$(GOVULNCHECK) ./... || status=1; \
+	(cd api && $(GOVULNCHECK) ./...) || status=1; \
+	exit $$status
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
 	go fmt ./...
+	go -C api fmt ./...
 
 # Test configuration — override GO_TEST_COUNT='' locally to re-enable caching.
 GO_TEST_COUNT ?= 1
@@ -117,6 +127,7 @@ E2E_EXCLUDE := grep -vE '/e2e($$|/)'
 .PHONY: vet
 vet: ## Run go vet against code.
 	go vet ./...
+	go -C api vet ./...
 
 .PHONY: cross-compile
 cross-compile: ## Compile artifact packages for every supported Unix target.
@@ -135,6 +146,7 @@ prepare-test: ## Regenerate code/manifests, format Go files, and run vet before 
 .PHONY: test
 test: vet ## Run all unit tests (controller + CLI) without mutating generated or formatted files.
 	go test $(GO_TEST_FLAGS) $$(go list ./... | $(E2E_EXCLUDE)) -coverprofile cover.out
+	go -C api test $(GO_TEST_FLAGS) ./... -coverprofile ../cover-api.out
 
 .PHONY: test-cluster-clients
 test-cluster-clients: setup-envtest ## Characterize remote client invalidation, freshness and recording generation fencing against a real API server.
@@ -154,15 +166,16 @@ test-validator-integration: ## Build and run the validator against a disposable 
 .PHONY: test-controller
 test-controller: vet ## Run controller unit tests (excludes bgctl and e2e) without mutating generated or formatted files.
 	go test $(GO_TEST_FLAGS) $$(go list ./... | $(E2E_EXCLUDE) | grep -v bgctl) -coverprofile cover-controller.out
+	go -C api test $(GO_TEST_FLAGS) ./... -coverprofile ../cover-api.out
 
 .PHONY: test-ssa-envtest
 test-ssa-envtest: setup-envtest ## Characterize SSA and optimistic status patches against a real API server.
-	assets="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(abspath $(LOCALBIN)) -p path)" && test -n "$$assets" && CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$assets" go test $(GO_TEST_FLAGS) ./pkg/utils ./api/v1alpha1/applyconfiguration/ssa ./pkg/config ./pkg/cluster ./pkg/breakglass ./pkg/breakglass/escalation ./pkg/breakglass/debug ./pkg/webhook -run '^TestSSAEnvtest' -v
+	assets="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(abspath $(LOCALBIN)) -p path)" && test -n "$$assets" && CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$assets" go test $(GO_TEST_FLAGS) ./pkg/utils ./internal/ssatest ./pkg/config ./pkg/cluster ./pkg/breakglass ./pkg/breakglass/escalation ./pkg/breakglass/debug ./pkg/webhook -run '^TestSSAEnvtest' -v
 
 .PHONY: test-hard-expiry-unit
 test-hard-expiry-unit: vet ## Run the focused unit boundary tests for regular-session hard expiry.
 	go test $(GO_TEST_FLAGS) ./pkg/utils -run 'TestClampBreakglassSessionExpiry'
-	go test $(GO_TEST_FLAGS) ./api/v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
+	go -C api test $(GO_TEST_FLAGS) ./v1alpha1 -run 'Test(ValidateUpdate_ExpiryCannotResurrectApprovedSession|ValidateDuplicateCleanupAuditIntentCreationRequiresExactPendingTuple|ValidateExpiryNotificationIntent|BreakglassSessionDeleteAllowsForgedDuplicateAudit|BreakglassSessionDeleteAllowsForgedExpiryNotificationCondition|BreakglassSessionCreateRejectsExpiryNotificationIntent|DebugSessionValidateUpdateKeepsTerminalStateAndElapsedExpiry|DebugSessionRejectsActiveStateWithoutExpiry)'
 	go test $(GO_TEST_FLAGS) ./pkg/audit -run 'Test(ManagerEmitSync|Service_EmitWhenDisabled|Service_EmitSyncRejectsConfiguredAsyncKafka|Service_ConfiguredSinkConstructionFailureDisablesRequiredAudit|Service_EnabledConfigWithoutSinksIsUnavailable)'
 	go test $(GO_TEST_FLAGS) ./pkg/mail -run 'TestService_EnqueueWhenDisabled'
 	go test $(GO_TEST_FLAGS) ./pkg/breakglass -run 'Test(DropApprovedSessionExpires|DropScheduledApprovedSessionExpiresAndPreservesApprovalHistory|ApproverCancelRunningSession|OwnerActionsMatchAlternateAuthIdentifiers|GetBreakglassSessionByNameExpiredApprovalMetadata|ExpireApprovedSessions|ExpirePendingSessions|ExpireIdleSessions|CleanupDuplicateSessions|DuplicateCleanupAudit|IsSessionAccessActive)'
@@ -180,17 +193,17 @@ test-hard-expiry-e2e: ## Run the focused multicluster hard-expiry behavior lane 
 .PHONY: validate-samples
 validate-samples: manifests ## Validate all YAML samples in config/samples against CRD schemas.
 	@echo "Validating sample YAML files..."
-	go test ./api/v1alpha1/... -run TestSamplesAreValid -v
+	go -C api test ./v1alpha1/... -run TestSamplesAreValid -v
 	@echo "Sample validation passed"
 
 .PHONY: validate-crds
 validate-crds: manifests setup-envtest ## Validate CRD schemas offline and against a real envtest API server.
 	@echo "Validating CRD schemas (offline)..."
-	go test ./api/v1alpha1/... -run TestCRDSchemaValidation -v -count=1
+	go -C api test ./v1alpha1/... -run TestCRDSchemaValidation -v -count=1
 	@echo "Validating CRDs against envtest API server..."
-	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./api/v1alpha1/... -run TestCRDInstallation -v -count=1
+	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go -C api test ./v1alpha1/... -run TestCRDInstallation -v -count=1
 	@echo "Validating constrained-impersonation CRD schema accept/reject cases against envtest..."
-	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./api/v1alpha1/... -run 'TestCRDSchema_' -v -count=1
+	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go -C api test ./v1alpha1/... -run 'TestCRDSchema_' -v -count=1
 	@echo "Validating approved binding snapshot SSA and activation..."
 	CGO_ENABLED=1 KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./pkg/breakglass/debug -run '^(TestApprovedBindingSnapshotServerSideApplyThenActivation|TestPendingApprovalSnapshotsOnRealAPIServer)$$' -v -count=1
 	@echo "CRD validation passed"
@@ -245,7 +258,7 @@ test-cli-e2e: ## Run bgctl CLI tests (basic tests only - full E2E requires E2E_T
 	go test -v ./e2e/cli/...
 
 # Version and build metadata
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo "dev")
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 
@@ -434,10 +447,30 @@ changelog: ## Print the next release section: commits since the last tag plus ch
 changelog-release: ## Write the next section into CHANGELOG.md as RELEASE and delete changes/*.md.
 	@test -n "$(RELEASE)" || { echo "usage: make changelog-release RELEASE=0.3.0-rc.14"; exit 1; }
 	@GIT_CLIFF="$(GIT_CLIFF)" python3 -B hack/changelog.py release "$(RELEASE)"
+	go mod edit -require=github.com/telekom/k8s-breakglass/api@v$(RELEASE)
 
-RELEASE_TAG ?= $(shell git describe --tags --abbrev=0 2>/dev/null)
+RELEASE_TAG ?= $(shell git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null)
 
 RELEASE_DIR ?= out
 
 $(RELEASE_DIR):
 	mkdir -p $(RELEASE_DIR)/
+
+.PHONY: verify-api-require
+verify-api-require: ## Fail unless go.mod requires the api module at RELEASE_TAG (make changelog-release sets it).
+	@# The tag comes from the environment (make exports command-line variables), not
+	@# from recipe text, and must be SemVer. Only require directives count: awk compares
+	@# exact fields, so exclude/replace/retract entries cannot satisfy the pin.
+	@printf '%s\n' "$$RELEASE_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || \
+		{ echo "usage: make verify-api-require RELEASE_TAG=vX.Y.Z (a SemVer tag)" >&2; exit 1; }
+	@if ! awk -v m=github.com/telekom/k8s-breakglass/api -v v="$$RELEASE_TAG" ' \
+		{ sub(/\/\/.*/, ""); n = split($$0, f, " ") } \
+		n == 1 && f[1] == ")" { blk = ""; next } \
+		n == 2 && f[2] == "(" { blk = f[1]; next } \
+		blk == "require" && n == 2 && f[1] == m && f[2] == v { ok = 1 } \
+		blk == "" && n == 3 && f[1] == "require" && f[2] == m && f[3] == v { ok = 1 } \
+		END { exit !ok }' go.mod; then \
+		echo "go.mod must require github.com/telekom/k8s-breakglass/api $$RELEASE_TAG: consumers of the root module resolve the api module from that tag." >&2; \
+		echo "Run: go mod edit -require=github.com/telekom/k8s-breakglass/api@$$RELEASE_TAG (make changelog-release does this)." >&2; \
+		exit 1; \
+	fi

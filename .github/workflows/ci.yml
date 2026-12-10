@@ -58,7 +58,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Verify formatting
-        run: go fmt ./... | tee /dev/stderr | wc -l | grep -q '^0$' || { echo 'Please run make fmt'; exit 1; }
+        run: make fmt && git diff --exit-code -- '*.go' || { echo 'Please run make fmt'; exit 1; }
       - name: Install tools (controller-gen, kustomize, golangci-lint)
         run: make controller-gen kustomize golangci-lint
       - name: Lint
@@ -87,7 +87,7 @@ jobs:
         if: ${{ always() && env.CODECOV_TOKEN != '' }}
         with:
           token: ${{ env.CODECOV_TOKEN }}
-          files: cover-controller.out
+          files: cover-controller.out,cover-api.out
           flags: controller
           fail_ci_if_error: false
 
@@ -133,7 +133,9 @@ jobs:
   crd-validation:
     name: CRD Schema & API Server Validation
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Takes ~15 min on main already; api/ is a separate module, so its tests
+    # compile separately (go -C api test).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -221,7 +223,7 @@ jobs:
       - name: Get latest release tag
         id: get_release
         run: |
-          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          LATEST_TAG=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo "")
           if [ -z "$LATEST_TAG" ]; then
             echo "No previous release found, skipping comparison"
             echo "has_previous_release=false" >> $GITHUB_OUTPUT
@@ -571,7 +573,9 @@ jobs:
       - name: Verify formatting
         run: test -z "$(gofmt -l $(git ls-files '*.go') | tee /dev/stderr)" || { echo 'Please run make fmt'; exit 1; }
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go -C api vet ./...
 
   build-image:
     name: Build Image

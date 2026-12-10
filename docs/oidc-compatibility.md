@@ -219,7 +219,7 @@ The unit tests exercise these supported behaviors and known failure classes:
 | Notifications | With mail enabled, missing requester email suppresses approval, rejection, idle-expiry and activation messages; persisted email is used instead of the mapped principal |
 | API and UI | Configuration loading, native policy conversion, server-computed ownership, explicit false metadata and legacy fallback |
 
-Run `go test ./pkg/oidc ./pkg/api ./api/v1alpha1 ./pkg/config ./pkg/breakglass`
+Run `go test ./pkg/oidc ./pkg/api ./pkg/config ./pkg/breakglass && go -C api test ./v1alpha1`
 for the backend regression suite. Frontend ownership tests are in
 `frontend/tests/unit/views/SessionBrowser.spec.ts`. The real-cluster OIDC E2E
 flow separately verifies denial before approval, authorization of the exact

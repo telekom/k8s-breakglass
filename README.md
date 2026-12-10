@@ -345,6 +345,16 @@ Restrict access across clusters and namespaces based on resource attributes.
 
 See [DenyPolicy Documentation](./docs/deny-policy.md) for details.
 
+### Go API module
+
+The CRD Go types are a separate module, so consumers don't inherit the controller's dependencies:
+
+```sh
+go get github.com/telekom/k8s-breakglass/api@vX.Y.Z
+```
+
+Each release `vX.Y.Z` also gets the tag `api/vX.Y.Z`, starting with the first release that contains the module (until then, use `@main`). When you switch to it, upgrade or drop any requirement on the root module `github.com/telekom/k8s-breakglass` at a version that still contains `api/`, otherwise Go reports an ambiguous import. While your `go.mod` requires such a root version, `go mod tidy` keeps resolving the api packages from it, with all of its dependencies, so add the api module explicitly with `go get`.
+
 ## Code of Conduct
 
 This project has adopted the [Contributor Covenant](https://www.contributor-covenant.org/) in version 2.1 as our code of conduct. Please see the details in our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). All contributors must abide by the code of conduct.
