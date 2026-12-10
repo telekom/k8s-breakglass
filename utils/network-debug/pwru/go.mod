@@ -25,7 +25,7 @@ require (
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/tklauser/ps v0.0.4 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
-	golang.org/x/arch v0.33.0 // indirect
+	golang.org/x/arch v0.34.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
