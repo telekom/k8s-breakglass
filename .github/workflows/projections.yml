@@ -4,9 +4,11 @@
 
 # Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
 # projections defined in .github/projections/ from the PR merge commit, writes
-# a job summary and uploads them as the `projections` artifact. Both
-# definitions use file-reading built-ins, so no repository code runs (trust is
-# off) and the job needs only contents: read.
+# a job summary, posts it as one sticky PR comment (edited on later runs) and
+# uploads the projections as the `projections` artifact. Both definitions use
+# file-reading built-ins, so no repository code runs (trust is off). The job
+# needs contents: read, plus pull-requests: write for the comment; the token
+# reaches only the action's install and comment steps, never the extractors.
 #
 # Allowed to fail: continue-on-error keeps the workflow run green and
 # ci-gate.yml ignores its workflow and check runs. To remove the experiment,
