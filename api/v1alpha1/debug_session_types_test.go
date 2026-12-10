@@ -21,6 +21,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 func TestDebugSessionState(t *testing.T) {
@@ -1532,5 +1533,20 @@ func TestValidateDebugSessionSpec_DayDuration(t *testing.T) {
 	errs := validateDebugSessionSpec(session)
 	if len(errs) != 0 {
 		t.Errorf("expected 0 errors for valid day duration, got %d: %v", len(errs), errs)
+	}
+}
+
+func TestValidateDebugSessionUpdateRejectsNil(t *testing.T) {
+	for name, objs := range map[string][2]*DebugSession{
+		"old nil":  {nil, {}},
+		"new nil":  {{}, nil},
+		"both nil": {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			errs := ValidateDebugSessionUpdate(objs[0], objs[1])
+			if len(errs) != 1 || errs[0].Type != field.ErrorTypeRequired {
+				t.Fatalf("want one Required error, got %v", errs)
+			}
+		})
 	}
 }

@@ -1268,6 +1268,10 @@ func isTerminalDebugSessionState(state DebugSessionState) bool {
 // the spec and admission policy are immutable, status counters and timestamps
 // only move forward, and resolved snapshots cannot change once persisted.
 func ValidateDebugSessionUpdate(oldObj, newObj *DebugSession) field.ErrorList {
+	if oldObj == nil || newObj == nil {
+		return field.ErrorList{field.Required(field.NewPath(""), "debugSession cannot be nil")}
+	}
+
 	var allErrs field.ErrorList
 
 	if !reflect.DeepEqual(newObj.Spec, oldObj.Spec) {
