@@ -56,10 +56,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prs="$( {
-            gh api "repos/${GITHUB_REPOSITORY}/contents/pr?ref=gh-pages" --jq '.[] | select(.type == "dir") | .name' || true
-            gh api "repos/${GITHUB_REPOSITORY}/contents/pull?ref=projections-snapshots" --jq '.[] | select(.type == "dir") | .name' || true
-          } 2>/dev/null | sort -un)"
+          # PATH REF: the directories under PATH on REF; none when either is
+          # missing (404), and any other API error fails the sweep.
+          dirs() {
+            local out
+            if ! out="$(gh api "repos/${GITHUB_REPOSITORY}/contents/$1?ref=$2" --jq '.[] | select(.type == "dir") | .name' 2>&1)"; then
+              if [[ "${out}" == *"HTTP 404"* ]]; then return 0; fi
+              echo "${out}" >&2
+              return 1
+            fi
+            echo "${out}"
+          }
+          prs="$(dirs pr gh-pages)"$'\n'"$(dirs pull projections-snapshots)"
+          prs="$(sort -un <<<"${prs}")"
           for pr in ${prs}; do
             state="$(gh pr view "${pr}" -R "${GITHUB_REPOSITORY}" --json state --jq .state)"
             if [[ "${state}" != OPEN ]]; then

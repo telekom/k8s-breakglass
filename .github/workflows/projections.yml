@@ -151,7 +151,12 @@ jobs:
         run: |
           set -euo pipefail
           preview="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/pr/${PR}/"
-          line="**Interactive views:** [open in the browser](${preview}), or download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change); they work offline."
+          if [[ -n "${URL}" ]]; then
+            line="**Interactive views:** [open in the browser](${preview}), or download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change); they work offline."
+          else
+            # The upload skips an empty folder, so there is no artifact.
+            line="**Interactive views:** none, this PR changes no projection."
+          fi
           echo "${line}" >>"${GITHUB_STEP_SUMMARY}"
           # The action rewrites its sticky comment on every run; append the line after it.
           id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \

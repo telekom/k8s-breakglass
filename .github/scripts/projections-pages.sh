@@ -32,10 +32,14 @@ page() {
   } >"$1"
 }
 
-# BRANCH MODE: check out BRANCH's tip into a fresh ${site}, as a new orphan
-# index (MODE orphan) or on top of the tip (MODE history). Sets ${old}, empty
-# when the branch doesn't exist.
+site=""
+trap 'if [[ -n "${site}" ]]; then rm -rf "${site}"; fi' EXIT
+
+# BRANCH MODE: check out BRANCH's tip into a fresh ${site} (removing the last
+# one), as a new orphan index (MODE orphan) or on top of the tip (MODE
+# history). Sets ${old}, empty when the branch doesn't exist.
 checkout() {
+  if [[ -n "${site}" ]]; then rm -rf "${site}"; fi
   site="$(mktemp -d)"
   git init --quiet -b "$1" "${site}"
   git -C "${site}" remote add origin "${remote}"
