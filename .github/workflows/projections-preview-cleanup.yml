@@ -28,6 +28,9 @@ concurrency:
 
 jobs:
   cleanup:
+    # ci-gate.yml skips "projections (experimental" checks: a failed or
+    # cancelled cleanup must not block a reopened PR.
+    name: projections (experimental, preview cleanup)
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
