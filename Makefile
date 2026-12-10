@@ -110,10 +110,8 @@ verify-acceptance-matrix: ## Verify every DebugSession acceptance matrix row cit
 .PHONY: verify-api-deps
 verify-api-deps: ## Fail if api/v1alpha1 (non-test code) depends on controller-runtime, cel-go or sprig.
 	@deps=$$(go -C api list -deps ./v1alpha1) || exit 1; \
-	bad=$$(printf '%s\n' "$$deps" | grep -E '^(sigs\.k8s\.io/controller-runtime|github\.com/google/cel-go|github\.com/Masterminds/sprig)(/|$$)'); \
-	if [ -n "$$bad" ]; then \
-		echo "api/v1alpha1 must not depend on these packages (see api/AGENTS.md):" >&2; \
-		echo "$$bad" >&2; exit 1; \
+	if printf '%s\n' "$$deps" | grep -E '^(sigs\.k8s\.io/controller-runtime|github\.com/google/cel-go|github\.com/Masterminds/sprig)(/|$$)' >&2; then \
+		echo "api/v1alpha1 must not depend on the packages above (see api/AGENTS.md)" >&2; exit 1; \
 	fi; \
 	echo "api/v1alpha1 dependencies OK"
 
