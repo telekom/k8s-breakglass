@@ -69,6 +69,8 @@ jobs:
           fail-on-error: true
           comment: true
           snapshots: go-dependencies, code-statistics
+          # Best effort: two PRs committing at once race; the loser's comment
+          # links the snapshots artifact instead of showing the images.
           snapshots-branch: projections-snapshots
 
       # Self-contained interactive pages (open offline; no network, sandboxed
@@ -87,8 +89,13 @@ jobs:
           mkdir -p "${out}"
           for document in "${DOCUMENTS}"/*.json; do
             id="$(basename "${document}" .json)"
-            "${cli}" show --from "${document}" --html "${out}/${id}.html"
-            "${cli}" compare HEAD^1..HEAD -p "${id}" --html "${out}/${id}.compare.html" >/dev/null
+            "${cli}" show --from "${document}" --html "${out}/${id}.html" >/dev/null
+            # The base commit's definition applies, so a PR can't redefine how
+            # its own change is shown; a projection the base lacks has no
+            # compare page.
+            if ! "${cli}" compare HEAD^1..HEAD -p "${id}" --html "${out}/${id}.compare.html"; then
+              echo "::warning title=Projection ${id}::No compare page; the base commit may not define it"
+            fi
           done
           ls -l "${out}"
 
