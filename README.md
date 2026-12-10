@@ -353,7 +353,7 @@ The CRD Go types are a separate module, so consumers don't inherit the controlle
 go get github.com/telekom/k8s-breakglass/api@vX.Y.Z
 ```
 
-Each release `vX.Y.Z` also gets the tag `api/vX.Y.Z`, starting with the first release that contains the module (until then, use `@main`). When you switch to it, upgrade or drop any requirement on the root module `github.com/telekom/k8s-breakglass` at a version that still contains `api/`, otherwise Go reports an ambiguous import. While your `go.mod` requires such a root version, `go mod tidy` keeps resolving the api packages from it, with all of its dependencies, so add the api module explicitly with `go get`.
+Each release `vX.Y.Z` also gets the tag `api/vX.Y.Z`, starting with the first release that contains the module (until then, use `@main`). When you switch to it, upgrade or drop any requirement on the root module `github.com/telekom/k8s-breakglass` at a version that still contains `api/`, otherwise Go reports an ambiguous import. While your `go.mod` requires such a root version, `go mod tidy` keeps resolving the api packages from it, with all of its dependencies, so add the api module explicitly with `go get`. The root module `github.com/telekom/k8s-breakglass` is not meant to be imported by other modules: its `go.mod` requires the api module as `v0.0.0` and builds against `./api` through a `replace`, which Go ignores in dependencies.
 
 ## Code of Conduct
 
