@@ -151,3 +151,10 @@ precedence = "aggregate"
 path = ["api/audit/**.json"]
 SPDX-FileCopyrightText = "2026 Deutsche Telekom AG"
 SPDX-License-Identifier = "Apache-2.0"
+
+# Copied from githubnext/projections v0.4.0 (packages/comparators/api-compatibility)
+[[annotations]]
+path = [".github/projections/api-compatibility.comparator.yaml"]
+precedence = "override"
+SPDX-FileCopyrightText = "GitHub, Inc."
+SPDX-License-Identifier = "MIT"

@@ -5,28 +5,37 @@
 # Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
 # projections defined in .github/projections/ from the PR merge commit, writes
 # a job summary and uploads the projections as the `projections` artifact.
-# Both definitions use file-reading built-ins and built-in renderers, so no
-# repository code runs (trust is off). The token reaches only the action's
-# install, snapshot-commit and comment steps, never the extractors.
+# Built-in extractors and renderers only. Trust is on: go-public-api
+# type-checks the api module with the Go toolchain and helm-rendered runs
+# `helm template`, so PR code runs. That grants nothing new: the write-token
+# job runs only for same-repository PRs, whose authors can edit this workflow
+# anyway, and fork and Dependabot PRs get a read-only token, as in ci.yml. The
+# token reaches only the action's install, snapshot-commit and comment steps
+# and this workflow's preview publish and link steps, never the extractors or
+# the HTML build.
 #
 # Same-repository PRs that Dependabot neither opened nor triggered run the
 # `projections` job: it also renders light and dark PNG snapshots, commits
 # them under pull/<number>/ on the projections-snapshots branch and posts the
 # summary with those images as one sticky PR comment (edited on later runs).
-# It also uploads self-contained interactive HTML pages of the commit and of
-# the change (`projections-html` artifact) and links them from the comment.
+# It also builds self-contained interactive HTML pages of the commit and of
+# the change, uploads them (`projections-html` artifact), publishes them as a
+# per-PR preview at https://<owner>.github.io/<repo>/pr/<number>/ (gh-pages,
+# see .github/scripts/projections-pages.sh) and links both from the comment.
 # Only that job gets write access. Fork and Dependabot PRs run
 # `projections-summary` with a read-only token: summary and artifact only.
 #
 # projections-snapshots only grows (the action never prunes it). Deleting the
 # branch resets it; the next PR run recreates it, and older comments then lose
-# their images.
+# their images. projections-preview-cleanup.yml removes a closed PR's
+# pr/<number>/ from gh-pages and pull/<number>/ from projections-snapshots.
 #
 # Allowed to fail: continue-on-error keeps the workflow run green and
 # ci-gate.yml ignores this workflow's runs and the check runs whose name starts
 # with "projections (experimental". To remove the experiment, delete this file,
-# .github/projections/ and the projections-snapshots branch, and drop both
-# exclusions from ci-gate.yml.
+# projections-preview-cleanup.yml, .github/scripts/projections-pages.sh,
+# .github/projections/ and the projections-snapshots branch, empty gh-pages,
+# and drop both exclusions from ci-gate.yml.
 name: Projections (experimental)
 
 on:
@@ -59,6 +68,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 2 # the merge commit's parents, for compare HEAD^1..HEAD
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: api/go.mod
+          cache: false
+
       - name: Project the merge commit
         id: project
         uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
@@ -66,6 +81,7 @@ jobs:
           # Referenced by SHA, the action would install the latest CLI release;
           # keep this in sync with the version above.
           version: v0.4.0
+          trust: true
           fail-on-error: true
           comment: true
           snapshots: go-dependencies, code-statistics
@@ -75,8 +91,9 @@ jobs:
 
       # Self-contained interactive pages (open offline; no network, sandboxed
       # renderers): <id>.html shows the merge commit, <id>.compare.html the PR's
-      # change against the base branch. Built-in extractors only read files, so
-      # no repository code runs and no token is in this step's environment.
+      # change against the base branch. Only projections the PR changes, or that
+      # the base lacks, get pages, which keeps each Pages preview small. No
+      # token is in this step's environment.
       - name: Build interactive HTML pages
         env:
           DOCUMENTS: ${{ steps.project.outputs.directory }}/projections
@@ -88,14 +105,24 @@ jobs:
           out="${RUNNER_TEMP}/projections-html"
           mkdir -p "${out}"
           for document in "${DOCUMENTS}"/*.json; do
+            # Beside each extraction: <id>.verification.json, its rules' result.
+            jq -e '.format == "projections.extraction"' "${document}" >/dev/null || continue
             id="$(basename "${document}" .json)"
-            "${cli}" show --from "${document}" --html "${out}/${id}.html" >/dev/null
             # The base commit's definition applies, so a PR can't redefine how
             # its own change is shown; a projection the base lacks has no
             # compare page.
-            if ! "${cli}" compare HEAD^1..HEAD -p "${id}" --html "${out}/${id}.compare.html"; then
+            comparison="${RUNNER_TEMP}/${id}.comparison.json"
+            if "${cli}" compare HEAD^1..HEAD -p "${id}" --trust --output "${comparison}" \
+              --html "${out}/${id}.compare.html"; then
+              if jq -e '.comparison.steps | length == 0' "${comparison}" >/dev/null; then
+                rm -f "${out}/${id}.compare.html"
+                echo "${id}: unchanged, no pages"
+                continue
+              fi
+            else
               echo "::warning title=Projection ${id}::No compare page; the base commit may not define it"
             fi
+            "${cli}" show --from "${document}" --html "${out}/${id}.html" >/dev/null
           done
           ls -l "${out}"
 
@@ -105,7 +132,16 @@ jobs:
         with:
           name: projections-html
           path: ${{ runner.temp }}/projections-html
-          if-no-files-found: error
+          if-no-files-found: warn # no projection changed
+
+      # Per-PR preview on GitHub Pages (served from gh-pages): replaces only
+      # pr/<number>/ and regenerates the root index of open previews; see the
+      # script. projections-preview-cleanup.yml removes it when the PR closes.
+      - name: Publish the HTML pages as a PR preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: .github/scripts/projections-pages.sh publish "${PR}" "${RUNNER_TEMP}/projections-html"
 
       - name: Link the HTML pages from the summary and the comment
         env:
@@ -114,7 +150,13 @@ jobs:
           URL: ${{ steps.html.outputs.artifact-url }}
         run: |
           set -euo pipefail
-          line="**Interactive views:** download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change) in a browser; they work offline."
+          preview="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/pr/${PR}/"
+          if [[ -n "${URL}" ]]; then
+            line="**Interactive views:** [open in the browser](${preview}), or download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change); they work offline."
+          else
+            # The upload skips an empty folder, so there is no artifact.
+            line="**Interactive views:** none, this PR changes no projection."
+          fi
           echo "${line}" >>"${GITHUB_STEP_SUMMARY}"
           # The action rewrites its sticky comment on every run; append the line after it.
           id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
@@ -151,10 +193,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: api/go.mod
+          cache: false
+
       - name: Project the merge commit
         uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
         with:
           version: v0.4.0 # keep in sync with the projections job
+          trust: true
           fail-on-error: true
 
       - name: Report failure without blocking

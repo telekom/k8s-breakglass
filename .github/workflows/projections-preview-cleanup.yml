@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Removes a closed PR's projections previews (see projections.yml): pr/<number>/
+# on gh-pages, with the root index regenerated, and pull/<number>/ on
+# projections-snapshots. Only same-repository PRs publish previews.
+#
+# GitHub skips pull_request workflows for a PR with merge conflicts, closing
+# included, so a weekly (or manual) sweep removes the previews of every PR
+# that is no longer open.
+name: Projections preview cleanup
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+# The publisher's group: closing the PR cancels an in-flight projections run,
+# so it can't recreate the previews after they are removed.
+concurrency:
+  group: projections-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: true
+
+jobs:
+  cleanup:
+    # ci-gate.yml skips "projections (experimental" checks: a failed or
+    # cancelled cleanup must not block a reopened PR.
+    name: projections (experimental, preview cleanup)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The default branch's script: PRs branched before it existed can
+          # still have published previews, and no PR code gets the write token.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Remove the PR's previews
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: .github/scripts/projections-pages.sh remove "${PR}"
+
+      - name: Remove the previews of PRs that are no longer open
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # PATH REF: the directories under PATH on REF; none when either is
+          # missing (404), and any other API error fails the sweep.
+          dirs() {
+            local out
+            if ! out="$(gh api "repos/${GITHUB_REPOSITORY}/contents/$1?ref=$2" --jq '.[] | select(.type == "dir") | .name' 2>&1)"; then
+              if [[ "${out}" == *"HTTP 404"* ]]; then return 0; fi
+              echo "${out}" >&2
+              return 1
+            fi
+            echo "${out}"
+          }
+          prs="$(dirs pr gh-pages)"$'\n'"$(dirs pull projections-snapshots)"
+          prs="$(sort -un <<<"${prs}")"
+          for pr in ${prs}; do
+            state="$(gh pr view "${pr}" -R "${GITHUB_REPOSITORY}" --json state --jq .state)"
+            if [[ "${state}" != OPEN ]]; then
+              echo "#${pr} is ${state}"
+              .github/scripts/projections-pages.sh remove "${pr}"
+            fi
+          done

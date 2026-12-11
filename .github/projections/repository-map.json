@@ -1,0 +1,9 @@
+{
+  "id": "repository-map",
+  "title": "Repository map",
+  "extractor": "repository-map",
+  "renderer": "file-packing",
+  "inputs": {
+    "lines": true
+  }
+}
