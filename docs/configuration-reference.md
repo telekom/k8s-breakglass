@@ -342,6 +342,46 @@ server:
   tlsReloadDisabled: true # transitional: read the files once at startup
 ```
 
+#### `tlsAcceptPlainHTTP` (Optional)
+
+Serves plain HTTP on the HTTPS listener as well, for the move of a proxy (for
+example an ingress controller) from HTTP to HTTPS without failed requests.
+
+| Property | Value |
+|----------|-------|
+| **Type** | `bool` |
+| **Default** | `false` (HTTPS only) |
+
+- The listener reads the first byte of each connection. A TLS handshake
+  record (`0x16`) starts TLS with the normal server policy (certificate,
+  reload, TLS 1.2 minimum, HTTP/2 and HTTP/1.1). Any other byte is served as
+  plain HTTP. A connection that sends nothing for 10 seconds is closed.
+- Needs `tlsCertFile` and `tlsKeyFile`. It cannot be combined with
+  `clientAuth` (other than `none`): a plain HTTP connection carries no client
+  certificate. The controller does not start with such a configuration.
+- The dedicated [`webhook`](#webhook-optional) listener never accepts plain
+  HTTP.
+- The startup log names it: `Starting HTTPS server ... "acceptPlainHTTP": true`
+  and a warning.
+
+Plain HTTP exposes tokens on the network. Use the option only for the
+migration, and in this order, so that no request fails:
+
+1. Roll out the server with `tlsCertFile`, `tlsKeyFile` and
+   `tlsAcceptPlainHTTP: true`. The proxy still uses HTTP.
+2. Switch the proxy to HTTPS (with certificate verification).
+3. Roll out the server without `tlsAcceptPlainHTTP`.
+
+To go back, reverse the steps.
+
+```yaml
+server:
+  listenAddress: 0.0.0.0:8080
+  tlsCertFile: /etc/breakglass/tls/tls.crt
+  tlsKeyFile: /etc/breakglass/tls/tls.key
+  tlsAcceptPlainHTTP: true # migration only: remove when the proxy uses HTTPS
+```
+
 #### `webhook` (Optional)
 
 A dedicated HTTPS listener for the SubjectAccessReview authorization webhook,
