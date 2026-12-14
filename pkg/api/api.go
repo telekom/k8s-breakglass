@@ -834,8 +834,14 @@ func (s *Server) serve(srv *http.Server, cfg config.Server, listener string) err
 		}
 		log.Infow("Starting HTTPS server", "address", cfg.ListenAddress,
 			"tlsMinVersion", "TLS 1.2", "clientAuth", srv.TLSConfig.ClientAuth.String(),
-			"tlsReload", !cfg.TLSReloadDisabled)
-		err = srv.ListenAndServeTLS(tlsFiles(cfg))
+			"tlsReload", !cfg.TLSReloadDisabled, "acceptPlainHTTP", cfg.TLSAcceptPlainHTTP)
+		if cfg.TLSAcceptPlainHTTP {
+			log.Warnw("The HTTPS server also serves plain HTTP (server.tlsAcceptPlainHTTP); " +
+				"turn it off when the proxy in front of it uses HTTPS")
+			err = listenAndServeTLSOrPlain(srv, cfg)
+		} else {
+			err = srv.ListenAndServeTLS(tlsFiles(cfg))
+		}
 	} else {
 		log.Infow("Starting HTTP server", "address", cfg.ListenAddress)
 		err = srv.ListenAndServe()

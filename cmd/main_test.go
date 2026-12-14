@@ -186,3 +186,14 @@ func TestServerWebhookTLSValidatedWithHTTPListener(t *testing.T) {
 		t.Fatalf("HTTP listener enabled: want server.webhook error, got %v", err)
 	}
 }
+
+func TestServerPlainHTTPValidatedWithHTTPListener(t *testing.T) {
+	server := config.Server{ListenAddress: ":8080", TLSAcceptPlainHTTP: true}
+	if err := validateServerTLS(server, false); err != nil {
+		t.Fatalf("HTTP listener disabled: %v", err)
+	}
+	err := validateServerTLS(server, true)
+	if err == nil || !strings.Contains(err.Error(), "server.tlsAcceptPlainHTTP") {
+		t.Fatalf("HTTP listener enabled: want server.tlsAcceptPlainHTTP error, got %v", err)
+	}
+}

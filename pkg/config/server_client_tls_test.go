@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,5 +159,44 @@ func TestServerValidateWebhook(t *testing.T) {
 				assert.NoError(t, err)
 			}
 		})
+	}
+}
+
+func TestValidatePlainHTTP(t *testing.T) {
+	tlsFiles := Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key"}
+	for name, tc := range map[string]struct {
+		server  Server
+		wantErr string
+	}{
+		"off":                        {server: Server{}},
+		"off with TLS":               {server: tlsFiles},
+		"on with TLS":                {server: Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key", TLSAcceptPlainHTTP: true}},
+		"on with clientAuth none":    {server: Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key", TLSAcceptPlainHTTP: true, ClientAuth: ClientAuthNone}},
+		"on without TLS":             {server: Server{TLSAcceptPlainHTTP: true}, wantErr: "needs server.tlsCertFile and server.tlsKeyFile"},
+		"on without key":             {server: Server{TLSCertFile: "tls.crt", TLSAcceptPlainHTTP: true}, wantErr: "needs server.tlsCertFile and server.tlsKeyFile"},
+		"on with clientAuth request": {server: Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key", TLSAcceptPlainHTTP: true, ClientAuth: ClientAuthRequest}, wantErr: "cannot be combined with server.clientAuth"},
+		"on with clientAuth require": {server: Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key", TLSAcceptPlainHTTP: true, ClientAuth: ClientAuthRequire, ClientCAFile: "ca.crt"}, wantErr: "cannot be combined with server.clientAuth"},
+		"on with unknown clientAuth": {server: Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key", TLSAcceptPlainHTTP: true, ClientAuth: "bogus"}, wantErr: "cannot be combined with server.clientAuth"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := tc.server.ValidatePlainHTTP()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestWebhookServerNeverAcceptsPlainHTTP(t *testing.T) {
+	s := Server{TLSCertFile: "tls.crt", TLSKeyFile: "tls.key", TLSAcceptPlainHTTP: true,
+		Webhook: ServerWebhook{ListenAddress: ":8443"}}
+	if s.WebhookServer().TLSAcceptPlainHTTP {
+		t.Fatal("the dedicated webhook listener must not inherit tlsAcceptPlainHTTP")
 	}
 }
