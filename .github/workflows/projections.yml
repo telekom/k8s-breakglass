@@ -76,7 +76,7 @@ jobs:
 
       - name: Project the merge commit
         id: project
-        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+        uses: githubnext/projections@cad59273e0d78e465035c1435d7c6c5ab4921b46 # v0.5.0
         with:
           # Referenced by SHA, the action would install the latest CLI release;
           # keep this in sync with the version above.
@@ -200,7 +200,7 @@ jobs:
           cache: false
 
       - name: Project the merge commit
-        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+        uses: githubnext/projections@cad59273e0d78e465035c1435d7c6c5ab4921b46 # v0.5.0
         with:
           version: v0.4.0 # keep in sync with the projections job
           trust: true
