@@ -51,7 +51,7 @@
     "oidc-client-ts": "^3.5.0",
     "pinia": "^4.1.0",
     "vue": "^3.5.47",
-    "vue-router": "^5.7.0"
+    "vue-router": "^5.7.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
