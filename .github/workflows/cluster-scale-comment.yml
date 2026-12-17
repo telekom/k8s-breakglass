@@ -33,25 +33,6 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const run = context.payload.workflow_run;
-            const { report } = require('./hack/cluster-scale.cjs');
+            const { report, publish } = require('./hack/cluster-scale.cjs');
             const result = report(`${process.env.RUNNER_TEMP}/samples`);
-            const marker = '<!-- cluster-scale -->';
-            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
-              ...context.repo, commit_sha: run.head_sha,
-            });
-            for (const pr of prs) {
-              if (pr.state !== 'open' || pr.head.sha !== run.head_sha ||
-                  pr.head.repo?.id !== run.head_repository.id || pr.head.ref !== run.head_branch ||
-                  pr.base.repo.id !== run.repository.id || pr.base.ref !== 'main') continue;
-              const issue = { ...context.repo, issue_number: pr.number };
-              const comments = await github.paginate(github.rest.issues.listComments, issue);
-              const old = comments.find(c => c.user.login === 'github-actions[bot]' && c.body?.startsWith(marker));
-              if (!result.significant) {
-                if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
-                continue;
-              }
-              const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · \`${run.head_sha}\``;
-              if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
-              else await github.rest.issues.createComment({ ...issue, body });
-            }
+            await publish(github, context, result);

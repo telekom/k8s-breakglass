@@ -49,7 +49,7 @@ function compare(base, head) {
     const change = `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
     lines.push(`| ${label} (${unit}) | ${before.toFixed(2)} | ${after.toFixed(2)} | ${flag ? `**${change}**` : change} |`);
   }
-  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated or ≥0.25 s CPU. Includes fixture creation, not full pod usage.');
+  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated or ≥0.25 s CPU. Manager test process only, not full pod usage.');
   return { significant, body: lines.join('\n') };
 }
 
@@ -62,5 +62,28 @@ function report(dir) {
   return compare(trials('base'), trials('head'));
 }
 
-module.exports = { compare, report };
+async function publish(github, context, result) {
+  const run = context.payload.workflow_run;
+  const marker = '<!-- cluster-scale -->';
+  const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+    ...context.repo, commit_sha: run.head_sha,
+  });
+  for (const pr of prs) {
+    if (pr.state !== 'open' || pr.head.sha !== run.head_sha ||
+        pr.head.repo?.id !== run.head_repository.id || pr.head.ref !== run.head_branch ||
+        pr.base.repo.id !== context.payload.repository.id || pr.base.ref !== 'main') continue;
+    const issue = { ...context.repo, issue_number: pr.number };
+    const comments = await github.paginate(github.rest.issues.listComments, issue);
+    const old = comments.find(c => c.user.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+    if (!result.significant) {
+      if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
+      continue;
+    }
+    const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · \`${run.head_sha}\``;
+    if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
+    else await github.rest.issues.createComment({ ...issue, body });
+  }
+}
+
+module.exports = { compare, report, publish };
 if (require.main === module) console.log(report(process.argv[2]).body);

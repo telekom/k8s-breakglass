@@ -4,10 +4,12 @@
 package reconciler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
@@ -24,12 +26,56 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-// TestClusterWaves runs in its own process so Linux peak RSS excludes the
-// compiler, other tests, and envtest's apiserver and etcd child processes.
+// Keep bulk Secret generation, serialization and API responses out of the
+// manager's RSS, CPU, GC and allocation profiles.
+type waveInput struct {
+	Host          string
+	CA, Cert, Key []byte
+	Start, End    int
+}
+
+func TestSeedClusterWave(t *testing.T) {
+	if os.Getenv("CLUSTER_SCALE_SEED") != "1" {
+		t.Skip("only run as a child of TestClusterWaves")
+	}
+	var in waveInput
+	require.NoError(t, json.NewDecoder(os.Stdin).Decode(&in))
+	require.Regexp(t, `^https://(127\.0\.0\.1|localhost):[0-9]+/?$`, in.Host)
+	scheme := k8sruntime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
+	hub, err := client.New(&rest.Config{
+		Host: in.Host, QPS: 200, Burst: 400,
+		TLSClientConfig: rest.TLSClientConfig{CAData: in.CA, CertData: in.Cert, KeyData: in.Key},
+	}, client.Options{Scheme: scheme})
+	require.NoError(t, err)
+	ctx := t.Context()
+	for i := in.Start; i < in.End; i++ {
+		name := fmt.Sprintf("spoke-%d", i)
+		meta := metav1.ObjectMeta{Namespace: "default", Name: name}
+		require.NoError(t, hub.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "other-" + name},
+			Data:       map[string][]byte{"payload": make([]byte, 256<<10)},
+		}))
+		raw := fmt.Sprintf(`{"apiVersion":"v1","kind":"Config","current-context":"test",
+"contexts":[{"name":"test","context":{"cluster":"test","user":"test"}}],
+"clusters":[{"name":"test","cluster":{"server":"https://%s.invalid"}}],
+"users":[{"name":"test","user":{}}]}`, name)
+		require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": []byte(raw)}}))
+		require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.ClusterConfig{
+			ObjectMeta: meta,
+			Spec: breakglassv1alpha1.ClusterConfigSpec{
+				KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: meta.Namespace, Name: name},
+			},
+		}))
+	}
+}
+
 func TestClusterWaves(t *testing.T) {
 	dir := os.Getenv("CLUSTER_SCALE_OUTPUT")
 	if dir == "" {
@@ -83,29 +129,18 @@ func TestClusterWaves(t *testing.T) {
 		samples = append(samples, s)
 		t.Logf("%+v", s)
 	}
+	binary, err := os.Executable()
+	require.NoError(t, err)
 	record(0)
 	for wave := range 3 {
-		for i := wave * size; i < (wave+1)*size; i++ {
-			name := fmt.Sprintf("spoke-%d", i)
-			meta := metav1.ObjectMeta{Namespace: "default", Name: name}
-			// Model unrelated hub data alongside each small kubeconfig.
-			require.NoError(t, hub.Create(ctx, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "other-" + name},
-				Data:       map[string][]byte{"payload": make([]byte, 256<<10)},
-			}))
-			raw := fmt.Sprintf(`{"apiVersion":"v1","kind":"Config","current-context":"test",
-"contexts":[{"name":"test","context":{"cluster":"test","user":"test"}}],
-"clusters":[{"name":"test","cluster":{"server":"https://%s.invalid"}}],
-"users":[{"name":"test","user":{}}]}`, name)
-			require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": []byte(raw)}}))
-			require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.ClusterConfig{
-				ObjectMeta: meta,
-				Spec: breakglassv1alpha1.ClusterConfigSpec{
-					KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: meta.Namespace, Name: name},
-				},
-			}))
-		}
 		count := (wave + 1) * size
+		input, err := json.Marshal(waveInput{cfg.Host, cfg.CAData, cfg.CertData, cfg.KeyData, wave * size, count})
+		require.NoError(t, err)
+		seed := exec.CommandContext(ctx, binary, "-test.run=^TestSeedClusterWave$")
+		seed.Env = append(os.Environ(), "CLUSTER_SCALE_SEED=1")
+		seed.Stdin = bytes.NewReader(input)
+		seed.Stdout, seed.Stderr = os.Stdout, os.Stderr
+		require.NoError(t, seed.Run())
 		last := client.ObjectKey{Namespace: "default", Name: fmt.Sprintf("spoke-%d", count-1)}
 		require.Eventually(t, func() bool {
 			return hub.Get(ctx, last, &breakglassv1alpha1.ClusterConfig{}) == nil &&

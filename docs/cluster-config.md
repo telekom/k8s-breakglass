@@ -29,8 +29,9 @@ on the same runner. Three waves add 300 ClusterConfigs each (1-500 per wave
 on manual dispatch), each with a synthetic kubeconfig and an unrelated 256 KiB
 Secret. The real reconciler manager cache and client provider resolve all
 targets after each wave against a disposable envtest hub. Spokes are not
-contacted. Peak process RSS includes fixture creation but excludes the API
-server and etcd. It is not container memory or a full deployment sizing test.
+contacted. The fixture generator, API server and etcd run in separate
+processes excluded from the measurements. Peak process RSS is not container
+memory or a full deployment sizing test.
 The `cluster-profiles` artifact contains CPU and heap profiles, allocation
 and retained-memory summaries and per-wave measurements for seven days.
 
