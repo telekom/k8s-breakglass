@@ -90,20 +90,22 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/gin-contrib/sse v1.2.1 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/go-openapi/core/json v0.0.3 // indirect
+	github.com/go-openapi/go-yaml v0.0.5 // indirect
 	github.com/go-openapi/jsonpointer v1.0.4 // indirect
 	github.com/go-openapi/jsonreference v1.0.4 // indirect
-	github.com/go-openapi/swag v0.29.3 // indirect
-	github.com/go-openapi/swag/cmdutils v0.29.3 // indirect
-	github.com/go-openapi/swag/conv v0.29.3 // indirect
-	github.com/go-openapi/swag/fileutils v0.29.3 // indirect
-	github.com/go-openapi/swag/jsonutils v0.29.3 // indirect
-	github.com/go-openapi/swag/loading v0.29.3 // indirect
-	github.com/go-openapi/swag/mangling v0.29.3 // indirect
-	github.com/go-openapi/swag/netutils v0.29.3 // indirect
-	github.com/go-openapi/swag/pools v0.29.3 // indirect
-	github.com/go-openapi/swag/stringutils v0.29.3 // indirect
-	github.com/go-openapi/swag/typeutils v0.29.3 // indirect
-	github.com/go-openapi/swag/yamlutils v0.29.3 // indirect
+	github.com/go-openapi/swag v0.30.0 // indirect
+	github.com/go-openapi/swag/cmdutils v0.30.0 // indirect
+	github.com/go-openapi/swag/conv v0.30.0 // indirect
+	github.com/go-openapi/swag/fileutils v0.30.0 // indirect
+	github.com/go-openapi/swag/jsonutils v0.30.0 // indirect
+	github.com/go-openapi/swag/loading v0.30.0 // indirect
+	github.com/go-openapi/swag/mangling v0.30.0 // indirect
+	github.com/go-openapi/swag/netutils v0.30.0 // indirect
+	github.com/go-openapi/swag/pools v0.30.0 // indirect
+	github.com/go-openapi/swag/stringutils v0.30.0 // indirect
+	github.com/go-openapi/swag/typeutils v0.30.0 // indirect
+	github.com/go-openapi/swag/yamlutils v0.30.0 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
 	github.com/go-playground/validator/v10 v10.30.6 // indirect
@@ -115,10 +117,10 @@ require (
 	github.com/google/gnostic-models v0.7.3 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
-	github.com/huandu/xstrings v1.6.8 // indirect
+	github.com/huandu/xstrings v1.6.10 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
