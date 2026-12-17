@@ -9,7 +9,7 @@ on:
     inputs:
       clusters:
         description: Clusters per wave (1-500)
-        default: '100'
+        default: '300'
         required: true
         type: string
 
@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CLUSTERS_PER_WAVE: ${{ inputs.clusters || '100' }}
+      CLUSTERS_PER_WAVE: ${{ inputs.clusters || '300' }}
       GOMAXPROCS: '4'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +40,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - run: node --test hack/cluster-scale.test.cjs
       - name: Build identical workload against both revisions
         run: |
           make setup-envtest
@@ -68,6 +69,14 @@ jobs:
             done
           done
         shell: bash
+      - run: node hack/cluster-scale.cjs profiles | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cluster-samples
+          path: profiles/*/*/samples.json
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -23,6 +23,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -85,6 +86,9 @@ func NewManager(
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: leaderElectionNamespace,
 		Client: crclient.Options{
+			// A typed read would otherwise start a second informer retaining every
+			// Secret payload alongside the metadata-only invalidation watch.
+			Cache:           &crclient.CacheOptions{DisableFor: []crclient.Object{&corev1.Secret{}}},
 			FieldOwner:      utils.FieldOwnerController,
 			FieldValidation: metav1.FieldValidationWarn,
 		},

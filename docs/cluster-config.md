@@ -18,8 +18,14 @@ The base Deployment requests 256 MiB and limits each controller container to
 512 MiB. The development overlay uses 512 MiB and 1 GiB respectively. These
 are scheduling and enforcement settings, not a guarantee of fleet capacity.
 
+The reconciler watches Secret metadata for rotation and deletion. It reads
+Secret contents directly from the hub API when needed rather than keeping
+all hub payloads in memory. This trades more API reads on cache misses and
+readiness checks for less memory. Bare cluster names use the `metadata.name`
+index across namespaces; duplicate matches still fail closed.
+
 The **Cluster scale** GitHub Actions workflow compares the PR base and head
-on the same runner. Three waves add 100 ClusterConfigs each (1-500 per wave
+on the same runner. Three waves add 300 ClusterConfigs each (1-500 per wave
 on manual dispatch), each with a synthetic kubeconfig and an unrelated 256 KiB
 Secret. The real reconciler manager cache and client provider resolve all
 targets after each wave against a disposable envtest hub. Spokes are not
@@ -27,6 +33,15 @@ contacted. Peak process RSS includes fixture creation but excludes the API
 server and etcd. It is not container memory or a full deployment sizing test.
 The `cluster-profiles` artifact contains CPU and heap profiles, allocation
 and retained-memory summaries and per-wave measurements for seven days.
+
+CI reports the median of three runs for each revision. Peak RSS and live
+heap are measured at the end of wave three, after GC; allocated bytes and CPU
+time are cumulative since cache sync. The separate **Cluster scale comment**
+workflow uses the default branch's reporting code to update one PR comment
+for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
+32 MiB allocations or 0.25 CPU seconds. It removes that comment when a new
+successful comparison is within those thresholds. These are noise filters,
+not a statistical significance test or a merge gate.
 
 ## Lifecycle and Cleanup
 
@@ -1073,7 +1088,7 @@ current-context: webhook
 
 ### Cache invalidation and secret tracking
 
-- Breakglass registers controller-runtime informers for `ClusterConfig` objects and referenced kubeconfig Secrets. Any update/delete automatically invalidates cached metadata and REST configs, so you no longer need to restart the controller after editing kubeconfigs.
+- Breakglass registers controller-runtime informers for `ClusterConfig` objects and Secret metadata. Updates or deletions of referenced Secrets invalidate cached clients and REST configs, so you do not need to restart the controller after editing kubeconfigs.
 - Secrets referenced by one or more ClusterConfigs are tracked. When a Secret changes, all dependent clusters are refreshed immediately.
 - REST config secrets default to the `value` key; customize with `spec.kubeconfigSecretRef.key` when you store multiple kubeconfigs in one Secret.
 

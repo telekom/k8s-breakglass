@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+name: Cluster scale comment
+on:
+  workflow_run:
+    workflows: [Cluster scale]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+
+jobs:
+  report:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/cluster-scale.yml'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cluster-samples
+          path: ${{ runner.temp }}/samples
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const { report } = require('./hack/cluster-scale.cjs');
+            const result = report(`${process.env.RUNNER_TEMP}/samples`);
+            const marker = '<!-- cluster-scale -->';
+            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+              ...context.repo, commit_sha: run.head_sha,
+            });
+            for (const pr of prs) {
+              if (pr.state !== 'open' || pr.head.sha !== run.head_sha ||
+                  pr.head.repo?.id !== run.head_repository.id || pr.head.ref !== run.head_branch ||
+                  pr.base.repo.id !== run.repository.id || pr.base.ref !== 'main') continue;
+              const issue = { ...context.repo, issue_number: pr.number };
+              const comments = await github.paginate(github.rest.issues.listComments, issue);
+              const old = comments.find(c => c.user.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+              if (!result.significant) {
+                if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
+                continue;
+              }
+              const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · \`${run.head_sha}\``;
+              if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
+              else await github.rest.issues.createComment({ ...issue, body });
+            }

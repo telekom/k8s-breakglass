@@ -48,6 +48,7 @@ func TestClientProviderRealAPI(t *testing.T) {
 	require.NoError(t, err)
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 	})
 	require.NoError(t, err)
 	provider := NewClientProvider(mgr.GetClient(), zaptest.NewLogger(t).Sugar()).WithLiveReader(mgr.GetAPIReader())

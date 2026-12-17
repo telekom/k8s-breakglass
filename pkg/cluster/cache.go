@@ -16,6 +16,7 @@ import (
 	"time"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/clusterconfiglookup"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
@@ -168,8 +169,8 @@ func splitNamespacedName(value string) (string, string, bool) {
 }
 
 // GetAcrossAllNamespaces returns a ClusterConfig by name, searching across all namespaces.
-// This method first checks the cache for an exact name match, then falls back to listing
-// all ClusterConfigs if not found. For better performance when the namespace is known,
+// This method first checks the cache for an exact name match, then queries the
+// metadata.name index. For better performance when the namespace is known,
 // callers should use GetInNamespace instead.
 //
 // Note: This method performs an O(n) scan of cached entries. For high-throughput scenarios
@@ -212,9 +213,23 @@ func (p *ClientProvider) GetAcrossAllNamespaces(ctx context.Context, name string
 	}
 	metrics.ClusterCacheMisses.WithLabelValues(name).Inc()
 
-	// Namespace not provided: preserve legacy behavior and list across namespaces
+	found, err := p.lookupByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.data[cacheKey(found.Namespace, found.Name)] = found
+	p.mu.Unlock()
+	return found, nil
+}
+
+func (p *ClientProvider) lookupByName(ctx context.Context, name string) (*breakglassv1alpha1.ClusterConfig, error) {
 	list := breakglassv1alpha1.ClusterConfigList{}
-	if err := p.k8s.List(ctx, &list); err != nil {
+	err := p.k8s.List(ctx, &list, ctrlclient.MatchingFields{"metadata.name": name})
+	if clusterconfiglookup.IsNameIndexError(err) {
+		err = p.k8s.List(ctx, &list)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("list clusterconfigs: %w", err)
 	}
 	var found *breakglassv1alpha1.ClusterConfig
@@ -226,15 +241,12 @@ func (p *ClientProvider) GetAcrossAllNamespaces(ctx context.Context, name string
 				metrics.ClusterCacheAmbiguous.WithLabelValues(name, "list").Inc()
 				return nil, fmt.Errorf("multiple ClusterConfigs found for name %q across namespaces", name)
 			}
-			// copy loop variable before taking address
+			// Do not retain the full backing array on an unindexed fallback.
 			cp := item
 			found = &cp
 		}
 	}
 	if found != nil {
-		p.mu.Lock()
-		p.data[cacheKey(found.Namespace, found.Name)] = found
-		p.mu.Unlock()
 		return found, nil
 	}
 	return nil, fmt.Errorf("%w: %s", ErrClusterConfigNotFound, name)
@@ -529,26 +541,12 @@ func (p *ClientProvider) getAcrossAllNamespacesLocked(ctx context.Context, name 
 		return found, nil
 	}
 
-	// Namespace not provided: preserve legacy behavior and list across namespaces
-	list := breakglassv1alpha1.ClusterConfigList{}
-	if err := p.k8s.List(ctx, &list); err != nil {
-		return nil, fmt.Errorf("list clusterconfigs: %w", err)
+	found, err := p.lookupByName(ctx, name)
+	if err != nil {
+		return nil, err
 	}
-	for _, item := range list.Items {
-		if item.Name == name {
-			if found != nil {
-				metrics.ClusterCacheAmbiguous.WithLabelValues(name, "list").Inc()
-				return nil, fmt.Errorf("multiple ClusterConfigs found for name %q across namespaces", name)
-			}
-			cp := item
-			found = &cp
-		}
-	}
-	if found != nil {
-		p.data[cacheKey(found.Namespace, found.Name)] = found
-		return found, nil
-	}
-	return nil, fmt.Errorf("%w: %s", ErrClusterConfigNotFound, name)
+	p.data[cacheKey(found.Namespace, found.Name)] = found
+	return found, nil
 }
 
 // getInNamespaceLocked is the lock-held variant of GetInNamespace.

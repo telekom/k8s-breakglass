@@ -25,6 +25,34 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+func TestColdClusterLookupOnlyLoadsMatchingNames(t *testing.T) {
+	var loaded []string
+	hub := fake.NewClientBuilder().WithScheme(newTestClientProviderScheme()).
+		WithObjects(clusterConfig("a", "target"), clusterConfig("b", "other"), clusterConfig("c", "target")).
+		WithIndex(&breakglassv1alpha1.ClusterConfig{}, "metadata.name", func(obj client.Object) []string {
+			return []string{obj.GetName()}
+		}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if err := c.List(ctx, list, opts...); err != nil {
+					return err
+				}
+				for _, item := range list.(*breakglassv1alpha1.ClusterConfigList).Items {
+					loaded = append(loaded, item.Name)
+				}
+				return nil
+			},
+		}).Build()
+	provider := NewClientProvider(hub, zap.NewNop().Sugar())
+	_, err := provider.GetAcrossAllNamespaces(t.Context(), "target")
+	require.ErrorContains(t, err, "multiple ClusterConfigs")
+	require.Equal(t, []string{"target", "target"}, loaded)
+	loaded = nil
+	_, err = provider.GetRESTConfig(t.Context(), "target")
+	require.ErrorContains(t, err, "multiple ClusterConfigs")
+	require.Equal(t, []string{"target", "target"}, loaded)
+}
+
 // ============================================================================
 // getRESTConfigFromOIDC Tests
 // ============================================================================

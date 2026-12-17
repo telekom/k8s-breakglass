@@ -6,7 +6,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"go.uber.org/zap"
-	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientcache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -59,7 +59,9 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 		return fmt.Errorf("register ClusterConfig invalidation handler: %w", err)
 	}
 
-	secretInformer, err := cache.GetInformer(ctx, &corev1.Secret{})
+	secretInformer, err := cache.GetInformer(ctx, &metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+	})
 	if err != nil {
 		return fmt.Errorf("get Secret informer: %w", err)
 	}
@@ -130,14 +132,10 @@ func extractClusterConfig(obj interface{}) *breakglassv1alpha1.ClusterConfig {
 	return nil
 }
 
-func extractSecret(obj interface{}) *corev1.Secret {
-	switch t := obj.(type) {
-	case *corev1.Secret:
-		return t
-	case clientcache.DeletedFinalStateUnknown:
-		if sec, ok := t.Obj.(*corev1.Secret); ok {
-			return sec
-		}
+func extractSecret(obj interface{}) *metav1.PartialObjectMetadata {
+	if tombstone, ok := obj.(clientcache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
 	}
-	return nil
+	secret, _ := obj.(*metav1.PartialObjectMetadata)
+	return secret
 }

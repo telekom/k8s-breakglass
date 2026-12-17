@@ -27,7 +27,7 @@ func TestExtractClusterConfigReturnsNilForUnknownTypes(t *testing.T) {
 }
 
 func TestExtractSecretHandlesDeletedFinalState(t *testing.T) {
-	sec := &corev1.Secret{}
+	sec := &v1.PartialObjectMetadata{}
 	wrapped := clientcache.DeletedFinalStateUnknown{Obj: sec}
 
 	assert.Same(t, sec, extractSecret(wrapped))
@@ -58,7 +58,7 @@ func TestExtractClusterConfig_DeletedFinalStateUnknown_WrongType(t *testing.T) {
 }
 
 func TestExtractSecret_DirectObject(t *testing.T) {
-	sec := &corev1.Secret{
+	sec := &v1.PartialObjectMetadata{
 		ObjectMeta: v1.ObjectMeta{
 			Name:      "test-secret",
 			Namespace: "default",
