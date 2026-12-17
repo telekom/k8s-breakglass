@@ -12,6 +12,22 @@ The `ClusterConfig` custom resource enables the breakglass hub cluster to manage
 - Perform authorization checks (Subject Access Reviews)
 - Validate breakglass session permissions
 
+## Cluster scale and memory
+
+The base Deployment requests 256 MiB and limits each controller container to
+512 MiB. The development overlay uses 512 MiB and 1 GiB respectively. These
+are scheduling and enforcement settings, not a guarantee of fleet capacity.
+
+The **Cluster scale** GitHub Actions workflow compares the PR base and head
+on the same runner. Three waves add 100 ClusterConfigs each (1-500 per wave
+on manual dispatch), each with a synthetic kubeconfig and an unrelated 256 KiB
+Secret. The real reconciler manager cache and client provider resolve all
+targets after each wave against a disposable envtest hub. Spokes are not
+contacted. Peak process RSS includes fixture creation but excludes the API
+server and etcd. It is not container memory or a full deployment sizing test.
+The `cluster-profiles` artifact contains CPU and heap profiles, allocation
+and retained-memory summaries and per-wave measurements for seven days.
+
 ## Lifecycle and Cleanup
 
 ### Finalizer-Based Session Cleanup

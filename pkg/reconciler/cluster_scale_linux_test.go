@@ -1,0 +1,130 @@
+// SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+// SPDX-License-Identifier: Apache-2.0
+
+package reconciler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
+	"github.com/telekom/k8s-breakglass/pkg/indexer"
+	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+// TestClusterWaves runs in its own process so Linux peak RSS excludes the
+// compiler, other tests, and envtest's apiserver and etcd child processes.
+func TestClusterWaves(t *testing.T) {
+	dir := os.Getenv("CLUSTER_SCALE_OUTPUT")
+	if dir == "" {
+		t.Skip("requires the cluster scale workflow")
+	}
+	size, err := strconv.Atoi(os.Getenv("CLUSTERS_PER_WAVE"))
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, size, 1)
+	require.LessOrEqual(t, size, 500)
+	require.NotEmpty(t, os.Getenv("KUBEBUILDER_ASSETS"))
+	environment := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := environment.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
+	cfg.QPS, cfg.Burst = 200, 400
+	scheme := k8sruntime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
+	log := zap.NewNop().Sugar()
+	mgr, err := NewManager(cfg, scheme, "0", false, "", "", "", "0", false, false, "", "", log)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	require.NoError(t, indexer.RegisterCommonFieldIndexes(ctx, mgr.GetFieldIndexer(), log))
+	hub := mgr.GetClient()
+	provider := cluster.NewClientProvider(hub, log).WithLiveReader(mgr.GetAPIReader())
+	require.NoError(t, cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log))
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	t.Cleanup(func() { require.NoError(t, <-done) })
+	require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
+
+	type sample struct {
+		Clusters  int    `json:"clusters"`
+		PeakKiB   int64  `json:"peakKiB"`
+		HeapBytes uint64 `json:"heapBytes"`
+		Allocated uint64 `json:"allocated"`
+		CPUUsec   int64  `json:"cpuUsec"`
+	}
+	var samples []sample
+	record := func(count int) {
+		runtime.GC()
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		var usage syscall.Rusage
+		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
+		s := sample{count, usage.Maxrss, mem.HeapAlloc, mem.TotalAlloc, (usage.Utime.Nano() + usage.Stime.Nano()) / 1000}
+		samples = append(samples, s)
+		t.Logf("%+v", s)
+	}
+	record(0)
+	for wave := range 3 {
+		for i := wave * size; i < (wave+1)*size; i++ {
+			name := fmt.Sprintf("spoke-%d", i)
+			meta := metav1.ObjectMeta{Namespace: "default", Name: name}
+			// Model unrelated hub data alongside each small kubeconfig.
+			require.NoError(t, hub.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "other-" + name},
+				Data:       map[string][]byte{"payload": make([]byte, 256<<10)},
+			}))
+			raw := fmt.Sprintf(`{"apiVersion":"v1","kind":"Config","current-context":"test",
+"contexts":[{"name":"test","context":{"cluster":"test","user":"test"}}],
+"clusters":[{"name":"test","cluster":{"server":"https://%s.invalid"}}],
+"users":[{"name":"test","user":{}}]}`, name)
+			require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": []byte(raw)}}))
+			require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.ClusterConfig{
+				ObjectMeta: meta,
+				Spec: breakglassv1alpha1.ClusterConfigSpec{
+					KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: meta.Namespace, Name: name},
+				},
+			}))
+		}
+		count := (wave + 1) * size
+		last := client.ObjectKey{Namespace: "default", Name: fmt.Sprintf("spoke-%d", count-1)}
+		require.Eventually(t, func() bool {
+			return hub.Get(ctx, last, &breakglassv1alpha1.ClusterConfig{}) == nil &&
+				hub.Get(ctx, last, &corev1.Secret{}) == nil
+		}, 10*time.Second, 20*time.Millisecond)
+		for i := range count {
+			name := fmt.Sprintf("spoke-%d", i)
+			target, err := provider.GetRESTConfig(ctx, name)
+			require.NoError(t, err)
+			require.Equal(t, "https://"+name+".invalid", target.Host)
+		}
+		record(count)
+	}
+	heap, err := os.Create(filepath.Join(dir, "heap.pprof"))
+	require.NoError(t, err)
+	require.NoError(t, pprof.WriteHeapProfile(heap))
+	require.NoError(t, heap.Close())
+	runtime.KeepAlive(provider)
+	data, err := json.Marshal(samples)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "samples.json"), data, 0o600))
+}
