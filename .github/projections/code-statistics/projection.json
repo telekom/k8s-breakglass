@@ -1,6 +1,8 @@
 {
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
   "id": "code-statistics",
   "title": "Code statistics",
+  "description": "Lines of code, comments, blanks, and tests by language across the repository.",
   "extractor": "code-statistics",
   "renderer": "code-statistics"
 }

@@ -1,6 +1,8 @@
 {
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
   "id": "repository-map",
   "title": "Repository map",
+  "description": "Directory and file footprint of the repository, including text line counts.",
   "extractor": "repository-map",
   "renderer": "file-packing",
   "inputs": {

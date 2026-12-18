@@ -2,42 +2,79 @@
 
 The Projections workflow extracts repository architecture data on pull requests
 and pushes to `main`. Definitions live in `.github/projections/<id>/` and use
-the Projections v0.8.0 format.
+the Projections v0.8.0 schema
+(`https://schemas.projections.githubnext.com/definition/v0.json`).
 
 ## Shared extraction job
 
 A single read-only `Projections` job (`permissions: {contents: read}`) runs on
 both pull requests and pushes to `main`, disables checkout credential
-persistence, and enforces structural rules (`enforce: true`,
-`fail-on-error: true`). Pull request runs cancel superseded runs for the same
-PR and retain artifacts for seven days; `main` runs are keyed by commit SHA
-with `cancel-in-progress: false` so rapid merges never cancel an in-flight
-baseline, and follow the repository's default artifact retention.
+persistence, uses the repository Go toolchain from `go.mod` (matching `ci.yml`
+while type-checking the `api/` module), and enforces structural rules
+(`enforce: true`, `fail-on-error: true`, `summary: true`). Pull request runs
+cancel superseded runs for the same PR and retain artifacts for seven days;
+`main` runs are keyed by commit SHA with `cancel-in-progress: false` so rapid
+merges never cancel an in-flight baseline, and follow the repository's default
+artifact retention.
 
-In the same job, `projections check -p api-go-dependencies --no-render` runs
-the structural rule tests in
-`.github/projections/api-go-dependencies/rules.test.yaml` against the
-`api-module-stands-alone` rule. Commit-only PNG snapshots are not rendered in
-the extractor job because pull request comparison comments render their own
-diff images in `Projections pull request`.
+In the same read-only job:
 
-## Pull request comparisons
+- `authorization-flow` uses `go-request-flows` for the Gin webhook and its
+  calls into the session, cluster, policy and configuration packages. The
+  architecture diagram is a static comparison, not a runtime trace. It can
+  include multiple interface implementations and stops at the package filter.
+- After extraction, `node --test .github/scripts/projections-pr-comment.test.mjs`
+  exercises comment updates and cleanup with simulated GitHub responses and
+  renders rules from the real saved extraction. Both jobs use the GitHub,
+  archive and PR helpers from the same pinned Projections revision. Update
+  both sparse checkouts alongside the Action and reusable workflow.
+- Every projection defining `.github/projections/<id>/rules.yaml` (or
+  `rules.yml`) is discovered automatically and verified with
+  `projections check -p <id> --trust --no-render` so all `rules.test.yaml`
+  suites execute in CI (including `api-go-dependencies`'s
+  `api-module-stands-alone` rule).
+- Commit-only PNG snapshots are not rendered in the extractor job because pull
+  request comparison comments render their own diff images in
+  `Projections pull request`.
+
+## Pull request comparisons and PR comment
 
 After a non-cancelled `Projections` workflow run completes, the
 `Projections pull request` workflow runs from the default branch through
-`workflow_run` without checking out or executing pull request code. It calls
-the pinned upstream reusable workflow
-(`githubnext/projections/.github/workflows/pull-request.yml`), compares the
-pull request merge commit against its `main` parent baseline, posts/updates a
-PR comment, publishes comparison images to the `projections-snapshots` branch,
-and retains HTML and pull request artifacts for seven days.
+`workflow_run` without checking out or executing pull request code:
+
+1. **`pull-request` job** calls the pinned upstream reusable workflow
+   (`githubnext/projections/.github/workflows/pull-request.yml@v0.8.0`),
+   compares the pull request merge commit against its `main` parent baseline,
+   publishes light/dark comparison images to `projections-snapshots` using
+   content-hugging widths (upstream default `max-width: 0`, up to 4000 CSS px,
+   so full-size clickable diagrams remain legible while GitHub fits inline
+   previews to the comment column), exports interactive HTML viewers
+   (`html: true`), publishes per-projection Pull Request Artifacts tab links
+   (`pr-artifacts: true`), retains comparison artifacts for seven days, and
+   posts or updates the sticky `<!-- projections:pull-request-comparison -->`
+   comment with diff images, interactive viewer/artifact links, collapsible text
+   change lists, and unchanged-projection summaries.
+2. **`enrich-comment` job** runs `.github/scripts/projections-pr-comment.mjs`
+   from the default branch with read access to contents and Actions and
+   write access to PR comments. Upstream v0.8.0 shows rule details in the
+   extraction summary and annotations, not in the comparison comment.
+   This job checks the run, PR, base, head, manifest and verification hashes.
+   It appends rule IDs, outcomes, selection counts and a link to the full
+   summary, never arbitrary diagnostics. It preserves the comparison header
+   and images. Without a comparison, only warnings and failures get a separate
+   comment, removed on recovery. It also removes obsolete v0.4.0 sticky
+   comments owned by GitHub Actions. A base push revisits only PR runs with
+   comparison artifacts in this workflow. Stale runs and archives larger
+   than 32 MiB are skipped; the upstream comparison still stands.
 
 ## Main branch reporting
 
-On PRs and pushes to `main`, the read-only `Projections` job runs
-`projections enforce --from` on the saved `api-go-dependencies` extraction
-using the Action's verified CLI and checks the resulting SARIF 2.1.0 report.
-Only pushes to `main` upload it as `projections-sarif` (1-day retention).
+On PRs and pushes to `main`, the read-only `Projections` job runs canonical
+`projections enforce --trust --sarif` across all projections with a rules file
+(so stale or loose exceptions are evaluated canonically alongside unexcepted
+violations) and validates the resulting SARIF 2.1.0 report. Only pushes to
+`main` upload it as `projections-sarif` (1-day retention).
 
 A separate `Projections report` job (`report-main`) — the only job with
 `id-token: write`, `attestations: write`, and `security-events: write` —
@@ -47,6 +84,23 @@ SHA-256 of every extracted projection and verification document), attests
 `projections.artifact.json` via `actions/attest`, and uploads the SARIF to
 GitHub Code Scanning. Invalid or mismatched manifests fail validation before
 attestation or SARIF upload.
+
+## Features not enabled
+
+- **In-job `attest: true` and `sarif: true` on `Projections`:** Kept `false` on
+  the extraction job so `trust: true` (Go type-checking and `helm template` on
+  PR code) never receives `id-token: write`, `attestations: write`, or
+  `security-events: write`; attestation and SARIF upload stay isolated in
+  `report-main` on `push` to `main`.
+- **Unreleased upstream `main` features (`apng`, `pr-artifact-art`, stacked-PR
+  comparison):** Not available in pinned `v0.8.0`.
+- **Additional built-in extractors:** `kubernetes-resources` does not render Kustomize
+  overlays or Helm templates (charts are already diffed via `helm-rendered`);
+  the repository has no committed OpenAPI specification for `openapi-spec`.
+- **Commit-only README snapshots, `hosted-url`, and Mermaid comments:** No
+  hosted Projections viewer or README snapshot embeds are used, and the
+  built-in PNG diff + HTML viewer + PR Artifacts tab links provide richer
+  diffs than Mermaid comment fallbacks.
 
 ## Preview cleanup and known limits
 

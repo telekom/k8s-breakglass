@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: api/go.mod
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: |
             go.sum
@@ -55,25 +55,26 @@ jobs:
           sarif: false
           summary: true
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 0 }}
-      - name: Test API module dependency rules
+      - name: Test structural rule suites
         if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' }}
         env:
           PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
-        run: '"$PROJECTIONS_CLI" check -p api-go-dependencies --no-render'
-      - name: Verify SARIF generation from the saved extraction
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for rules in .github/projections/*/rules.yaml .github/projections/*/rules.yml; do
+            "${PROJECTIONS_CLI}" check -p "$(basename "$(dirname "${rules}")")" --trust --no-render
+          done
+      - name: Generate and verify canonical SARIF across all rule suites
         id: sarif
-        if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' && steps.project.outputs.directory != '' }}
+        if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' }}
         env:
           PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
-          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
           SARIF_FILE: ${{ runner.temp }}/projections.sarif
         run: |
           set -euo pipefail
-          extraction="${ARTIFACT_DIR}/projections/api-go-dependencies.json"
-          test -s "${extraction}"
           status=0
-          "${PROJECTIONS_CLI}" enforce -p api-go-dependencies \
-            --from "${extraction}" --sarif "${SARIF_FILE}" || status=$?
+          "${PROJECTIONS_CLI}" enforce --trust --sarif "${SARIF_FILE}" || status=$?
           if ((status != 0 && status != 1)); then
             exit "${status}"
           fi
@@ -89,6 +90,18 @@ jobs:
           path: ${{ runner.temp }}/projections.sarif
           retention-days: 1
           if-no-files-found: error
+      - name: Load matching Projections artifact and PR helpers after extraction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: githubnext/projections
+          ref: 49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+          path: .projections
+          sparse-checkout: packages/integrations/github-action/src
+          persist-credentials: false
+      - name: Test Projections PR comments against the saved extraction
+        env:
+          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
+        run: node --test .github/scripts/projections-pr-comment.test.mjs
 
   report-main:
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.projections.outputs['artifact-id'] != '' }}

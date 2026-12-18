@@ -1,9 +1,13 @@
 {
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
   "id": "helm-rendered",
   "title": "Rendered Helm charts",
   "description": "helm template output of the charts, line by line; reviews what a template change renders.",
   "extractor": "command-output",
   "renderer": "text-diff",
+  "relevance": [
+    "charts/**"
+  ],
   "inputs": {
     "commands": [
       {

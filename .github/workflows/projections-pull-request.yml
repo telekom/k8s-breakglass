@@ -29,4 +29,33 @@ jobs:
       retention-days: 7
       html: true
       pr-artifacts: true
-      max-width: 1200
+
+  enrich-comment:
+    name: Enrich PR comment with structural rules
+    needs: pull-request
+    if: ${{ !cancelled() && needs.pull-request.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted script from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Load matching Projections artifact and PR helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: githubnext/projections
+          ref: 49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+          path: .projections
+          sparse-checkout: packages/integrations/github-action/src
+          persist-credentials: false
+      - name: Append structural rule summary and remove legacy sticky comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/projections-pr-comment.mjs
