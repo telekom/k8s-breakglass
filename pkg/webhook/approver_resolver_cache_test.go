@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -135,6 +136,58 @@ func TestApproverResolverReloadsIdentityAndCredentials(t *testing.T) {
 	missing, err = controller.resolveApproverProvider(ctx, idp.Name)
 	require.Error(t, err)
 	require.Nil(t, missing)
+}
+
+func TestWarmApproverReadCannotBlockOrUndoRotation(t *testing.T) {
+	idp, secret := approverResolverProvider("provider")
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	var reads atomic.Int32
+	kube := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(idp, secret).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if _, ok := obj.(*corev1.Secret); ok && reads.Add(1) == 2 {
+				close(paused)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return err
+		},
+	}).Build()
+	controller := &WebhookController{escalManager: &escalation.EscalationManager{Client: kube}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first, err := controller.resolveApproverProvider(ctx, idp.Name)
+	require.NoError(t, err)
+	slow := make(chan breakglass.GroupMemberResolver, 1)
+	go func() {
+		resolver, err := controller.resolveApproverProvider(ctx, idp.Name)
+		if err != nil {
+			t.Errorf("delayed resolver: %v", err)
+		}
+		slow <- resolver
+	}()
+	select {
+	case <-paused:
+	case <-ctx.Done():
+		t.Fatal("warm read did not start")
+	}
+	secret.Data["secret"] = []byte("rotated")
+	require.NoError(t, kube.Update(ctx, secret))
+	current, err := controller.resolveApproverProvider(ctx, idp.Name)
+	require.NoError(t, err)
+	require.NotSame(t, first, current)
+	select {
+	case release <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal("rotation blocked on earlier read")
+	}
+	require.Same(t, current, <-slow)
+	require.Equal(t, "rotated", controller.approverResolvers[idp.Name].config.keycloak.ClientSecret)
 }
 
 func TestApproverResolverConcurrentRotationPublishesLatest(t *testing.T) {

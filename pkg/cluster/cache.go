@@ -881,6 +881,8 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 	return cfg, entry.clusterConfig, nil
 }
 
+var errClientsetSuperseded = errors.New("REST config changed while creating clientset")
+
 // GetClientset returns a cached kubernetes.Clientset for the named cluster.
 // Clientsets are created from the cached REST config and share its TTL-based eviction.
 // This avoids creating a new Clientset on every SubjectAccessReview, pod fetch, or
@@ -898,7 +900,15 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 	}
 	p.mu.RUnlock()
 
-	// Slow path: get or refresh the REST config, then create a clientset.
+	// A privileged refresh can replace even an unchanged config during construction.
+	cs, err := p.buildClientset(ctx, name)
+	if errors.Is(err, errClientsetSuperseded) && ctx.Err() == nil {
+		return p.buildClientset(ctx, name)
+	}
+	return cs, err
+}
+
+func (p *ClientProvider) buildClientset(ctx context.Context, name string) (*kubernetes.Clientset, error) {
 	// GetRESTConfig handles its own locking; we call it outside our lock.
 	rc, err := p.GetRESTConfig(ctx, name)
 	if err != nil {
@@ -923,7 +933,7 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 	// Rotation or a new namesake can invalidate the input during construction.
 	current := p.rest[key]
 	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") {
-		return nil, fmt.Errorf("REST config for cluster %s changed while creating clientset", name)
+		return nil, fmt.Errorf("cluster %s: %w", name, errClientsetSuperseded)
 	}
 	if entry := p.clientsets[key]; entry != nil && time.Now().Before(entry.expiresAt) {
 		return entry.clientset, nil

@@ -306,7 +306,7 @@ type cachedApproverResolver struct {
 
 type WebhookController struct {
 	approverResolverMu sync.Mutex
-	approverResolvers  map[string]cachedApproverResolver
+	approverResolvers  map[string]*cachedApproverResolver
 
 	log                     *zap.SugaredLogger
 	config                  config.Config
@@ -827,16 +827,26 @@ func (wc *WebhookController) resolveApproverProvider(ctx context.Context, provid
 	if provider == "" || wc.escalManager == nil || wc.escalManager.Client == nil {
 		return nil, fmt.Errorf("approver identity provider lookup unavailable")
 	}
-	// Serialize fresh configuration reads with publication so a slower old read
-	// cannot overwrite a resolver constructed from newer credentials. Members is
-	// called by the caller after this lock is released.
-	wc.approverResolverMu.Lock()
-	defer wc.approverResolverMu.Unlock()
 	log := wc.log
 	if log == nil {
 		log = zap.NewNop().Sugar()
 	}
-	idp, err := config.NewIdentityProviderLoader(wc.escalManager.Client).WithLogger(log).LoadIdentityProviderByName(ctx, provider)
+	loader := config.NewIdentityProviderLoader(wc.escalManager.Client).WithLogger(log)
+	var idp *config.IdentityProviderConfig
+	var err error
+	wc.approverResolverMu.Lock()
+	cached := wc.approverResolvers[provider]
+	if cached != nil {
+		// Warm checks can read in parallel, but a rotation or eviction must
+		// fence a slower response from the previous resolver generation.
+		wc.approverResolverMu.Unlock()
+		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
+		wc.approverResolverMu.Lock()
+	}
+	defer wc.approverResolverMu.Unlock()
+	if cached == nil || wc.approverResolvers[provider] != cached {
+		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
+	}
 	if err != nil {
 		delete(wc.approverResolvers, provider)
 		return nil, fmt.Errorf("load approver identity provider %q: %w", provider, err)
@@ -850,9 +860,9 @@ func (wc *WebhookController) resolveApproverProvider(ctx context.Context, provid
 	}
 	resolver := escalation.SetupResolver(idp, log)
 	if wc.approverResolvers == nil {
-		wc.approverResolvers = make(map[string]cachedApproverResolver)
+		wc.approverResolvers = make(map[string]*cachedApproverResolver)
 	}
-	wc.approverResolvers[provider] = cachedApproverResolver{config: key, resolver: resolver}
+	wc.approverResolvers[provider] = &cachedApproverResolver{config: key, resolver: resolver}
 	return resolver, nil
 }
 

@@ -72,8 +72,8 @@ func TestClientSecretRotationUsedForNextClusterClient(t *testing.T) {
 
 			secret.Data["value"] = []byte("new-secret")
 			require.NoError(t, kube.Update(ctx, secret))
-			// The Secret informer handler (RegisterInvalidationHandlers) runs this on update.
-			provider.InvalidateOIDCSecrets(secretRef.Namespace, secretRef.Name)
+			// A relist may see the rotated Secret for the first time as an Add.
+			secretInvalidationHandler(provider, nil).OnAdd(&metav1.PartialObjectMetadata{ObjectMeta: secret.ObjectMeta}, false)
 
 			_, err = provider.GetRESTConfig(ctx, "workloads/cluster")
 			require.NoError(t, err)

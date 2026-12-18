@@ -44,6 +44,17 @@ test('report fleet throughput only for the same request count and concurrency', 
   head[1][3].authorization.fleet.requests = 100;
   assert.throws(() => compare(base, head), /Invalid authorization sample/);
 });
+test('apply both throughput thresholds before rounding reciprocal durations', () => {
+  const elapsed = usec => {
+    const runs = trials(100, 100, 100);
+    for (const trial of runs) trial[3].authorization.allow.wallUsec = usec;
+    return runs;
+  };
+  assert.equal(compare(elapsed(850000), elapsed(1000000)).significant, true);
+  assert.equal(compare(elapsed(1149999), elapsed(1000000)).significant, false);
+  assert.equal(compare(elapsed(2000000), elapsed(2500000)).significant, true);
+  assert.equal(compare(elapsed(2000000), elapsed(2499999)).significant, false);
+});
 test('reject missing, malformed and unmatched authorization trials', () => {
   for (const patch of [{ workers: 4 }, { requests: 99 }, { p50Usec: 2001 }, { p95Usec: 'bad' }, { secretGETs: -1 }]) {
     const head = trials(100, 100, 100);

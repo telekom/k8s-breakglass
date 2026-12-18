@@ -48,13 +48,20 @@ function compare(base, head) {
     '| --- | ---: | ---: | ---: |',
   ];
   let significant = false;
-  function row(label, divisor, unit, floor, value) {
+  function row(label, divisor, unit, floor, value, requests = 0) {
     const median = runs => runs.map(value).sort((a, b) => a - b)[1];
-    const before = median(base);
-    const after = median(head);
-    if (unit !== 'requests' && (before <= 0 || after <= 0)) throw Error('Invalid measurement');
+    const a = median(base);
+    const b = median(head);
+    if (unit !== 'requests' && (a <= 0 || b <= 0)) throw Error('Invalid measurement');
+    // With equal counts, median throughput is count / median elapsed time.
+    // Compare |N/a - N/b| against the floor and |a-b|/b against 15%.
+    const diff = BigInt(Math.abs(b - a));
+    const flag = requests
+      ? diff * BigInt(requests * 1e6) >= BigInt(floor) * BigInt(a) * BigInt(b) && diff * 100n >= BigInt(b) * 15n
+      : diff >= BigInt(floor * divisor) && diff * 100n >= BigInt(a) * 15n;
+    const before = requests ? requests * 1e6 / a : a;
+    const after = requests ? requests * 1e6 / b : b;
     const delta = after - before;
-    const flag = Math.abs(delta) >= floor * divisor && BigInt(Math.abs(delta)) * 100n >= BigInt(before) * 15n;
     significant ||= flag;
     const change = before === 0 ? (after ? `+${after}` : '0') : `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
     const places = unit === 'requests' ? 0 : 2;
@@ -84,7 +91,7 @@ function compare(base, head) {
     const prefix = `${label} (${workers} in flight)`;
     row(`${prefix} p50`, 1000, 'ms', 0.5, trial => sample(trial).p50Usec);
     row(`${prefix} p95`, 1000, 'ms', 0.5, trial => sample(trial).p95Usec);
-    row(`${prefix} throughput`, 1000, 'req/s', 10, trial => Math.round(requests * 1e9 / sample(trial).wallUsec));
+    row(`${prefix} throughput`, 1, 'req/s', 10, trial => sample(trial).wallUsec, requests);
     row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
   }
   lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');

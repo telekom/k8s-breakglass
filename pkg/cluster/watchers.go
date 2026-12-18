@@ -78,7 +78,18 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 	if err != nil {
 		return fmt.Errorf("get Secret informer: %w", err)
 	}
-	if _, err := secretInformer.AddEventHandler(clientcache.ResourceEventHandlerFuncs{
+	if _, err := secretInformer.AddEventHandler(secretInvalidationHandler(provider, log)); err != nil {
+		return fmt.Errorf("register Secret invalidation handler: %w", err)
+	}
+
+	if log != nil {
+		log.Infow("Registered ClusterConfig/Secret invalidation handlers")
+	}
+	return nil
+}
+
+func secretInvalidationHandler(provider *ClientProvider, log *zap.SugaredLogger) clientcache.ResourceEventHandlerFuncs {
+	handler := clientcache.ResourceEventHandlerFuncs{
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldSec := extractSecret(oldObj)
 			sec := extractSecret(newObj)
@@ -123,14 +134,11 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				}
 			}
 		},
-	}); err != nil {
-		return fmt.Errorf("register Secret invalidation handler: %w", err)
 	}
-
-	if log != nil {
-		log.Infow("Registered ClusterConfig/Secret invalidation handlers")
-	}
-	return nil
+	// A live read can predate the informer's first observation after a relist.
+	update := handler.UpdateFunc
+	handler.AddFunc = func(obj any) { update(nil, obj) }
+	return handler
 }
 
 func extractClusterConfig(obj interface{}) *breakglassv1alpha1.ClusterConfig {

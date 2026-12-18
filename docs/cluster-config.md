@@ -18,7 +18,9 @@ The base Deployment requests 256 MiB and limits each controller container to
 512 MiB. The development overlay uses 512 MiB and 1 GiB respectively. These
 are scheduling and enforcement settings, not a guarantee of fleet capacity.
 
-The reconciler watches Secret metadata for rotation and deletion. It drops
+The reconciler watches Secret metadata for rotation and deletion. First
+observations also invalidate tracked clients: a direct read may have loaded
+an earlier revision while the watch was disconnected. It drops
 annotations (which may contain last-applied data) and managed fields from
 the watch cache, not from the Secret stored by Kubernetes. It reads
 Secret contents directly from the hub API when needed rather than keeping
@@ -53,8 +55,8 @@ Bare cluster names use the `metadata.name` index across namespaces. A
 namespaced cache hit alone does not prove uniqueness. A duplicate name
 invalidates the bare alias when the informer observes it; explicit
 `namespace/name` lookups remain available. If invalidation races with
-clientset construction, the provider rejects the stale result rather than
-repopulating the cache. A subsequent request resolves the current config.
+clientset construction, the provider discards the stale result and resolves
+the current config once more. A second race fails the request.
 
 The **Cluster scale** GitHub Actions workflow runs for backend, CRD, build
 and profiling changes. It builds the head first and compares both revisions
@@ -89,11 +91,13 @@ throttling can make direct reads slower.
 
 After the profiles close, each trial logs the GET count and time for 100
 warm Keycloak approver configuration loads. For pod-security override
-group checks, the webhook reloads credentials under its resolver mutex,
-even on a membership cache hit. Each distinct Keycloak provider reached
+group checks, the webhook reloads credentials even on a membership cache
+hit. Warm reads run in parallel. A cold resolver or a read overlapping a
+resolver replacement or eviction reloads under the publication lock, so
+a slow earlier read cannot restore stale credentials. Each distinct Keycloak provider reached
 per decision adds one direct Secret GET; explicit user matches need none
 if they short-circuit before group resolution. At 20 such single-provider
-decisions/s that is 20 GETs/s. A slow GET delays other resolver loads.
+decisions/s that is 20 GETs/s in steady state. A racing reload can add one GET.
 This preserves rotation and deletion checks. The timing excludes external
 Keycloak calls, mutex queueing and other authorization work.
 

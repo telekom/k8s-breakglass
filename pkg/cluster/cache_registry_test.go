@@ -62,13 +62,20 @@ func TestGetClientsetDoesNotRestoreInvalidatedConfig(t *testing.T) {
 			// Rotate after GetRESTConfig returns but before NewForConfig finishes.
 			inFlight := rest.CopyConfig(rc)
 			inFlight.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+				secret.Data["value"] = mustBuildKubeconfigYAML("https://rotated.example")
+				require.NoError(t, p.k8s.Update(t.Context(), secret))
 				p.InvalidateSecret(secret.Namespace, secret.Name)
 				return rt
 			}
 			p.rest[name].config = inFlight
-			_, err = p.GetClientset(t.Context(), name)
-			require.ErrorContains(t, err, "changed while creating clientset")
+			cs, err := p.GetClientset(t.Context(), name)
+			require.NoError(t, err)
+			require.Equal(t, "rotated.example", cs.CoreV1().RESTClient().Get().URL().Host)
+			cached, err := p.GetClientset(t.Context(), "registry/target")
+			require.NoError(t, err)
+			require.Same(t, cs, cached)
 			require.NoError(t, p.k8s.Delete(t.Context(), secret))
+			p.InvalidateSecret(secret.Namespace, secret.Name)
 			for _, key := range []string{"target", "registry/target"} {
 				_, err = p.GetClientset(t.Context(), key)
 				require.ErrorContains(t, err, "fetch kubeconfig secret")
