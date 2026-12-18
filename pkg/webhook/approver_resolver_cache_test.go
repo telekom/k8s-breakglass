@@ -139,6 +139,16 @@ func TestApproverResolverReloadsIdentityAndCredentials(t *testing.T) {
 }
 
 func TestWarmApproverReadCannotBlockOrUndoRotation(t *testing.T) {
+	t.Run("rotation", func(t *testing.T) {
+		testWarmApproverRead(t, "initial", "rotated")
+	})
+	t.Run("rollback", func(t *testing.T) {
+		testWarmApproverRead(t, "rotated", "initial")
+	})
+}
+
+func testWarmApproverRead(t *testing.T, delayedValue, currentValue string) {
+	t.Helper()
 	idp, secret := approverResolverProvider("provider")
 	paused := make(chan struct{})
 	release := make(chan struct{})
@@ -163,6 +173,10 @@ func TestWarmApproverReadCannotBlockOrUndoRotation(t *testing.T) {
 	defer cancel()
 	first, err := controller.resolveApproverProvider(ctx, idp.Name)
 	require.NoError(t, err)
+	if delayedValue != "initial" {
+		secret.Data["secret"] = []byte(delayedValue)
+		require.NoError(t, kube.Update(ctx, secret))
+	}
 	slow := make(chan breakglass.GroupMemberResolver, 1)
 	go func() {
 		resolver, err := controller.resolveApproverProvider(ctx, idp.Name)
@@ -176,18 +190,22 @@ func TestWarmApproverReadCannotBlockOrUndoRotation(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("warm read did not start")
 	}
-	secret.Data["secret"] = []byte("rotated")
+	secret.Data["secret"] = []byte(currentValue)
 	require.NoError(t, kube.Update(ctx, secret))
 	current, err := controller.resolveApproverProvider(ctx, idp.Name)
 	require.NoError(t, err)
-	require.NotSame(t, first, current)
+	if currentValue == "initial" {
+		require.Same(t, first, current)
+	} else {
+		require.NotSame(t, first, current)
+	}
 	select {
 	case release <- struct{}{}:
 	case <-ctx.Done():
 		t.Fatal("rotation blocked on earlier read")
 	}
 	require.Same(t, current, <-slow)
-	require.Equal(t, "rotated", controller.approverResolvers[idp.Name].config.keycloak.ClientSecret)
+	require.Equal(t, currentValue, controller.approverResolvers[idp.Name].config.keycloak.ClientSecret)
 }
 
 func TestApproverResolverConcurrentRotationPublishesLatest(t *testing.T) {

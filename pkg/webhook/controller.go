@@ -299,6 +299,14 @@ type approverResolverConfig struct {
 	hasKeycloak                           bool
 }
 
+func approverResolverKey(idp *config.IdentityProviderConfig) approverResolverConfig {
+	key := approverResolverConfig{name: idp.Name, issuer: idp.Issuer, authority: idp.Authority, providerType: idp.Type, hasKeycloak: idp.Keycloak != nil}
+	if idp.Keycloak != nil {
+		key.keycloak = *idp.Keycloak
+	}
+	return key
+}
+
 type cachedApproverResolver struct {
 	config   approverResolverConfig
 	resolver breakglass.GroupMemberResolver
@@ -837,24 +845,26 @@ func (wc *WebhookController) resolveApproverProvider(ctx context.Context, provid
 	wc.approverResolverMu.Lock()
 	cached := wc.approverResolvers[provider]
 	if cached != nil {
-		// Warm checks can read in parallel, but a rotation or eviction must
-		// fence a slower response from the previous resolver generation.
 		wc.approverResolverMu.Unlock()
 		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
+		unchanged := err == nil && approverResolverKey(idp) == cached.config
 		wc.approverResolverMu.Lock()
+		if unchanged && wc.approverResolvers[provider] == cached {
+			wc.approverResolverMu.Unlock()
+			return cached.resolver, nil
+		}
 	}
 	defer wc.approverResolverMu.Unlock()
-	if cached == nil || wc.approverResolvers[provider] != cached {
+	// A rollback can leave the cached pointer unchanged. Never publish a
+	// different configuration based solely on an unlocked read.
+	if err == nil || wc.approverResolvers[provider] != cached {
 		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
 	}
 	if err != nil {
 		delete(wc.approverResolvers, provider)
 		return nil, fmt.Errorf("load approver identity provider %q: %w", provider, err)
 	}
-	key := approverResolverConfig{name: idp.Name, issuer: idp.Issuer, authority: idp.Authority, providerType: idp.Type, hasKeycloak: idp.Keycloak != nil}
-	if idp.Keycloak != nil {
-		key.keycloak = *idp.Keycloak
-	}
+	key := approverResolverKey(idp)
 	if cached, ok := wc.approverResolvers[provider]; ok && cached.config == key {
 		return cached.resolver, nil
 	}

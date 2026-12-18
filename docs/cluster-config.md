@@ -92,12 +92,14 @@ throttling can make direct reads slower.
 After the profiles close, each trial logs the GET count and time for 100
 warm Keycloak approver configuration loads. For pod-security override
 group checks, the webhook reloads credentials even on a membership cache
-hit. Warm reads run in parallel. A cold resolver or a read overlapping a
-resolver replacement or eviction reloads under the publication lock, so
-a slow earlier read cannot restore stale credentials. Each distinct Keycloak provider reached
+hit. Warm reads run in parallel. Cold loads run under the publication lock.
+If a warm read sees different credentials or overlaps a resolver replacement
+or eviction, the webhook reloads under that lock. This prevents a delayed
+read from undoing a rollback even when the cached resolver never changed.
+Each distinct Keycloak provider reached
 per decision adds one direct Secret GET; explicit user matches need none
 if they short-circuit before group resolution. At 20 such single-provider
-decisions/s that is 20 GETs/s in steady state. A racing reload can add one GET.
+decisions/s that is 20 GETs/s in steady state. A change or race can add one GET per lookup.
 This preserves rotation and deletion checks. The timing excludes external
 Keycloak calls, mutex queueing and other authorization work.
 
