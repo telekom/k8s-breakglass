@@ -3,6 +3,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -69,6 +70,32 @@ test('report direct reads from a cached baseline and slower lookups without divi
   assert.match(compare(base, head).body, /Lookup wall time \(s\) \| 0\.30 \| 0\.60 \| \*\*\+100\.0%\*\*/);
   head[0][3].secretGETs = 1;
   assert.throws(() => compare(base, head), /Counter decreased/);
+});
+
+test('a changed workload cannot hide a broken baseline', { skip: process.platform !== 'linux' }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cluster-build-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const pkg = path.join(dir, 'baseline/pkg/reconciler');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'pkg/reconciler'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'profiles'));
+  fs.writeFileSync(path.join(dir, 'baseline/go.mod'), 'module example.org/base\ngo 1.23\n');
+  fs.writeFileSync(path.join(dir, 'pkg/reconciler/cluster_scale_linux_test.go'), 'package reconciler\nvar _ = HeadOnlyAPI\n');
+  const build = () => spawnSync('bash', [path.join(__dirname, 'cluster-scale-build.sh')], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, 'summary') },
+  });
+  const original = path.join(pkg, 'reconciler_test.go');
+  fs.writeFileSync(original, 'package reconciler\nvar _ = BrokenBaseline\n');
+  const broken = build();
+  assert.match(broken.stderr, /undefined: BrokenBaseline/);
+  assert.notEqual(broken.status, 0);
+  assert.equal(fs.existsSync(path.join(dir, 'profiles/base-incompatible')), false);
+
+  fs.writeFileSync(original, 'package reconciler\n');
+  const incompatible = build();
+  assert.equal(incompatible.status, 0, incompatible.stderr);
+  assert.match(incompatible.stdout, /undefined: HeadOnlyAPI/);
+  assert.equal(report(path.join(dir, 'profiles')), null);
 });
 
 test('only an explicit incompatible baseline skips reporting without clearing a previous result', async t => {
