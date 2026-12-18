@@ -6,9 +6,11 @@
 # closes. New comparisons use Projections' pull-request artifacts, which expire
 # after seven days; its shared snapshot branch is still cleaned up here.
 #
-# GitHub skips pull_request workflows for a PR with merge conflicts, closing
-# included, so a weekly (or manual) sweep removes the previews of every PR
-# that is no longer open.
+# Fork PRs receive a read-only token on pull_request: [closed], and GitHub
+# skips pull_request workflows for a PR with merge conflicts, closing included,
+# so a weekly (or manual) sweep removes the previews of every PR that is no
+# longer open (including fork PRs whose comparison images were published via
+# workflow_run).
 name: Projections preview cleanup
 
 on:
@@ -20,14 +22,14 @@ on:
 
 permissions: {}
 
-# Closing a PR cancels its in-flight Projections comparison before cleanup.
 concurrency:
-  group: projections-pull-request-${{ github.event.pull_request.head.repo.full_name && format('{0}-{1}', github.event.pull_request.head.repo.full_name, github.event.pull_request.head.ref) || 'sweep' }}
-  cancel-in-progress: true
+  group: projections-preview-cleanup-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: false
 
 jobs:
   cleanup:
     name: projections preview cleanup
+    # Fork PR close events receive a read-only GITHUB_TOKEN; the weekly sweep cleans them up.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -56,6 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           # PATH REF: the directories under PATH on REF; none when either is
           # missing (404), and any other API error fails the sweep.
           dirs() {
@@ -67,8 +70,9 @@ jobs:
             fi
             echo "${out}"
           }
-          prs="$(dirs pr gh-pages)"$'\n'"$(dirs pull projections-snapshots)"
-          prs="$(sort -un <<<"${prs}")"
+          pages="$(dirs pr gh-pages)"
+          snapshots="$(dirs pull projections-snapshots)"
+          prs="$(printf '%s\n' "${pages}" "${snapshots}" | sed -nE '/^[1-9][0-9]*$/p' | sort -un)"
           for pr in ${prs}; do
             state="$(gh pr view "${pr}" -R "${GITHUB_REPOSITORY}" --json state --jq .state)"
             if [[ "${state}" != OPEN ]]; then

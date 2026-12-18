@@ -13,57 +13,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: projections-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: projections-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PROJECTIONS_VERSION: v0.8.0
 
 jobs:
-  pull-request:
-    if: github.event_name == 'pull_request'
-    name: Projections
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: api/go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            api/go.sum
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: v4.3.1
-      - name: Project pull request
-        id: project
-        uses: githubnext/projections@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
-        with:
-          version: v0.8.0
-          trust: true
-          fail-on-error: true
-          enforce: true
-          attest: false
-          sarif: false
-          snapshots: go-dependencies, code-statistics
-          max-width: 1200
-          summary: true
-          retention-days: 7
-      - name: Test API module dependency rules
-        env:
-          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
-        run: '"$PROJECTIONS_CLI" check -p api-go-dependencies --no-render --trust'
-
-  main:
-    if: github.event_name == 'push'
+  projections:
     name: Projections
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
       artifact-id: ${{ steps.project.outputs.artifact-id }}
+      sarif-uploaded: ${{ steps.upload-sarif-artifact.outputs.artifact-id != '' }}
     permissions:
       contents: read
     steps:
@@ -80,27 +43,56 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.1
-      - name: Project main
+      - name: Extract and enforce projections
         id: project
         uses: githubnext/projections@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
         with:
-          version: v0.8.0
+          version: ${{ env.PROJECTIONS_VERSION }}
           trust: true
           fail-on-error: true
           enforce: true
           attest: false
           sarif: false
-          snapshots: go-dependencies, code-statistics
-          max-width: 1200
           summary: true
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 0 }}
       - name: Test API module dependency rules
+        if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' }}
         env:
           PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
-        run: '"$PROJECTIONS_CLI" check -p api-go-dependencies --no-render --trust'
+        run: '"$PROJECTIONS_CLI" check -p api-go-dependencies --no-render'
+      - name: Verify SARIF generation from the saved extraction
+        id: sarif
+        if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' && steps.project.outputs.directory != '' }}
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
+          SARIF_FILE: ${{ runner.temp }}/projections.sarif
+        run: |
+          set -euo pipefail
+          extraction="${ARTIFACT_DIR}/projections/api-go-dependencies.json"
+          test -s "${extraction}"
+          status=0
+          "${PROJECTIONS_CLI}" enforce -p api-go-dependencies \
+            --from "${extraction}" --sarif "${SARIF_FILE}" || status=$?
+          if ((status != 0 && status != 1)); then
+            exit "${status}"
+          fi
+          jq -e '.version == "2.1.0" and (.runs | length > 0)' "${SARIF_FILE}" >/dev/null
+          echo "ready=true" >> "${GITHUB_OUTPUT}"
+          exit "${status}"
+      - name: Upload SARIF artifact for main report
+        id: upload-sarif-artifact
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.sarif.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: projections-sarif
+          path: ${{ runner.temp }}/projections.sarif
+          retention-days: 1
+          if-no-files-found: error
 
   report-main:
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.main.outputs['artifact-id'] != '' }}
-    needs: main
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.projections.outputs['artifact-id'] != '' }}
+    needs: projections
     name: Projections report
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -117,60 +109,56 @@ jobs:
         with:
           name: projections
           path: ${{ runner.temp }}/projection-artifact
-      - name: Install verified Projections CLI
+      - name: Download saved SARIF
+        if: ${{ needs.projections.outputs['sarif-uploaded'] == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: projections-sarif
+          path: ${{ runner.temp }}/projection-sarif
+      - name: Validate saved Projections artifact manifest
         env:
-          INSTALL_DIR: ${{ runner.temp }}/projections-cli
-        run: |
-          set -euo pipefail
-          mkdir -p "${INSTALL_DIR}"
-          asset=gh-projections-linux-amd64
-          repository=https://github.com/githubnext/projections
-          tag=v0.8.0
-          release="${repository}/releases/download/${tag}"
-          for file in "${asset}" "${asset}.sha256" "${asset}.sigstore.json"; do
-            curl --fail --silent --show-error --location "${release}/${file}" --output "${INSTALL_DIR}/${file}"
-          done
-          cd "${INSTALL_DIR}"
-          sha256sum --check "${asset}.sha256"
-          gh attestation verify "${asset}" --hostname github.com --repo githubnext/projections \
-            --bundle "${asset}.sigstore.json" --source-ref "refs/tags/${tag}" \
-            --cert-identity "${repository}/.github/workflows/release-approval.yml@refs/tags/${tag}" \
-            --format json > verified.json
-          jq -e 'length > 0 and all(.[]; .verificationResult.signature.certificate.sourceRepositoryIdentifier == "1457238537")' verified.json
-          install -m 755 "${asset}" "${INSTALL_DIR}/projections"
-      - name: Verify the saved API dependency rules and create SARIF
-        id: verify
-        continue-on-error: true
-        env:
-          PROJECTIONS_CLI: ${{ runner.temp }}/projections-cli/projections
           ARTIFACT_DIR: ${{ runner.temp }}/projection-artifact
-          SARIF_FILE: ${{ runner.temp }}/projections.sarif
           EXPECTED_RUN_ID: ${{ github.run_id }}
           EXPECTED_SHA: ${{ github.sha }}
           EXPECTED_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          manifest="${ARTIFACT_DIR}/projections.artifact.json"
           jq -e --arg run "${EXPECTED_RUN_ID}" --arg sha "${EXPECTED_SHA}" --arg repository "${EXPECTED_REPOSITORY}" '
-            .format == "projections.artifact" and .trust == true and
-            .subject.kind == "push" and .subject.revision == $sha and
+            .format == "projections.artifact" and
+            .version == 1 and
+            .trust == true and
+            .subject.kind == "push" and
+            .subject.ref == "refs/heads/main" and
+            .subject.revision == $sha and
             (.run.id | tostring) == $run and
             "\(.repository.owner)/\(.repository.name)" == $repository and
-            any(.projections[]; .id == "api-go-dependencies" and
-              .path == "projections/api-go-dependencies.json" and .status == "extracted")
-          ' \
-            "${ARTIFACT_DIR}/projections.artifact.json" > /dev/null
-          "${PROJECTIONS_CLI}" enforce -p api-go-dependencies \
-            --from "${ARTIFACT_DIR}/projections/api-go-dependencies.json" --sarif "${SARIF_FILE}"
-      - name: Upload projection findings
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
-        with:
-          sarif_file: ${{ runner.temp }}/projections.sarif
-          category: projections
+            (.projections | length) > 0 and
+            any(.projections[]; .status == "extracted") and
+            all(.projections[] | select(.status == "extracted");
+              (.path | test("^projections/[A-Za-z0-9][A-Za-z0-9._-]*\\.json$")) and
+              (.sha256 | test("^[0-9a-f]{64}$")) and
+              (if (.verification | type) == "object" and (.verification | has("path")) then
+                (.verification.path | test("^verifications/[A-Za-z0-9][A-Za-z0-9._-]*\\.json$")) and
+                (.verification.sha256 | test("^[0-9a-f]{64}$"))
+              else true end))
+          ' "${manifest}" > /dev/null
+          cd "${ARTIFACT_DIR}"
+          jq -r '
+            .projections[]
+            | select(.status == "extracted")
+            | "\(.sha256)  \(.path)",
+              (if (.verification | type) == "object" and (.verification | has("path"))
+               then "\(.verification.sha256)  \(.verification.path)"
+               else empty end)
+          ' "${manifest}" | sha256sum --check -
       - name: Attest the Projections artifact manifest
-        if: ${{ always() && steps.verify.outcome != 'skipped' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/projection-artifact/projections.artifact.json
-      - name: Fail when saved projection rules do not pass
-        if: steps.verify.outcome == 'failure'
-        run: exit 1
+      - name: Upload projection findings
+        if: ${{ needs.projections.outputs['sarif-uploaded'] == 'true' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/projection-sarif/projections.sarif
+          category: projections
