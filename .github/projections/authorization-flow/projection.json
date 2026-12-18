@@ -2,11 +2,19 @@
   "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
   "id": "authorization-flow",
   "title": "Authorization webhook request flow",
-  "description": "Gin webhook handlers and their calls into session, cluster, policy and identity checks.",
+  "description": "Gin webhook handlers and their calls into session, escalation, cluster, policy, identity and audit code.",
   "extractor": "go-request-flows",
   "renderer": "architecture",
   "inputs": {
-    "patterns": ["./pkg/webhook", "./pkg/breakglass", "./pkg/cluster", "./pkg/policy", "./pkg/config"]
+    "patterns": [
+      "./pkg/webhook",
+      "./pkg/breakglass",
+      "./pkg/breakglass/escalation",
+      "./pkg/cluster",
+      "./pkg/policy",
+      "./pkg/config",
+      "./pkg/audit"
+    ]
   },
   "execution": {
     "timeoutMs": 600000,

@@ -20,7 +20,8 @@ artifact retention.
 In the same read-only job:
 
 - `authorization-flow` uses `go-request-flows` for the Gin webhook and its
-  calls into the session, cluster, policy and configuration packages. The
+  calls into the session, escalation, cluster, policy, configuration and audit
+  packages. The route is relative to the API mount point. The
   architecture diagram is a static comparison, not a runtime trace. It can
   include multiple interface implementations and stops at the package filter.
 - After extraction, `node --test .github/scripts/projections-pr-comment.test.mjs`
@@ -59,7 +60,10 @@ After a non-cancelled `Projections` workflow run completes, the
    from the default branch with read access to contents and Actions and
    write access to PR comments. Upstream v0.8.0 shows rule details in the
    extraction summary and annotations, not in the comparison comment.
-   This job checks the run, PR, base, head, manifest and verification hashes.
+   This job checks the run, PR, head, manifest and verification hashes.
+   It matches the comparison against the merge commit's first parent from
+   GitHub, so a later push to `main` does not suppress a matching result.
+   Without a completed comparison, the PR base must still be current.
    It appends rule IDs, outcomes, selection counts and a link to the full
    summary, never arbitrary diagnostics. It preserves the comparison header
    and images. Without a comparison, only warnings and failures get a separate

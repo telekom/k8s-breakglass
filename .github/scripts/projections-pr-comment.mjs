@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { gitHub } from '../../.projections/packages/integrations/github-action/src/github.mjs';
 import { artifactManifest, artifactPath, projectionId, sha256 } from '../../.projections/packages/integrations/github-action/src/lib.mjs';
 import { comparisonMarker, shownState } from '../../.projections/packages/integrations/github-action/src/pull-request/comment.mjs';
-import { manifestProblem } from '../../.projections/packages/integrations/github-action/src/pull-request/lib.mjs';
+import { manifestProblem, mergeParents } from '../../.projections/packages/integrations/github-action/src/pull-request/lib.mjs';
 import { runPullRequest } from '../../.projections/packages/integrations/github-action/src/run-pull-request.mjs';
 import { unzip } from '../../.projections/packages/integrations/github-action/src/zip.mjs';
 
@@ -37,11 +37,11 @@ export function summarize(manifest, files) {
     }
     const report = JSON.parse(bytes);
     if (report.format !== 'projections.verification' || report.projection !== id ||
-        report.enforcement !== enforcement || !Array.isArray(report.results) || !report.results.length) {
+        report.enforcement !== enforcement || !Array.isArray(report.results)) {
       throw new Error('Inconsistent verification document');
     }
     for (const { rule, enforcement: status, selected } of report.results) {
-      if (typeof rule !== 'string' || !projectionId.test(rule) || !['pass', 'warn', 'fail'].includes(status)) {
+      if (typeof rule !== 'string' || !/^[a-z0-9-]+$/.test(rule) || !['pass', 'warn', 'fail'].includes(status)) {
         throw new Error('Invalid structural rule');
       }
       const count = Number.isSafeInteger(selected) && selected >= 0 ? ` (${selected} selected)` : '';
@@ -62,10 +62,19 @@ export async function enrich(client, run, server) {
   const manifest = JSON.parse(files.get(artifactManifest));
   if (manifestProblem(manifest, { kind: 'pull-request', repository: client.repository, run: run.id, head: run.head_sha }) ||
       manifest.run.attempt !== run.run_attempt) return;
-  const { number, head, base } = manifest.subject;
+  const { number, head, revision } = manifest.subject;
   const { pull } = await runPullRequest(client.request, run, number);
-  if (pull?.state !== 'open' || pull.head.sha !== head || pull.base.sha !== base ||
+  if (pull?.state !== 'open' || pull.head.sha !== head ||
       pull.base.repo.full_name !== client.repository || pull.head.ref !== run.head_branch) return;
+  // Match the upstream comparison's merge parent even if main moved during extraction.
+  let base;
+  try {
+    base = mergeParents(await client.request(`/commits/${revision}`), head);
+  } catch (error) {
+    if ([404, 422].includes(error.status)) return;
+    throw error;
+  }
+  if (!base || base !== manifest.subject.base) return;
   const { lines, issues } = summarize(manifest, files);
   const route = `/issues/${number}/comments`;
   const bots = (await client.list(route)).filter(c => c.user?.login === 'github-actions[bot]');
@@ -73,7 +82,8 @@ export async function enrich(client, run, server) {
   const fallback = bots.find(c => c.body.startsWith(standalone));
   const remove = c => client.request(`/issues/comments/${c.id}`, { method: 'DELETE' });
   const state = shownState(comparison?.body);
-  if (comparison && (state?.head !== head || (state.base !== 'missing' && state.base !== base))) return;
+  if (comparison && state?.head !== head) return;
+  if ((state?.base === 'missing' || !comparison ? pull.base.sha : state.base) !== base) return;
   if (comparison || issues) {
     const current = comparison ?? fallback;
     const original = comparison?.body.split(marker)[0] ?? `${standalone}\n### Projections for \`${head.slice(0, 8)}\``;

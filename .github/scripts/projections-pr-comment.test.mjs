@@ -39,6 +39,7 @@ function fixture(t) {
     async request(route, options) {
       if (route.startsWith('/pulls?')) return [pull];
       if (route === '/pulls/5') return pull;
+      if (route === `/commits/${'c'.repeat(40)}`) return { parents: [{ sha: base }, { sha: head }] };
       if (route === '/actions/runs/42') return run;
       writes.push([options.method, route, options.body && JSON.parse(options.body).body]);
     },
@@ -63,7 +64,8 @@ function fixture(t) {
 }
 
 test('base push enriches only the compared fork PR and preserves upstream images and state on retries', async t => {
-  const { comments, writes, execute } = fixture(t);
+  const { comments, writes, execute, pull } = fixture(t);
+  pull.base.sha = 'd'.repeat(40);
   comments.push({ user: bot, body: comparison, id: 1 }, { user: bot, body: legacy, id: 2 }, { user: { login: 'other' }, body: legacy, id: 3 });
   await execute({ event: 'push', workflow_id: 7 });
   assert.deepEqual(writes.map(w => w.slice(0, 2)), [['PATCH', '/issues/comments/1'], ['DELETE', '/issues/comments/2']]);
@@ -97,9 +99,11 @@ test('ignore mismatched PRs, superseded comparisons and stale runs; reject alter
   await execute();
   save();
   await execute({ ...run, run_attempt: 2 });
-  pull.base.sha = head;
+  pull.head.sha = base;
   await execute();
-  pull.base.sha = base;
+  pull.head.sha = head;
+  comments[0].body = comparison.replace(base, head);
+  await execute();
   comments[0].body = comparison.replace(head, base);
   await execute();
   writeFileSync(join(dir, 'verifications/deps.json'), '{}');
