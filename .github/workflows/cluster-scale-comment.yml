@@ -12,6 +12,9 @@ permissions:
   actions: read
   pull-requests: write
 
+concurrency:
+  group: cluster-scale-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+
 jobs:
   report:
     if: >-
@@ -19,6 +22,7 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.path == '.github/workflows/cluster-scale.yml'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

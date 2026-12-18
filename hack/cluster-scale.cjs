@@ -10,6 +10,8 @@ const metrics = [
   ['heapBytes', 'Live heap', MiB, 'MiB', 8],
   ['allocated', 'Allocated', MiB, 'MiB', 32],
   ['cpuUsec', 'CPU', 1e6, 's', 0.25],
+  ['lookupUsec', 'Lookup wall time', 1e6, 's', 0.25],
+  ['secretGETs', 'Lookup Secret GETs', 1, 'requests', 50],
 ];
 
 // The privileged reporter must never interpolate PR-supplied strings.
@@ -23,7 +25,9 @@ function compare(base, head) {
       samples.forEach((sample, wave) => {
         if (sample.clusters !== size * wave) throw Error('Mismatched workloads');
         for (const [key] of metrics) {
-          if (!Number.isSafeInteger(sample[key]) || sample[key] <= 0) throw Error('Invalid sample');
+          const min = key === 'secretGETs' || (key === 'lookupUsec' && wave === 0) ? 0 : 1;
+          if (!Number.isSafeInteger(sample[key]) || sample[key] < min) throw Error('Invalid sample');
+          if (wave && key !== 'heapBytes' && sample[key] < samples[wave - 1][key]) throw Error('Counter decreased');
         }
       });
     }
@@ -42,14 +46,15 @@ function compare(base, head) {
     }).sort((a, b) => a - b)[1];
     const before = median(base);
     const after = median(head);
-    if (before <= 0 || after <= 0) throw Error('Invalid measurement');
+    if (key !== 'secretGETs' && (before <= 0 || after <= 0)) throw Error('Invalid measurement');
     const delta = after - before;
     const flag = Math.abs(delta) >= floor && Math.abs(delta) >= before * 0.15;
     significant ||= flag;
-    const change = `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
-    lines.push(`| ${label} (${unit}) | ${before.toFixed(2)} | ${after.toFixed(2)} | ${flag ? `**${change}**` : change} |`);
+    const change = before === 0 ? (after ? `+${after}` : '0') : `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
+    const places = key === 'secretGETs' ? 0 : 2;
+    lines.push(`| ${label} (${unit}) | ${before.toFixed(places)} | ${after.toFixed(places)} | ${flag ? `**${change}**` : change} |`);
   }
-  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated or ≥0.25 s CPU. Manager test process only, not full pod usage.');
+  lines.push('', `Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time or ≥50 GETs (absolute only from zero). Manager process only; ${size * 6} serial lookups, not full pod usage.`);
   return { significant, body: lines.join('\n') };
 }
 

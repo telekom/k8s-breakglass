@@ -8,16 +8,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
@@ -94,6 +98,15 @@ func TestClusterWaves(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
 	cfg.QPS, cfg.Burst = 200, 400
+	var secretGETs atomic.Int64
+	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return promhttp.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/namespaces/default/secrets/") {
+				secretGETs.Add(1)
+			}
+			return next.RoundTrip(req)
+		})
+	})
 	scheme := k8sruntime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
@@ -112,20 +125,32 @@ func TestClusterWaves(t *testing.T) {
 	require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
 
 	type sample struct {
-		Clusters  int    `json:"clusters"`
-		PeakKiB   int64  `json:"peakKiB"`
-		HeapBytes uint64 `json:"heapBytes"`
-		Allocated uint64 `json:"allocated"`
-		CPUUsec   int64  `json:"cpuUsec"`
+		Clusters   int    `json:"clusters"`
+		PeakKiB    int64  `json:"peakKiB"`
+		HeapBytes  uint64 `json:"heapBytes"`
+		Allocated  uint64 `json:"allocated"`
+		CPUUsec    int64  `json:"cpuUsec"`
+		SecretGETs int64  `json:"secretGETs"`
+		LookupUsec int64  `json:"lookupUsec"`
 	}
 	var samples []sample
+	var lookupGETs int64
+	var lookupTime time.Duration
 	record := func(count int) {
 		runtime.GC()
 		var mem runtime.MemStats
 		runtime.ReadMemStats(&mem)
 		var usage syscall.Rusage
 		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
-		s := sample{count, usage.Maxrss, mem.HeapAlloc, mem.TotalAlloc, (usage.Utime.Nano() + usage.Stime.Nano()) / 1000}
+		s := sample{
+			Clusters:   count,
+			PeakKiB:    usage.Maxrss,
+			HeapBytes:  mem.HeapAlloc,
+			Allocated:  mem.TotalAlloc,
+			CPUUsec:    (usage.Utime.Nano() + usage.Stime.Nano()) / 1000,
+			SecretGETs: lookupGETs,
+			LookupUsec: lookupTime.Microseconds(),
+		}
 		samples = append(samples, s)
 		t.Logf("%+v", s)
 	}
@@ -146,12 +171,17 @@ func TestClusterWaves(t *testing.T) {
 			return hub.Get(ctx, last, &breakglassv1alpha1.ClusterConfig{}) == nil &&
 				hub.Get(ctx, last, &corev1.Secret{}) == nil
 		}, 10*time.Second, 20*time.Millisecond)
+		// Exclude the readiness poll above and the seed process from lookup costs.
+		before := secretGETs.Load()
+		start := time.Now()
 		for i := range count {
 			name := fmt.Sprintf("spoke-%d", i)
 			target, err := provider.GetRESTConfig(ctx, name)
 			require.NoError(t, err)
 			require.Equal(t, "https://"+name+".invalid", target.Host)
 		}
+		lookupTime += time.Since(start)
+		lookupGETs += secretGETs.Load() - before
 		record(count)
 	}
 	heap, err := os.Create(filepath.Join(dir, "heap.pprof"))

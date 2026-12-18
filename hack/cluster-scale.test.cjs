@@ -9,6 +9,7 @@ function trials(...peaks) {
   return peaks.map(peak => [0, 100, 200, 300].map(clusters => ({
     clusters, peakKiB: peak * 1024, heapBytes: 20 * 1024 ** 2,
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
+    secretGETs: 0, lookupUsec: clusters * 1000,
   })));
 }
 
@@ -41,6 +42,21 @@ test('reject partial, incomparable and non-numeric artifact data', () => {
   head[0][2].clusters = 200;
   head[1][3].heapBytes = '@someone';
   assert.throws(() => compare(base, head));
+});
+
+test('report direct reads from a cached baseline and slower lookups without dividing by zero', () => {
+  const head = trials(100, 100, 100);
+  for (const samples of head) {
+    for (const s of samples) s.secretGETs = s.clusters;
+  }
+  const result = compare(base, head);
+  assert.equal(result.significant, true);
+  assert.match(result.body, /Secret GETs \(requests\) \| 0 \| 300 \| \*\*\+300\*\*/);
+  assert.match(compare(head, base).body, /\*\*-100\.0%\*\*/);
+  for (const samples of head) samples[3].lookupUsec += 300000;
+  assert.match(compare(base, head).body, /Lookup wall time \(s\) \| 0\.30 \| 0\.60 \| \*\*\+100\.0%\*\*/);
+  head[0][3].secretGETs = 1;
+  assert.throws(() => compare(base, head), /Counter decreased/);
 });
 
 test('post only for the current PR, update the bot comment and clear it after recovery', async () => {

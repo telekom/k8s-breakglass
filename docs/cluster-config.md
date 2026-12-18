@@ -37,10 +37,18 @@ and retained-memory summaries and per-wave measurements for seven days.
 
 CI reports the median of three runs for each revision. Peak RSS and live
 heap are measured at the end of wave three, after GC; allocated bytes and CPU
-time are cumulative since cache sync. The separate **Cluster scale comment**
+time are cumulative since cache sync. The workflow also measures total wall
+time and direct hub Secret GET attempts during the three serial lookup loops
+(300 + 600 + 900 = 1,800 lookups by default). Those two counters exclude
+fixture setup, readiness polls and list/watch traffic. The test uses a
+loopback hub with client QPS 200 and burst 400; remote latency and production
+throttling can make direct reads slower.
+
+The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
-32 MiB allocations or 0.25 CPU seconds. It removes that comment when a new
+32 MiB allocations, 0.25 seconds of CPU or lookup time, or 50 Secret GETs.
+For a zero GET baseline only the absolute threshold applies. It removes that comment when a new
 successful comparison is within those thresholds. These are noise filters,
 not a statistical significance test or a merge gate.
 
