@@ -13,6 +13,13 @@ const metrics = [
   ['lookupUsec', 'Lookup wall time', 1e6, 's', 0.25],
   ['secretGETs', 'Lookup Secret GETs', 1, 'requests', 50],
 ];
+const scenarios = [
+  ['allow', 'Warm allow', 1],
+  ['deny', 'No-session deny', 1],
+  ['cold', 'Cold allow', 1],
+  ['keycloak', 'Keycloak allow', 1],
+  ['parallel', 'Keycloak allow', 4],
+];
 
 // The privileged reporter must never interpolate PR-supplied strings.
 function compare(base, head) {
@@ -39,22 +46,42 @@ function compare(base, head) {
     '| --- | ---: | ---: | ---: |',
   ];
   let significant = false;
-  for (const [key, label, divisor, unit, floor] of metrics) {
-    const median = runs => runs.map(samples => {
-      const start = ['allocated', 'cpuUsec'].includes(key) ? samples[0][key] : 0;
-      return samples[3][key] - start;
-    }).sort((a, b) => a - b)[1];
+  function row(label, divisor, unit, floor, value) {
+    const median = runs => runs.map(value).sort((a, b) => a - b)[1];
     const before = median(base);
     const after = median(head);
-    if (key !== 'secretGETs' && (before <= 0 || after <= 0)) throw Error('Invalid measurement');
+    if (unit !== 'requests' && (before <= 0 || after <= 0)) throw Error('Invalid measurement');
     const delta = after - before;
     const flag = Math.abs(delta) >= floor * divisor && BigInt(Math.abs(delta)) * 100n >= BigInt(before) * 15n;
     significant ||= flag;
     const change = before === 0 ? (after ? `+${after}` : '0') : `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
-    const places = key === 'secretGETs' ? 0 : 2;
+    const places = unit === 'requests' ? 0 : 2;
     lines.push(`| ${label} (${unit}) | ${(before / divisor).toFixed(places)} | ${(after / divisor).toFixed(places)} | ${flag ? `**${change}**` : change} |`);
   }
-  lines.push('', `Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time or ≥50 GETs (absolute only from zero). Manager process only; ${size * 6} serial lookups, not full pod usage.`);
+  for (const [key, label, divisor, unit, floor] of metrics) {
+    row(label, divisor, unit, floor, samples => {
+      const start = ['allocated', 'cpuUsec'].includes(key) ? samples[0][key] : 0;
+      return samples[3][key] - start;
+    });
+  }
+  lines.push('', `Manager process only; ${size * 6} serial lookups, not full pod usage.`,
+    '', '### Authorization webhook (100 requests per scenario per trial)',
+    '', '| SAR handler | Base | Head | Change |', '| --- | ---: | ---: | ---: |');
+  for (const [name, label, workers] of scenarios) {
+    const sample = samples => samples[3].authorization?.[name];
+    for (const trial of [...base, ...head]) {
+      const s = sample(trial);
+      if (s?.requests !== 100 || s.workers !== workers ||
+          !Number.isSafeInteger(s.p50Usec) || s.p50Usec <= 0 ||
+          !Number.isSafeInteger(s.p95Usec) || s.p95Usec < s.p50Usec ||
+          !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0) throw Error('Invalid authorization sample');
+    }
+    const prefix = `${label} (${workers} in flight)`;
+    row(`${prefix} p50`, 1000, 'ms', 0.5, trial => sample(trial).p50Usec);
+    row(`${prefix} p95`, 1000, 'ms', 0.5, trial => sample(trial).p95Usec);
+    row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
+  }
+  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency or ≥50 GETs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
   return { significant, body: lines.join('\n') };
 }
 

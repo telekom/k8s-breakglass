@@ -14,10 +14,34 @@ function trials(...peaks) {
     clusters, peakKiB: peak * 1024, heapBytes: 20 * 1024 ** 2,
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
     secretGETs: 0, lookupUsec: clusters * 1000,
+    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel'].map(name =>
+      [name, { requests: 100, workers: name === 'parallel' ? 4 : 1, p50Usec: 1000, p95Usec: 2000, secretGETs: 0 }])) : undefined,
   })));
 }
 
 const base = trials(100, 100, 100);
+test('compare matched SAR latency and GETs independently of manager metrics', () => {
+  const head = trials(100, 100, 100);
+  for (const trial of head) trial[3].authorization.parallel.p95Usec = 2499;
+  assert.equal(compare(base, head).significant, false);
+  head[0][3].authorization.parallel.p95Usec = 2500;
+  head[1][3].authorization.parallel.p95Usec = 9000;
+  const result = compare(base, head);
+  assert.equal(result.significant, true);
+  assert.match(result.body, /Keycloak allow \(4 in flight\) p95 \(ms\) \| 2\.00 \| 2\.50 \| \*\*\+25\.0%\*\*/);
+  for (const trial of head) trial[3].authorization.cold.secretGETs = 100;
+  assert.match(compare(base, head).body, /Cold allow .*Secret GETs .* \*\*\+100\*\*/);
+});
+test('reject missing, malformed and unmatched authorization trials', () => {
+  for (const patch of [{ workers: 4 }, { requests: 99 }, { p50Usec: 2001 }, { p95Usec: 'bad' }, { secretGETs: -1 }]) {
+    const head = trials(100, 100, 100);
+    Object.assign(head[1][3].authorization.allow, patch);
+    assert.throws(() => compare(base, head), /Invalid authorization sample/);
+  }
+  const head = trials(100, 100, 100);
+  delete head[0][3].authorization.deny;
+  assert.throws(() => compare(base, head), /Invalid authorization sample/);
+});
 test('ignore a single outlier, small relative drift and small absolute changes', () => {
   assert.equal(compare(base, trials(110, 110, 300)).significant, false);
   assert.equal(compare(trials(20, 20, 20), trials(25, 25, 25)).significant, false);

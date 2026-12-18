@@ -97,10 +97,33 @@ decisions/s that is 20 GETs/s. A slow GET delays other resolver loads.
 This preserves rotation and deletion checks. The timing excludes external
 Keycloak calls, mutex queueing and other authorization work.
 
+### Authorization request latency
+
+After the wave profiles and isolated configuration loads, CI sends Kubernetes
+SubjectAccessReviews (SARs) through the registered Gin authorization route.
+It measures 100 requests per case: a warm approved session, no-session denial,
+an approved session after evicting the target client before each request,
+and a session with a Keycloak group-based override approval at one and four
+workers. A separate synthetic target uses the disposable hub as its spoke.
+The handler performs real Kubernetes RBAC probes and live session and cluster
+checks. A loopback TLS fixture serves Keycloak; membership is warmed before
+timing, but resolver locking and credential reads are included. The request
+is a `get` of the `default` namespace, not a pod exec or a pod risk evaluation.
+
+CI rejects unexpected HTTP or authorization outcomes. It times the handler
+from dispatch through response generation, excluding request setup, response
+validation, cache eviction and inbound network/TLS. Each trial records
+nearest-rank p50 and p95 latency and the batch's hub Secret GET attempts in
+the final wave's `authorization` object in `samples.json`. The summary and
+PR comment compare medians across three trials, not pooled percentiles.
+Real network latency, API throttling and external identity-provider misses
+can change the result.
+
 The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
-32 MiB allocations, 0.25 seconds of CPU or lookup time, or 50 Secret GETs.
+32 MiB allocations, 0.25 seconds of CPU or lookup time, 0.5 ms of SAR
+latency, or 50 Secret GETs.
 Thresholds use raw integer samples before display conversion or rounding.
 For a zero GET baseline only the absolute threshold applies. Only a run
 matching both the current PR head and the measured base SHA can change

@@ -7,13 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,15 +25,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/breakglass"
+	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
+	"github.com/telekom/k8s-breakglass/pkg/policy"
+	"github.com/telekom/k8s-breakglass/pkg/webhook"
 	"go.uber.org/zap"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -140,6 +150,7 @@ func TestClusterWaves(t *testing.T) {
 	})
 	scheme := k8sruntime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, rbacv1.AddToScheme(scheme))
 	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
 	log := zap.NewNop().Sugar()
 	mgr, err := NewManager(cfg, scheme, "0", false, "", "", "", "0", false, false, "", "", log)
@@ -159,13 +170,14 @@ func TestClusterWaves(t *testing.T) {
 	require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
 
 	type sample struct {
-		Clusters   int    `json:"clusters"`
-		PeakKiB    int64  `json:"peakKiB"`
-		HeapBytes  uint64 `json:"heapBytes"`
-		Allocated  uint64 `json:"allocated"`
-		CPUUsec    int64  `json:"cpuUsec"`
-		SecretGETs int64  `json:"secretGETs"`
-		LookupUsec int64  `json:"lookupUsec"`
+		Clusters      int                            `json:"clusters"`
+		PeakKiB       int64                          `json:"peakKiB"`
+		HeapBytes     uint64                         `json:"heapBytes"`
+		Allocated     uint64                         `json:"allocated"`
+		CPUUsec       int64                          `json:"cpuUsec"`
+		SecretGETs    int64                          `json:"secretGETs"`
+		LookupUsec    int64                          `json:"lookupUsec"`
+		Authorization map[string]authorizationSample `json:"authorization,omitempty"`
 	}
 	var samples []sample
 	var lookupGETs int64
@@ -235,20 +247,33 @@ func TestClusterWaves(t *testing.T) {
 	require.NoError(t, pprof.WriteHeapProfile(heap))
 	require.NoError(t, heap.Close())
 	runtime.KeepAlive(provider)
-	data, err := json.Marshal(samples)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "samples.json"), data, 0o600))
-
-	// Isolate the serialized config load in resolveApproverProvider from the
-	// wave profiles. No group membership or external Keycloak calls are made.
+	var memberships atomic.Int64
+	groups := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/token"):
+			fmt.Fprint(w, `{"access_token":"synthetic","expires_in":300,"token_type":"Bearer"}`)
+		case strings.HasSuffix(r.URL.Path, "/groups/security/members"):
+			memberships.Add(1)
+			fmt.Fprint(w, `[{"id":"reviewer","username":"reviewer","email":"reviewer@example.org"}]`)
+		case strings.HasSuffix(r.URL.Path, "/groups/security"):
+			fmt.Fprint(w, `{"id":"security","name":"security","subGroups":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/groups"):
+			fmt.Fprint(w, `[{"id":"security","name":"security"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer groups.Close()
 	idp := &breakglassv1alpha1.IdentityProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "scale-approver"},
 		Spec: breakglassv1alpha1.IdentityProviderSpec{
 			OIDC:              breakglassv1alpha1.OIDCConfig{Authority: "https://issuer.invalid", ClientID: "test", ExpectedAudience: "test"},
 			GroupSyncProvider: breakglassv1alpha1.GroupSyncProviderKeycloak,
 			Keycloak: &breakglassv1alpha1.KeycloakGroupSync{
-				BaseURL: "https://groups.invalid", Realm: "test", ClientID: "sync",
-				ClientSecretRef: breakglassv1alpha1.SecretKeyReference{Namespace: "default", Name: "scale-approver", Key: "value"},
+				BaseURL: groups.URL, Realm: "test", ClientID: "sync", CacheTTL: "10m",
+				CertificateAuthority: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: groups.Certificate().Raw})),
+				ClientSecretRef:      breakglassv1alpha1.SecretKeyReference{Namespace: "default", Name: "scale-approver", Key: "value"},
 			},
 		},
 	}
@@ -271,4 +296,157 @@ func TestClusterWaves(t *testing.T) {
 		require.Equal(t, "synthetic", loaded.Keycloak.ClientSecret)
 	}
 	t.Logf("Keycloak approver config: 100 warm loads, %d Secret GETs, %s elapsed", secretGETs.Load()-before, time.Since(start))
+
+	samples[3].Authorization = measureAuthorization(t, ctx, environment, mgr, provider, &secretGETs)
+	require.EqualValues(t, 1, memberships.Load(), "the real approver resolver must load and reuse group membership")
+	data, err := json.Marshal(samples)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "samples.json"), data, 0o600))
+}
+
+type authorizationSample struct {
+	Requests   int   `json:"requests"`
+	Workers    int   `json:"workers"`
+	P50Usec    int64 `json:"p50Usec"`
+	P95Usec    int64 `json:"p95Usec"`
+	SecretGETs int64 `json:"secretGETs"`
+}
+
+// Use the disposable API server as the spoke too, so the production RBAC
+// probes and final live reads run without a second cluster or external traffic.
+func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Environment, mgr ctrl.Manager, provider *cluster.ClientProvider, gets *atomic.Int64) map[string]authorizationSample {
+	t.Helper()
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	hub := mgr.GetClient()
+	const target = "scale-rbac"
+	const grant = "scale-readers"
+	probe, err := env.AddUser(envtest.User{Name: target}, nil)
+	require.NoError(t, err)
+	raw, err := probe.KubeConfig()
+	require.NoError(t, err)
+	for _, role := range []struct {
+		name, kind string
+		rules      []rbacv1.PolicyRule
+	}{
+		{target, rbacv1.UserKind, []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"users"}, ResourceNames: []string{breakglass.AuthCheckerUsername}, Verbs: []string{"impersonate"}},
+			{APIGroups: []string{""}, Resources: []string{"groups"}, ResourceNames: []string{grant}, Verbs: []string{"impersonate"}},
+		}},
+		{grant, rbacv1.GroupKind, []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"namespaces"}, ResourceNames: []string{"default"}, Verbs: []string{"get"}},
+		}},
+	} {
+		require.NoError(t, hub.Create(ctx, &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: role.name}, Rules: role.rules,
+		}))
+		require.NoError(t, hub.Create(ctx, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: role.name},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.name},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: role.kind, Name: role.name}},
+		}))
+	}
+	meta := metav1.ObjectMeta{Namespace: "default", Name: target}
+	require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": raw}}))
+	require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.ClusterConfig{
+		ObjectMeta: meta, Spec: breakglassv1alpha1.ClusterConfigSpec{
+			KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: meta.Namespace, Name: target},
+		},
+	}))
+	esc := &breakglassv1alpha1.BreakglassEscalation{
+		ObjectMeta: meta, Spec: breakglassv1alpha1.BreakglassEscalationSpec{
+			Allowed:        breakglassv1alpha1.BreakglassEscalationAllowed{Clusters: []string{target}, Groups: []string{"requesters"}},
+			EscalatedGroup: grant,
+			PodSecurityOverrides: &breakglassv1alpha1.PodSecurityOverrides{
+				Enabled: true, RequireApproval: true, Approvers: &breakglassv1alpha1.PodSecurityApprovers{Groups: []string{"security"}},
+			},
+		},
+	}
+	require.NoError(t, hub.Create(ctx, esc))
+	for _, name := range []string{"session", "keycloak"} {
+		session := &breakglassv1alpha1.BreakglassSession{
+			ObjectMeta: metav1.ObjectMeta{Namespace: meta.Namespace, Name: name},
+			Spec:       breakglassv1alpha1.BreakglassSessionSpec{Cluster: target, User: name + "@example.org", GrantedGroup: grant},
+		}
+		if name == "keycloak" {
+			session.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(esc, breakglassv1alpha1.GroupVersion.WithKind("BreakglassEscalation"))}
+		}
+		require.NoError(t, hub.Create(ctx, session))
+		session.Status = breakglassv1alpha1.BreakglassSessionStatus{
+			State: breakglassv1alpha1.SessionStateApproved, ApprovedAt: metav1.Now(), ExpiresAt: metav1.NewTime(time.Now().Add(time.Hour)),
+			Approvers: []string{"reviewer@example.org"}, ApproverIdentityProviders: []string{"scale-approver"},
+		}
+		require.NoError(t, hub.Status().Update(ctx, session))
+	}
+
+	log := zap.NewNop().Sugar()
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("{}\n"), 0o600))
+	sessions := breakglass.NewSessionManagerWithClientAndReader(hub, mgr.GetAPIReader(), breakglass.WithSessionLogger(log))
+	escalations := escalation.NewEscalationManagerWithClient(hub, nil, escalation.WithLogger(log), escalation.WithConfigLoader(config.NewCachedLoader(configPath, time.Minute)))
+	controller := webhook.NewWebhookController(log, config.Config{}, sessions, escalations, provider, policy.NewEvaluator(hub, log))
+	router := gin.New()
+	base := "/api/" + controller.BasePath()
+	require.NoError(t, controller.Register(router.Group(base, controller.Handlers()...)))
+	results := make(map[string]authorizationSample)
+	for _, scenario := range []struct {
+		name, user string
+		workers    int
+	}{
+		{"allow", "session", 1}, {"deny", "none", 1}, {"cold", "session", 1},
+		{"keycloak", "keycloak", 1}, {"parallel", "keycloak", 4},
+	} {
+		payload, err := json.Marshal(authorizationv1.SubjectAccessReview{
+			TypeMeta: metav1.TypeMeta{APIVersion: authorizationv1.SchemeGroupVersion.String(), Kind: "SubjectAccessReview"},
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User: scenario.user + "@example.org", Groups: []string{"requesters"},
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: "default"},
+			},
+		})
+		require.NoError(t, err)
+		request := func() (int64, error) {
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, base+"/authorize/"+target, bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			start := time.Now()
+			router.ServeHTTP(w, req)
+			elapsed := time.Since(start).Microseconds()
+			var response webhook.SubjectAccessReviewResponse
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil ||
+				response.Kind != "SubjectAccessReview" || response.Status.Allowed != (scenario.name != "deny") ||
+				(!response.Status.Allowed && !strings.Contains(response.Status.Reason, "?search="+target)) ||
+				(response.Status.Allowed && !strings.Contains(response.Status.Reason, "Allowed by RBAC")) {
+				return 0, fmt.Errorf("%s: unexpected SAR response: HTTP %d, %s", scenario.name, w.Code, w.Body.String())
+			}
+			return elapsed, nil
+		}
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			_, err := request()
+			require.NoError(c, err)
+		}, 10*time.Second, 50*time.Millisecond)
+		// Refill the hub client's 400-token burst at 200 QPS between batches.
+		time.Sleep(2 * time.Second)
+		const count = 100
+		var timings [count]int64
+		var errs [count]error
+		before := gets.Load()
+		var wg sync.WaitGroup
+		for worker := range scenario.workers {
+			wg.Go(func() {
+				for i := worker; i < count; i += scenario.workers {
+					if scenario.name == "cold" {
+						provider.Invalidate(meta.Namespace, target)
+					}
+					timings[i], errs[i] = request()
+				}
+			})
+		}
+		wg.Wait()
+		for _, err := range errs {
+			require.NoError(t, err)
+		}
+		slices.Sort(timings[:])
+		results[scenario.name] = authorizationSample{count, scenario.workers, timings[49], timings[94], gets.Load() - before}
+		t.Logf("SAR %s: %+v", scenario.name, results[scenario.name])
+	}
+	return results
 }
