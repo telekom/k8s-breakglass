@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+name: Projections pull request
+
+on:
+  workflow_run:
+    workflows: [Projections]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: projections-pull-request-${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha || format('{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
+  cancel-in-progress: ${{ github.event.workflow_run.event == 'pull_request' }}
+
+jobs:
+  pull-request:
+    uses: githubnext/projections/.github/workflows/pull-request.yml@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    with:
+      snapshots-branch: projections-snapshots
+      retention-days: 7
+      html: true
+      pr-artifacts: true
+      max-width: 1200

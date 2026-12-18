@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -33,6 +34,7 @@ func TestNewManager(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	// Create a test logger
 	log := zap.NewNop().Sugar()
@@ -106,6 +108,7 @@ func TestNewManager_WithMetricsCertificates(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -133,6 +136,7 @@ func TestNewManager_HTTP2Disabled(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 

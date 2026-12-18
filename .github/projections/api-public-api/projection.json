@@ -4,7 +4,7 @@
   "description": "The exported Go API of github.com/telekom/k8s-breakglass/api, each change classified as breaking, additive or compatible by Go apidiff's rules.",
   "extractor": "go-public-api",
   "renderer": "api",
-  "comparator": ".github/projections/api-compatibility.comparator.yaml",
+  "comparator": "api-compatibility",
   "inputs": {
     "module": "api"
   },

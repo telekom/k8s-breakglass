@@ -37,6 +37,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[Node-maintenance runbook](./node-maintenance.md)** - Controller-approved node evidence and bounded repair
 - **[Diagnostic artifact collector](../utils/images/diagnostic-artifact-collector/README.md)** - Crashdump and summary evidence collection
 - **[CI Logs and Artifacts](./ci-logs.md)** - Retrieve CI logs and artifacts with gh CLI
+- **[Projections CI](./projections-ci.md)** - Required architecture projections, pull request comparisons, and trusted reporting
 
 ## Identity & Authentication
 

@@ -1,214 +1,176 @@
 # SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
-#
 # SPDX-License-Identifier: Apache-2.0
 
-# Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
-# projections defined in .github/projections/ from the PR merge commit, writes
-# a job summary and uploads the projections as the `projections` artifact.
-# Built-in extractors and renderers only. Trust is on: go-public-api
-# type-checks the api module with the Go toolchain and helm-rendered runs
-# `helm template`, so PR code runs. That grants nothing new: the write-token
-# job runs only for same-repository PRs, whose authors can edit this workflow
-# anyway, and fork and Dependabot PRs get a read-only token, as in ci.yml. The
-# token reaches only the action's install, snapshot-commit and comment steps
-# and this workflow's preview publish and link steps, never the extractors or
-# the HTML build.
-#
-# Same-repository PRs that Dependabot neither opened nor triggered run the
-# `projections` job: it also renders light and dark PNG snapshots, commits
-# them under pull/<number>/ on the projections-snapshots branch and posts the
-# summary with those images as one sticky PR comment (edited on later runs).
-# It also builds self-contained interactive HTML pages of the commit and of
-# the change, uploads them (`projections-html` artifact), publishes them as a
-# per-PR preview at https://<owner>.github.io/<repo>/pr/<number>/ (gh-pages,
-# see .github/scripts/projections-pages.sh) and links both from the comment.
-# Only that job gets write access. Fork and Dependabot PRs run
-# `projections-summary` with a read-only token: summary and artifact only.
-#
-# projections-snapshots only grows (the action never prunes it). Deleting the
-# branch resets it; the next PR run recreates it, and older comments then lose
-# their images. projections-preview-cleanup.yml removes a closed PR's
-# pr/<number>/ from gh-pages and pull/<number>/ from projections-snapshots.
-#
-# Allowed to fail: continue-on-error keeps the workflow run green and
-# ci-gate.yml ignores this workflow's runs and the check runs whose name starts
-# with "projections (experimental". To remove the experiment, delete this file,
-# projections-preview-cleanup.yml, .github/scripts/projections-pages.sh,
-# .github/projections/ and the projections-snapshots branch, empty gh-pages,
-# and drop both exclusions from ci-gate.yml.
-name: Projections (experimental)
+name: Projections
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
-  group: projections-${{ github.event.pull_request.number }}
+  group: projections-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  projections:
-    if: >-
-      ${{ github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.login != 'dependabot[bot]'
-      && github.actor != 'dependabot[bot]' }}
-    name: projections (experimental)
+  pull-request:
+    if: github.event_name == 'pull_request'
+    name: Projections
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 15
-    permissions:
-      contents: write # snapshots-branch: the PNGs the comment embeds
-      pull-requests: write # comment
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2 # the merge commit's parents, for compare HEAD^1..HEAD
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: api/go.mod
-          cache: false
-
-      - name: Project the merge commit
-        id: project
-        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
-        with:
-          # Referenced by SHA, the action would install the latest CLI release;
-          # keep this in sync with the version above.
-          version: v0.4.0
-          trust: true
-          fail-on-error: true
-          comment: true
-          snapshots: go-dependencies, code-statistics
-          # Best effort: two PRs committing at once race; the loser's comment
-          # links the snapshots artifact instead of showing the images.
-          snapshots-branch: projections-snapshots
-
-      # Self-contained interactive pages (open offline; no network, sandboxed
-      # renderers): <id>.html shows the merge commit, <id>.compare.html the PR's
-      # change against the base branch. Only projections the PR changes, or that
-      # the base lacks, get pages, which keeps each Pages preview small. No
-      # token is in this step's environment.
-      - name: Build interactive HTML pages
-        env:
-          DOCUMENTS: ${{ steps.project.outputs.directory }}/projections
-        run: |
-          set -euo pipefail
-          # ponytail: the action exposes no CLI path output; this is where its
-          # install step puts the binary. Breaks if upstream moves it.
-          cli="${RUNNER_TEMP}/projections-cli/bin/projections"
-          out="${RUNNER_TEMP}/projections-html"
-          mkdir -p "${out}"
-          for document in "${DOCUMENTS}"/*.json; do
-            # Beside each extraction: <id>.verification.json, its rules' result.
-            jq -e '.format == "projections.extraction"' "${document}" >/dev/null || continue
-            id="$(basename "${document}" .json)"
-            # The base commit's definition applies, so a PR can't redefine how
-            # its own change is shown; a projection the base lacks has no
-            # compare page.
-            comparison="${RUNNER_TEMP}/${id}.comparison.json"
-            if "${cli}" compare HEAD^1..HEAD -p "${id}" --trust --output "${comparison}" \
-              --html "${out}/${id}.compare.html"; then
-              if jq -e '.comparison.steps | length == 0' "${comparison}" >/dev/null; then
-                rm -f "${out}/${id}.compare.html"
-                echo "${id}: unchanged, no pages"
-                continue
-              fi
-            else
-              echo "::warning title=Projection ${id}::No compare page; the base commit may not define it"
-            fi
-            "${cli}" show --from "${document}" --html "${out}/${id}.html" >/dev/null
-          done
-          ls -l "${out}"
-
-      - name: Upload interactive HTML pages
-        id: html
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: projections-html
-          path: ${{ runner.temp }}/projections-html
-          if-no-files-found: warn # no projection changed
-
-      # Per-PR preview on GitHub Pages (served from gh-pages): replaces only
-      # pr/<number>/ and regenerates the root index of open previews; see the
-      # script. projections-preview-cleanup.yml removes it when the PR closes.
-      - name: Publish the HTML pages as a PR preview
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: .github/scripts/projections-pages.sh publish "${PR}" "${RUNNER_TEMP}/projections-html"
-
-      - name: Link the HTML pages from the summary and the comment
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          URL: ${{ steps.html.outputs.artifact-url }}
-        run: |
-          set -euo pipefail
-          preview="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/pr/${PR}/"
-          if [[ -n "${URL}" ]]; then
-            line="**Interactive views:** [open in the browser](${preview}), or download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change); they work offline."
-          else
-            # The upload skips an empty folder, so there is no artifact.
-            line="**Interactive views:** none, this PR changes no projection."
-          fi
-          echo "${line}" >>"${GITHUB_STEP_SUMMARY}"
-          # The action rewrites its sticky comment on every run; append the line after it.
-          id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-            --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- projections:sticky-comment -->"))) | .id' | head -n 1)"
-          if [[ -z "${id}" ]]; then
-            echo "::warning title=Projections (experimental)::No projections comment to link the HTML pages from"
-            exit 0
-          fi
-          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --jq .body |
-            jq -Rs --arg line "${line}" '{body: (rtrimstr("\n") + "\n\n" + $line)}' |
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --input - >/dev/null
-
-      - name: Report failure without blocking
-        if: failure()
-        run: |
-          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
-          echo "::warning title=Projections (experimental)::${msg}"
-          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"
-
-  projections-summary:
-    if: >-
-      ${{ !(github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.login != 'dependabot[bot]'
-      && github.actor != 'dependabot[bot]') }}
-    name: projections (experimental, summary only)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: api/go.mod
-          cache: false
-
-      - name: Project the merge commit
-        uses: githubnext/projections@b51f670997b375db50d1e1253d02aa03e5f72b9f # v0.4.0
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            api/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v0.4.0 # keep in sync with the projections job
+          version: v4.3.1
+      - name: Project pull request
+        id: project
+        uses: githubnext/projections@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+        with:
+          version: v0.8.0
           trust: true
           fail-on-error: true
+          enforce: true
+          attest: false
+          sarif: false
+          snapshots: go-dependencies, code-statistics
+          max-width: 1200
+          summary: true
+          retention-days: 7
+      - name: Test API module dependency rules
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+        run: '"$PROJECTIONS_CLI" check -p api-go-dependencies --no-render --trust'
 
-      - name: Report failure without blocking
-        if: failure()
+  main:
+    if: github.event_name == 'push'
+    name: Projections
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.project.outputs.artifact-id }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: api/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            api/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.1
+      - name: Project main
+        id: project
+        uses: githubnext/projections@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+        with:
+          version: v0.8.0
+          trust: true
+          fail-on-error: true
+          enforce: true
+          attest: false
+          sarif: false
+          snapshots: go-dependencies, code-statistics
+          max-width: 1200
+          summary: true
+      - name: Test API module dependency rules
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+        run: '"$PROJECTIONS_CLI" check -p api-go-dependencies --no-render --trust'
+
+  report-main:
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.main.outputs['artifact-id'] != '' }}
+    needs: main
+    name: Projections report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: projections
+          path: ${{ runner.temp }}/projection-artifact
+      - name: Install verified Projections CLI
+        env:
+          INSTALL_DIR: ${{ runner.temp }}/projections-cli
         run: |
-          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
-          echo "::warning title=Projections (experimental)::${msg}"
-          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"
+          set -euo pipefail
+          mkdir -p "${INSTALL_DIR}"
+          asset=gh-projections-linux-amd64
+          repository=https://github.com/githubnext/projections
+          tag=v0.8.0
+          release="${repository}/releases/download/${tag}"
+          for file in "${asset}" "${asset}.sha256" "${asset}.sigstore.json"; do
+            curl --fail --silent --show-error --location "${release}/${file}" --output "${INSTALL_DIR}/${file}"
+          done
+          cd "${INSTALL_DIR}"
+          sha256sum --check "${asset}.sha256"
+          gh attestation verify "${asset}" --hostname github.com --repo githubnext/projections \
+            --bundle "${asset}.sigstore.json" --source-ref "refs/tags/${tag}" \
+            --cert-identity "${repository}/.github/workflows/release-approval.yml@refs/tags/${tag}" \
+            --format json > verified.json
+          jq -e 'length > 0 and all(.[]; .verificationResult.signature.certificate.sourceRepositoryIdentifier == "1457238537")' verified.json
+          install -m 755 "${asset}" "${INSTALL_DIR}/projections"
+      - name: Verify the saved API dependency rules and create SARIF
+        id: verify
+        continue-on-error: true
+        env:
+          PROJECTIONS_CLI: ${{ runner.temp }}/projections-cli/projections
+          ARTIFACT_DIR: ${{ runner.temp }}/projection-artifact
+          SARIF_FILE: ${{ runner.temp }}/projections.sarif
+          EXPECTED_RUN_ID: ${{ github.run_id }}
+          EXPECTED_SHA: ${{ github.sha }}
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          jq -e --arg run "${EXPECTED_RUN_ID}" --arg sha "${EXPECTED_SHA}" --arg repository "${EXPECTED_REPOSITORY}" '
+            .format == "projections.artifact" and .trust == true and
+            .subject.kind == "push" and .subject.revision == $sha and
+            (.run.id | tostring) == $run and
+            "\(.repository.owner)/\(.repository.name)" == $repository and
+            any(.projections[]; .id == "api-go-dependencies" and
+              .path == "projections/api-go-dependencies.json" and .status == "extracted")
+          ' \
+            "${ARTIFACT_DIR}/projections.artifact.json" > /dev/null
+          "${PROJECTIONS_CLI}" enforce -p api-go-dependencies \
+            --from "${ARTIFACT_DIR}/projections/api-go-dependencies.json" --sarif "${SARIF_FILE}"
+      - name: Upload projection findings
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/projections.sarif
+          category: projections
+      - name: Attest the Projections artifact manifest
+        if: ${{ always() && steps.verify.outcome != 'skipped' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/projection-artifact/projections.artifact.json
+      - name: Fail when saved projection rules do not pass
+        if: steps.verify.outcome == 'failure'
+        run: exit 1

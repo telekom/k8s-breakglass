@@ -2,9 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Removes a closed PR's projections previews (see projections.yml): pr/<number>/
-# on gh-pages, with the root index regenerated, and pull/<number>/ on
-# projections-snapshots. Only same-repository PRs publish previews.
+# Removes legacy Pages previews and the per-PR snapshot directory when a PR
+# closes. New comparisons use Projections' pull-request artifacts, which expire
+# after seven days; its shared snapshot branch is still cleaned up here.
 #
 # GitHub skips pull_request workflows for a PR with merge conflicts, closing
 # included, so a weekly (or manual) sweep removes the previews of every PR
@@ -20,17 +20,14 @@ on:
 
 permissions: {}
 
-# The publisher's group: closing the PR cancels an in-flight projections run,
-# so it can't recreate the previews after they are removed.
+# Closing a PR cancels its in-flight Projections comparison before cleanup.
 concurrency:
-  group: projections-${{ github.event.pull_request.number || 'sweep' }}
+  group: projections-pull-request-${{ github.event.pull_request.head.repo.full_name && format('{0}-{1}', github.event.pull_request.head.repo.full_name, github.event.pull_request.head.ref) || 'sweep' }}
   cancel-in-progress: true
 
 jobs:
   cleanup:
-    # ci-gate.yml skips "projections (experimental" checks: a failed or
-    # cancelled cleanup must not block a reopened PR.
-    name: projections (experimental, preview cleanup)
+    name: projections preview cleanup
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
