@@ -257,6 +257,7 @@ func TestNewManager_MetricsServerOptions(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -319,6 +320,7 @@ func TestNewManager_LeaderElectionValidation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -394,6 +396,7 @@ func TestNewManager_ProbeAddressConfigurations(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -436,12 +439,13 @@ func TestNewManager_ProbeAddressConfigurations(t *testing.T) {
 func TestNewManager_SchemeVariations(t *testing.T) {
 	log := zap.NewNop().Sugar()
 
-	t.Run("empty scheme", func(t *testing.T) {
-		emptyScheme := runtime.NewScheme()
+	t.Run("core scheme without breakglass types", func(t *testing.T) {
+		coreScheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(coreScheme))
 
 		mgr, err := NewManager(
 			&rest.Config{Host: "https://localhost:6443"},
-			emptyScheme,
+			coreScheme,
 			"0",
 			false,
 			"", "", "",
@@ -451,7 +455,7 @@ func TestNewManager_SchemeVariations(t *testing.T) {
 			log,
 		)
 
-		// Manager creation should still succeed with empty scheme
+		// The manager needs core Secret types but not the Breakglass CRDs.
 		assert.NoError(t, err)
 		assert.NotNil(t, mgr)
 	})
