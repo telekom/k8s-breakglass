@@ -62,7 +62,8 @@ After a non-cancelled `Projections` workflow run completes, the
    extraction summary and annotations, not in the comparison comment.
    This job checks the run, PR, head, manifest and verification hashes.
    It matches the comparison against the merge commit's first parent from
-   GitHub, so a later push to `main` does not suppress a matching result.
+   GitHub, not the potentially older PR event base. A later push to `main`
+   does not suppress a matching result.
    Without a completed comparison, the PR base must still be current.
    It appends rule IDs, outcomes, selection counts and a link to the full
    summary, never arbitrary diagnostics. It preserves the comparison header

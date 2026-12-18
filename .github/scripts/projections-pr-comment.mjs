@@ -74,7 +74,7 @@ export async function enrich(client, run, server) {
     if ([404, 422].includes(error.status)) return;
     throw error;
   }
-  if (!base || base !== manifest.subject.base) return;
+  if (!base || pull.base.ref !== 'main') return;
   const { lines, issues } = summarize(manifest, files);
   const route = `/issues/${number}/comments`;
   const bots = (await client.list(route)).filter(c => c.user?.login === 'github-actions[bot]');
@@ -83,7 +83,8 @@ export async function enrich(client, run, server) {
   const remove = c => client.request(`/issues/comments/${c.id}`, { method: 'DELETE' });
   const state = shownState(comparison?.body);
   if (comparison && state?.head !== head) return;
-  if ((state?.base === 'missing' || !comparison ? pull.base.sha : state.base) !== base) return;
+  const expectedBase = state && state.base !== 'missing' ? state.base : (await client.request('/git/ref/heads/main')).object.sha;
+  if (expectedBase !== base) return;
   if (comparison || issues) {
     const current = comparison ?? fallback;
     const original = comparison?.body.split(marker)[0] ?? `${standalone}\n### Projections for \`${head.slice(0, 8)}\``;

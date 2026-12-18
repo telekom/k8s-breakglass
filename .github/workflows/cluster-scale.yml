@@ -43,10 +43,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
+      - name: Resolve the test merge parents
+        if: github.event_name == 'pull_request'
+        id: merge
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          base=$(git rev-parse HEAD^1)
+          echo "Comparing test merge $GITHUB_SHA against $base with PR head $PR_HEAD"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          ref: ${{ steps.merge.outputs.base || github.event.repository.default_branch }}
           path: baseline
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -55,15 +66,9 @@ jobs:
       - run: node --test hack/cluster-scale.test.cjs
       - name: Build head and check baseline compatibility
         shell: bash
-        env:
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir profiles
           git -C baseline rev-parse HEAD > profiles/base-sha
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            parents=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
-            test "$parents" = "$(cat profiles/base-sha)"$'\n'"$PR_HEAD"
-          fi
           make setup-envtest
           version=$(sed -n 's/^ENVTEST_K8S_VERSION=//p' versions.env)
           assets=$(bin/setup-envtest use "$version" --bin-dir "$PWD/bin" -p path)

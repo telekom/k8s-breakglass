@@ -157,7 +157,7 @@ test('only an explicit incompatible baseline skips reporting without clearing a 
 test('post only for the current PR, update the bot comment and clear it after recovery', async () => {
   const head = { sha: 'abc', ref: 'feature', repo: { id: 2 } };
   const baseSha = 'a'.repeat(40);
-  const pr = { state: 'open', head, base: { ref: 'main', sha: baseSha, repo: { id: 1 } }, number: 5 };
+  const pr = { state: 'open', head, base: { ref: 'main', sha: 'b'.repeat(40), repo: { id: 1 } }, number: 5 };
   const run = { head_sha: head.sha, head_branch: head.ref, head_repository: head.repo, html_url: 'https://example.org/run' };
   const context = { repo: { owner: 'org', repo: 'repo' }, payload: { workflow_run: run, repository: pr.base.repo } };
   const comments = [{ id: 1, user: { login: 'human' }, body: '<!-- cluster-scale -->' }];
@@ -169,7 +169,11 @@ test('post only for the current PR, update the bot comment and clear it after re
     deleteComment: args => calls.push(['delete', args.comment_id]),
   };
   const repos = { listPullRequestsAssociatedWithCommit: () => [pr, { ...pr, number: 6, head: { ...head, sha: 'new' } }] };
-  const github = { rest: { issues, repos }, paginate: fn => fn() };
+  const git = { getRef: ({ ref }) => {
+    assert.equal(ref, 'heads/main');
+    return { data: { object: { sha: baseSha } } };
+  } };
+  const github = { rest: { issues, repos, git }, paginate: fn => fn() };
   const quiet = { ...compare(base, base), baseSha };
   const changed = { ...compare(base, trials(140, 130, 120)), baseSha };
   await publish(github, context, { ...changed, baseSha: 'b'.repeat(40) });

@@ -61,7 +61,9 @@ the current config once more. A second race fails the request.
 The **Cluster scale** GitHub Actions workflow runs for backend (including
 `internal/` provider validation), CRD, build and profiling changes.
 On pull requests, the measured head is GitHub's test merge, not the branch
-tip. CI verifies that its parents are the measured base and the PR tip.
+tip. CI uses its first parent as the baseline and checks its second parent
+against the PR tip. GitHub's PR payload can name an older base. The reporter
+checks the measured baseline against the live `main` ref before commenting.
 This keeps unrelated `main` changes on both sides when the branch is behind.
 Manual runs measure the selected revision against the default branch.
 CI builds the head first and compares both revisions on the same runner

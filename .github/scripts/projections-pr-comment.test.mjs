@@ -25,7 +25,7 @@ function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'projections-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'verifications'));
-  const pull = { number: 5, state: 'open', head: { sha: head, repo: run.head_repository, ref: 'topic' }, base: { sha: base, repo } };
+  const pull = { number: 5, state: 'open', head: { sha: head, repo: run.head_repository, ref: 'topic' }, base: { sha: base, ref: 'main', repo } };
   const comments = [];
   const writes = [];
   const client = {
@@ -39,6 +39,7 @@ function fixture(t) {
     async request(route, options) {
       if (route.startsWith('/pulls?')) return [pull];
       if (route === '/pulls/5') return pull;
+      if (route === '/git/ref/heads/main') return { object: { sha: base } };
       if (route === `/commits/${'c'.repeat(40)}`) return { parents: [{ sha: base }, { sha: head }] };
       if (route === '/actions/runs/42') return run;
       writes.push([options.method, route, options.body && JSON.parse(options.body).body]);
@@ -55,7 +56,7 @@ function fixture(t) {
     const sha256 = createHash('sha256').update(data).digest('hex');
     writeFileSync(join(dir, 'projections.artifact.json'), JSON.stringify({
       format: 'projections.artifact', version: 1, repository: { owner: 'org', name: 'project' },
-      run: { id: 42, attempt: 1 }, subject: { kind: 'pull-request', number, head, base, revision: 'c'.repeat(40) },
+      run: { id: 42, attempt: 1 }, subject: { kind: 'pull-request', number, head, base: 'e'.repeat(40), revision: 'c'.repeat(40) },
       projections: [{ id: 'deps', verification: { enforcement, path, sha256 } }],
     }));
   }
