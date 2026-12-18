@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 	corev1 "k8s.io/api/core/v1"
@@ -532,12 +533,17 @@ func TestInvalidateSecret_RemovesMultipleClusters(t *testing.T) {
 	unchanged, err := provider.GetRESTConfig(ctx, "cluster-1")
 	require.NoError(t, err)
 	require.Same(t, first, unchanged)
+	provider.Invalidate("default", "cluster-2")
+	require.True(t, provider.IsSecretTracked("default", "shared-secret"))
+	reloaded, err := provider.GetRESTConfig(ctx, "cluster-2")
+	require.NoError(t, err)
+	require.NotSame(t, second, reloaded)
 
 	// Invalidate the shared secret
 	provider.InvalidateSecret("default", "shared-secret")
 
 	assert.False(t, provider.IsSecretTracked("default", "shared-secret"))
-	for name, previous := range map[string]*rest.Config{"cluster-1": first, "cluster-2": second} {
+	for name, previous := range map[string]*rest.Config{"cluster-1": first, "cluster-2": reloaded} {
 		fresh, err := provider.GetRESTConfig(ctx, name)
 		require.NoError(t, err)
 		require.NotSame(t, previous, fresh)
@@ -680,6 +686,7 @@ func TestGetRESTConfigFromKubeconfig_SecretNotFound(t *testing.T) {
 	_, err := provider.GetRESTConfig(ctx, "default/missing-secret-cluster")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fetch kubeconfig secret")
+	require.False(t, provider.IsSecretTracked("default", "non-existent-secret"))
 }
 
 func TestGetRESTConfigFromKubeconfig_MissingKubeconfigSecretRef(t *testing.T) {
@@ -702,10 +709,7 @@ func TestGetRESTConfigFromKubeconfig_MissingKubeconfigSecretRef(t *testing.T) {
 	provider := NewClientProvider(fakeClient, zaptest.NewLogger(t).Sugar())
 
 	ctx := context.Background()
-	// Must hold write lock since getRESTConfigFromKubeconfig expects it
-	provider.mu.Lock()
-	_, err := provider.getRESTConfigFromKubeconfig(ctx, cc)
-	provider.mu.Unlock()
+	_, err := provider.GetRESTConfig(ctx, "default/no-ref-cluster")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "kubeconfigSecretRef is required")
 }
@@ -816,6 +820,98 @@ func TestRESTConfigCacheTTL_Expiry(t *testing.T) {
 // Race Condition Prevention Tests
 // ============================================================================
 
+func TestKubeconfigReadFencing(t *testing.T) {
+	for _, change := range []string{"rotation", "duplicate name", "cluster deletion"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+			defer stop()
+			target, warm := clusterConfig("hub", "target"), clusterConfig("hub", "warm")
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "target-kubeconfig"},
+				Data:       map[string][]byte{"value": mustBuildKubeconfigYAML("https://old.example")},
+			}
+			warmSecret := secret.DeepCopy()
+			warmSecret.Name = "warm-kubeconfig"
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			var paused atomic.Bool
+			hub := fake.NewClientBuilder().WithScheme(newTestClientProviderScheme()).
+				WithObjects(target, warm, secret, warmSecret).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						err := c.Get(ctx, key, obj, opts...)
+						if key.Name == secret.Name && paused.CompareAndSwap(false, true) {
+							close(entered)
+							<-release
+						}
+						return err
+					},
+				}).Build()
+			p := NewClientProvider(hub, zap.NewNop().Sugar())
+			ready, err := p.GetRESTConfig(ctx, warm.Name)
+			require.NoError(t, err)
+			result := make(chan error, 1)
+			go func() {
+				_, err := p.GetRESTConfig(ctx, target.Name)
+				result <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("target read did not start")
+			}
+
+			hit := make(chan *rest.Config, 1)
+			go func() {
+				cfg, _ := p.GetRESTConfig(ctx, warm.Name)
+				hit <- cfg
+			}()
+			select {
+			case cfg := <-hit:
+				require.Same(t, ready, cfg)
+			case <-time.After(5 * time.Second):
+				t.Fatal("unrelated warm lookup blocked by the Secret GET")
+			}
+			require.True(t, p.IsSecretTracked("hub", secret.Name))
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			_, err = p.GetRESTConfig(cancelled, "hub/target")
+			require.ErrorIs(t, err, context.Canceled)
+
+			switch change {
+			case "rotation":
+				secret.Data["value"] = mustBuildKubeconfigYAML("https://new.example")
+				require.NoError(t, hub.Update(ctx, secret))
+				p.InvalidateSecret("hub", secret.Name)
+				// The new generation can finish before the stale one returns.
+				fresh, err := p.GetRESTConfig(ctx, "hub/target")
+				require.NoError(t, err)
+				require.Equal(t, "https://new.example", fresh.Host)
+			case "cluster deletion":
+				require.NoError(t, hub.Delete(ctx, target))
+				p.Invalidate("hub", target.Name)
+			case "duplicate name":
+				require.NoError(t, hub.Create(ctx, clusterConfig("other", target.Name)))
+				_, err = p.GetInNamespace(ctx, "other", target.Name)
+				require.NoError(t, err)
+			}
+			resume()
+			require.ErrorIs(t, <-result, remoteclient.ErrSuperseded)
+			cfg, err := p.GetRESTConfig(ctx, target.Name)
+			switch change {
+			case "rotation":
+				require.NoError(t, err)
+				require.Equal(t, "https://new.example", cfg.Host)
+			case "cluster deletion":
+				require.ErrorIs(t, err, ErrClusterConfigNotFound)
+			case "duplicate name":
+				require.ErrorContains(t, err, "multiple ClusterConfigs")
+			}
+		})
+	}
+}
+
 // TestGetRESTConfig_ConcurrentAccess_SingleFetch verifies the double-checked locking pattern
 // prevents redundant REST config creation. When multiple goroutines simultaneously request
 // the same (uncached) REST config, only ONE should perform the actual fetch operation.
@@ -876,7 +972,11 @@ func TestGetRESTConfig_ConcurrentAccess_SingleFetch(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-start // Wait for all goroutines to be ready
-			results[idx], errors[idx] = provider.GetRESTConfig(ctx, "default/concurrent-test-cluster")
+			name := cc.Name
+			if idx%2 == 0 {
+				name = cacheKey(cc.Namespace, name)
+			}
+			results[idx], errors[idx] = provider.GetRESTConfig(ctx, name)
 		}(i)
 	}
 
@@ -1037,15 +1137,36 @@ current-context: test
 		},
 	}
 
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cc, sec).Build()
-	p := NewClientProviderWithCircuitBreaker(client, zap.NewNop().Sugar(), config)
+	var reads int
+	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cc, sec).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					reads++
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	p := NewClientProviderWithCircuitBreaker(hub, zap.NewNop().Sugar(), config)
 
-	// 2) Call GetRESTConfig with a bare name to populate the alias cache and name index
+	// 2) An indexed bare lookup reuses the canonical config without a second GET.
+	canonicalKey := cacheKey(cc.Namespace, cc.Name)
+	explicit, err := p.GetRESTConfig(t.Context(), canonicalKey)
+	require.NoError(t, err)
+	cb := p.circuitBreakers.Get(canonicalKey)
+	cb.mu.Lock()
+	cb.transitionToLocked(CircuitOpen)
+	cb.mu.Unlock()
+	_, err = p.GetRESTConfig(t.Context(), cc.Name)
+	require.ErrorIs(t, err, ErrCircuitOpen, "canonical reuse must not bypass the breaker")
+	cb.mu.Lock()
+	cb.transitionToLocked(CircuitClosed)
+	cb.mu.Unlock()
 	cfg, err := p.GetRESTConfig(context.Background(), "test-cluster")
 	require.NoError(t, err)
-	require.NotNil(t, cfg)
+	require.Same(t, explicit, cfg)
+	require.Equal(t, 1, reads)
 
-	canonicalKey := cacheKey(cc.Namespace, cc.Name)
 	epoch, err := p.AllowCluster("test-cluster")
 	require.NoError(t, err)
 	p.RecordFailureAtEpoch("test-cluster", epoch, context.DeadlineExceeded)
@@ -1061,8 +1182,6 @@ current-context: test
 	assert.False(t, bareTracked, "manual circuit breaker helpers must not create a duplicate bare-name breaker")
 
 	// 3) Force the canonical breaker to CircuitOpen
-	cb := p.circuitBreakers.Get(canonicalKey)
-	require.NotNil(t, cb)
 	cb.mu.Lock()
 	cb.transitionToLocked(CircuitOpen)
 	cb.mu.Unlock()

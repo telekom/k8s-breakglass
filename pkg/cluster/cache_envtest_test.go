@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap/zaptest"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -288,8 +289,8 @@ func TestClientProviderRealAPI(t *testing.T) {
 				err := c.Get(ctx, key, obj, opts...)
 				if _, ok := obj.(*corev1.Secret); ok && err == nil {
 					reads++
-					// Initial resolution, cached input snapshot, then fenced rebuild.
-					if reads == 3 {
+					// Only the input snapshot and fenced build read through this client.
+					if reads == 2 {
 						secret.Annotations = map[string]string{"rotated-during-build": "true"}
 						return live.Update(ctx, secret)
 					}
@@ -302,10 +303,10 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.ErrorContains(t, err, "privileged client inputs changed while building target config")
 		require.Nil(t, cfg)
 		require.Nil(t, snapshot)
-		require.Equal(t, 3, reads)
+		require.Equal(t, 2, reads)
 	})
 
-	t.Run("invalidation waits for in-flight refresh and removes its stale completion", func(t *testing.T) {
+	t.Run("invalidation fences the first in-flight read before it completes", func(t *testing.T) {
 		ns := newNamespace(t, "remote-ordering")
 		secret := newSecret(t, ns, "credentials", config.Host)
 		cc := newCluster(t, ns, "ordering-target", secret.Name)
@@ -340,18 +341,15 @@ func TestClientProviderRealAPI(t *testing.T) {
 		}
 		invalidated := make(chan struct{})
 		go func() { p.InvalidateSecret(ns, secret.Name); close(invalidated) }()
-		close(release)
-		require.NoError(t, <-result)
 		select {
 		case <-invalidated:
 		case <-time.After(10 * time.Second):
+			close(release)
 			t.Fatal("invalidation did not complete")
 		}
-		p.mu.RLock()
-		staleAlias, staleCanonical := p.rest[cc.Name], p.rest[cacheKey(ns, cc.Name)]
-		p.mu.RUnlock()
-		require.Nil(t, staleAlias)
-		require.Nil(t, staleCanonical)
+		close(release)
+		require.ErrorIs(t, <-result, remoteclient.ErrSuperseded)
+		require.False(t, p.IsSecretTracked(ns, secret.Name))
 		fresh, err := p.GetRESTConfig(ctx, cc.Name)
 		require.NoError(t, err)
 		require.Equal(t, config.Host+"/new-generation", fresh.Host)

@@ -30,6 +30,22 @@ interval, not a rate limit) per active checker, separate from provider reads.
 Leader election limits this to one checker; without it each controller
 replica runs the sweep.
 
+OIDC costs depend on the flow. For example, validating a client Secret
+and a pinned CA Secret and reading both again for a successful OIDC
+preflight takes four GETs per cluster (3,600 per 900-cluster sweep, or
+6/s on average). Token refresh, fallback and rotation can add more.
+Privileged kubeconfig operations build one client after input validation,
+not a disposable client before it. They still compare provider and live
+input versions and check the inputs again after construction.
+
+Concurrent kubeconfig misses for one target share a pending read. The
+provider releases its lock for the Secret GET so unrelated warm lookups
+can proceed. It tracks one count per referenced Secret, not its payload.
+Unrelated updates need one map lookup for kubeconfig tracking; relevant
+updates still scan registry dependencies. An invalidated in-flight read
+fails rather than publishing stale credentials. OIDC preflight and client
+construction still take the provider lock.
+
 Bare cluster names use the `metadata.name` index across namespaces. A
 namespaced cache hit alone does not prove uniqueness. A duplicate name
 invalidates the bare alias when the informer observes it; explicit
