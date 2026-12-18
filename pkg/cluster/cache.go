@@ -609,25 +609,44 @@ func (p *ClientProvider) GetRESTConfigForCleanupOperation(ctx context.Context, n
 	return p.getRESTConfigForOperation(ctx, name, true)
 }
 
-func (p *ClientProvider) getRESTConfigForOperation(ctx context.Context, name string, cleanup bool) (*rest.Config, *breakglassv1alpha1.ClusterConfig, error) {
-	// Privileged callers must never receive a cached client built from an older
-	// credential or trust input. Evict the candidate before resolving it.
-	var configured *breakglassv1alpha1.ClusterConfig
-	var err error
-	if namespace, cluster, ok := splitNamespacedName(name); ok {
-		p.Invalidate(namespace, cluster)
-		configured, err = p.GetInNamespace(ctx, namespace, cluster)
-	} else {
+// A forced rebuild is not a rotation. Let an overlapping caller finish its
+// read before evicting, while informer invalidations still fence it immediately.
+func (p *ClientProvider) evictForOperation(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig) error {
+	key := cacheKey(cc.Namespace, cc.Name)
+	for {
 		p.mu.Lock()
-		for key, cfg := range p.data {
-			if cfg != nil && cfg.Name == name {
-				p.evictClusterLocked(key)
-			}
+		read := p.kubeconfigReads[key]
+		if read == nil {
+			p.evictClusterLocked(key)
+			p.mu.Unlock()
+			metrics.ClusterCacheInvalidations.WithLabelValues("cluster_update").Inc()
+			return nil
 		}
 		p.mu.Unlock()
-		configured, err = p.GetAcrossAllNamespaces(ctx, name)
+		select {
+		case <-read.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	if err != nil {
+}
+
+func (p *ClientProvider) getRESTConfigForOperation(ctx context.Context, name string, cleanup bool) (*rest.Config, *breakglassv1alpha1.ClusterConfig, error) {
+	// Resolve through the hub client without trusting a provider alias.
+	var configured *breakglassv1alpha1.ClusterConfig
+	if namespace, cluster, ok := splitNamespacedName(name); ok {
+		configured = &breakglassv1alpha1.ClusterConfig{}
+		if err := p.k8s.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cluster}, configured); err != nil {
+			return nil, nil, fmt.Errorf("get clusterconfig %s: %w", name, err)
+		}
+	} else {
+		var err error
+		configured, err = p.lookupByName(ctx, name)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := p.evictForOperation(ctx, configured); err != nil {
 		return nil, nil, err
 	}
 	// OIDC preflight can persist CA pins or rotated tokens before the snapshot.
@@ -653,7 +672,9 @@ func (p *ClientProvider) getRESTConfigForOperation(ctx context.Context, name str
 		return nil, nil, fmt.Errorf("cached privileged client inputs are stale")
 	}
 	// Force construction after the first live snapshot, even on a concurrent cache fill.
-	p.Invalidate(live.Namespace, live.Name)
+	if err := p.evictForOperation(ctx, live); err != nil {
+		return nil, nil, err
+	}
 	cfg, rebuilt, err := p.getRESTConfig(ctx, name)
 	if err != nil {
 		return nil, nil, err

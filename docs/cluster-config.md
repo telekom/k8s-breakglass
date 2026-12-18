@@ -36,7 +36,10 @@ preflight takes four GETs per cluster (3,600 per 900-cluster sweep, or
 6/s on average). Token refresh, fallback and rotation can add more.
 Privileged kubeconfig operations build one client after input validation,
 not a disposable client before it. They still compare provider and live
-input versions and check the inputs again after construction.
+input versions and check the inputs again after construction. A forced
+rebuild waits for another read of the same target instead of treating it
+as a credential rotation. Secret and ClusterConfig changes still interrupt
+in-flight reads.
 
 Concurrent kubeconfig misses for one target share a pending read. The
 provider releases its lock for the Secret GET so unrelated warm lookups

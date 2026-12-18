@@ -821,11 +821,12 @@ func TestRESTConfigCacheTTL_Expiry(t *testing.T) {
 // ============================================================================
 
 func TestKubeconfigReadFencing(t *testing.T) {
-	for _, change := range []string{"rotation", "duplicate name", "cluster deletion"} {
+	for _, change := range []string{"rotation", "duplicate name", "cluster deletion", "privileged refresh"} {
 		t.Run(change, func(t *testing.T) {
 			ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
 			defer stop()
 			target, warm := clusterConfig("hub", "target"), clusterConfig("hub", "warm")
+			target.UID = "target-uid"
 			secret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "target-kubeconfig"},
 				Data:       map[string][]byte{"value": mustBuildKubeconfigYAML("https://old.example")},
@@ -880,6 +881,18 @@ func TestKubeconfigReadFencing(t *testing.T) {
 			require.ErrorIs(t, err, context.Canceled)
 
 			switch change {
+			case "privileged refresh":
+				wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				_, _, err := p.GetRESTConfigForPrivilegedOperation(wait, target.Name)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				resume()
+				require.NoError(t, <-result, "a competing refresh must not supersede the first reader")
+				_, snapshot, err := p.GetRESTConfigForPrivilegedOperation(ctx, "hub/target")
+				require.NoError(t, err)
+				defer p.ReleasePrivilegedOperationClusterConfig(snapshot)
+				require.NoError(t, p.ValidatePrivilegedOperationClusterConfig(ctx, snapshot))
+				return
 			case "rotation":
 				secret.Data["value"] = mustBuildKubeconfigYAML("https://new.example")
 				require.NoError(t, hub.Update(ctx, secret))
