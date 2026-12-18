@@ -131,7 +131,7 @@ async function publish(github, context, result) {
       if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
       continue;
     }
-    const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · \`${pr.base.sha}\` → \`${run.head_sha}\``;
+    const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · Base \`${pr.base.sha}\` vs. its test merge with PR head \`${run.head_sha}\``;
     if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
     else await github.rest.issues.createComment({ ...issue, body });
   }

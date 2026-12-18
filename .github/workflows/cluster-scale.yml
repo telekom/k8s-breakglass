@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,9 +55,15 @@ jobs:
       - run: node --test hack/cluster-scale.test.cjs
       - name: Build head and check baseline compatibility
         shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir profiles
           git -C baseline rev-parse HEAD > profiles/base-sha
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            parents=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
+            test "$parents" = "$(cat profiles/base-sha)"$'\n'"$PR_HEAD"
+          fi
           make setup-envtest
           version=$(sed -n 's/^ENVTEST_K8S_VERSION=//p' versions.env)
           assets=$(bin/setup-envtest use "$version" --bin-dir "$PWD/bin" -p path)

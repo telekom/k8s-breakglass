@@ -178,6 +178,7 @@ test('post only for the current PR, update the bot comment and clear it after re
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 2), ['create', 5]);
   assert.match(calls[0][2], /\+30\.0%/);
+  assert.ok(calls[0][2].includes(`Base \`${baseSha}\` vs. its test merge with PR head \`${head.sha}\``));
   comments.push({ id: 2, user: { login: 'github-actions[bot]' }, body: calls[0][2] });
   await publish(github, context, { ...quiet, baseSha: 'b'.repeat(40) });
   assert.equal(calls.length, 1, 'a stale baseline cannot clear the current report');

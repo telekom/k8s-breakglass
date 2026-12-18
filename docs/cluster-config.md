@@ -60,8 +60,12 @@ the current config once more. A second race fails the request.
 
 The **Cluster scale** GitHub Actions workflow runs for backend (including
 `internal/` provider validation), CRD, build and profiling changes.
-It builds the head first and compares both revisions
-on the same runner using the same workload. When the workload differs, CI
+On pull requests, the measured head is GitHub's test merge, not the branch
+tip. CI verifies that its parents are the measured base and the PR tip.
+This keeps unrelated `main` changes on both sides when the branch is behind.
+Manual runs measure the selected revision against the default branch.
+CI builds the head first and compares both revisions on the same runner
+using the same workload. When the workload differs, CI
 first compiles the original base package and tests so a broken baseline
 cannot be mistaken for an incompatible workload. If the base lacks the
 reconciler package or cannot compile the copied workload, CI still profiles the head
