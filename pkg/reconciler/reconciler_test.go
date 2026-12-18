@@ -460,6 +460,7 @@ func TestNewManager_SchemeVariations(t *testing.T) {
 		scheme := runtime.NewScheme()
 		err := breakglassv1alpha1.AddToScheme(scheme)
 		require.NoError(t, err)
+		require.NoError(t, corev1.AddToScheme(scheme))
 
 		mgr, err := NewManager(
 			&rest.Config{Host: "https://localhost:6443"},
@@ -482,6 +483,7 @@ func TestNewManager_RestConfigVariations(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
