@@ -779,6 +779,10 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 		}
 	}
 
+	if expired := p.rest[finalCacheKey]; expired != nil {
+		p.log.Debugw("REST config cache expired", "cluster", name, "expiredAt", expired.expiresAt)
+	}
+
 	// Determine auth type - check explicit authType or infer from configuration
 	authType := cc.Spec.AuthType
 	if authType == "" {
