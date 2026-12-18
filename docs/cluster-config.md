@@ -58,8 +58,9 @@ invalidates the bare alias when the informer observes it; explicit
 clientset construction, the provider discards the stale result and resolves
 the current config once more. A second race fails the request.
 
-The **Cluster scale** GitHub Actions workflow runs for backend, CRD, build
-and profiling changes. It builds the head first and compares both revisions
+The **Cluster scale** GitHub Actions workflow runs for backend (including
+`internal/` provider validation), CRD, build and profiling changes.
+It builds the head first and compares both revisions
 on the same runner using the same workload. When the workload differs, CI
 first compiles the original base package and tests so a broken baseline
 cannot be mistaken for an incompatible workload. If the base lacks the
