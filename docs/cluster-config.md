@@ -18,11 +18,24 @@ The base Deployment requests 256 MiB and limits each controller container to
 512 MiB. The development overlay uses 512 MiB and 1 GiB respectively. These
 are scheduling and enforcement settings, not a guarantee of fleet capacity.
 
-The reconciler watches Secret metadata for rotation and deletion. It reads
+The reconciler watches Secret metadata for rotation and deletion. It drops
+annotations (which may contain last-applied data) and managed fields from
+the watch cache, not from the Secret stored by Kubernetes. It reads
 Secret contents directly from the hub API when needed rather than keeping
 all hub payloads in memory. This trades more API reads on cache misses and
-readiness checks for less memory. Bare cluster names use the `metadata.name`
-index across namespaces; duplicate matches still fail closed.
+readiness checks for less memory. A kubeconfig readiness sweep issues one
+Secret GET per valid reference. For 900 kubeconfig clusters at the default
+10-minute interval that is 900 GETs per sweep (1.5/s averaged over the
+interval, not a rate limit) per active checker, separate from provider reads.
+Leader election limits this to one checker; without it each controller
+replica runs the sweep.
+
+Bare cluster names use the `metadata.name` index across namespaces. A
+namespaced cache hit alone does not prove uniqueness. A duplicate name
+invalidates the bare alias when the informer observes it; explicit
+`namespace/name` lookups remain available. If invalidation races with
+clientset construction, the provider rejects the stale result rather than
+repopulating the cache. A subsequent request resolves the current config.
 
 The **Cluster scale** GitHub Actions workflow compares the PR base and head
 on the same runner. Three waves add 300 ClusterConfigs each (1-500 per wave
@@ -48,8 +61,8 @@ The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
 32 MiB allocations, 0.25 seconds of CPU or lookup time, or 50 Secret GETs.
-For a zero GET baseline only the absolute threshold applies. It removes that comment when a new
-successful comparison is within those thresholds. These are noise filters,
+For a zero GET baseline only the absolute threshold applies. It removes the
+comment when a new successful comparison is within those thresholds. These are noise filters,
 not a statistical significance test or a merge gate.
 
 ## Lifecycle and Cleanup

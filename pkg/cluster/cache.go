@@ -76,17 +76,20 @@ type cachedClientset struct {
 	expiresAt time.Time
 }
 
+type cachedClusterName struct {
+	key    string // canonical namespace/name; empty when multiple namespaces are cached
+	unique bool   // only a cross-namespace lookup can prove uniqueness
+}
+
 type ClientProvider struct {
-	k8s        ctrlclient.Client
-	liveReader ctrlclient.Reader
-	log        *zap.SugaredLogger
-	mu         sync.RWMutex
-	data       map[string]*breakglassv1alpha1.ClusterConfig
-	rest       map[string]*cachedRESTConfig
-	// bareToCanonical maps bare-name cache keys to their canonical namespace/name keys.
-	// This allows evictClusterLocked to clean up bare-name aliases when the canonical entry is evicted.
-	bareToCanonical map[string]string
-	remoteClients   *remoteclient.Registry
+	k8s           ctrlclient.Client
+	liveReader    ctrlclient.Reader
+	log           *zap.SugaredLogger
+	mu            sync.RWMutex
+	data          map[string]*breakglassv1alpha1.ClusterConfig
+	byName        map[string]cachedClusterName
+	rest          map[string]*cachedRESTConfig
+	remoteClients *remoteclient.Registry
 	// clusterToOIDCSecrets tracks which OIDC-related secrets each ClusterConfig uses
 	// (refresh token, client secret, subject token, CA). Maps cluster key to set of secret keys.
 	clusterToOIDCSecrets map[string]map[string]struct{}
@@ -129,8 +132,8 @@ func NewClientProviderWithCircuitBreaker(c ctrlclient.Client, log *zap.SugaredLo
 		k8s:                     c,
 		log:                     log,
 		data:                    map[string]*breakglassv1alpha1.ClusterConfig{},
+		byName:                  map[string]cachedClusterName{},
 		rest:                    map[string]*cachedRESTConfig{},
-		bareToCanonical:         map[string]string{},
 		clusterToOIDCSecrets:    map[string]map[string]struct{}{},
 		oidcSecretToClusters:    map[string]map[string]struct{}{},
 		oidcProvider:            NewOIDCTokenProvider(c, log),
@@ -143,7 +146,7 @@ func NewClientProviderWithCircuitBreaker(c ctrlclient.Client, log *zap.SugaredLo
 	p.remoteClients, err = remoteclient.New(remoteclient.Options{
 		Factory: p.newKubeconfigClient,
 		// Every registry mutation is made while holding p.mu; callbacks must not re-lock it.
-		OnInvalidate: func(key types.NamespacedName) { p.clearClusterLocked(cacheKey(key.Namespace, key.Name)) },
+		OnInvalidate: p.clearClusterLocked,
 	})
 	if err != nil {
 		panic(fmt.Errorf("initialize remote client registry: %w", err))
@@ -173,9 +176,6 @@ func splitNamespacedName(value string) (string, string, bool) {
 // metadata.name index. For better performance when the namespace is known,
 // callers should use GetInNamespace instead.
 //
-// Note: This method performs an O(n) scan of cached entries. For high-throughput scenarios
-// with many cached ClusterConfigs, consider using GetInNamespace with a known namespace.
-//
 // Ambiguity fails closed. If two namespaces hold a ClusterConfig with the same
 // metadata.name, this returns an error rather than an arbitrary one of them. Go map
 // iteration order is randomised, so returning "the first match" would resolve the same
@@ -185,42 +185,29 @@ func splitNamespacedName(value string) (string, string, bool) {
 // for the case where they do (pre-existing objects, webhook bypass, direct etcd writes).
 // Semantics match the unexported getAcrossAllNamespacesLocked twin.
 func (p *ClientProvider) GetAcrossAllNamespaces(ctx context.Context, name string) (*breakglassv1alpha1.ClusterConfig, error) {
-	// Try exact namespace/name lookup first if we have cached entries
 	p.mu.RLock()
-	// First, try to find a cached entry by scanning for any namespace with this name
-	// We match by the ClusterConfig's Name field to ensure exact match (avoids
-	// issues with similar cluster names like "prod" vs "my-prod").
-	var cachedFound *breakglassv1alpha1.ClusterConfig
-	for _, cfg := range p.data {
-		if cfg != nil && cfg.Name == name {
-			if cachedFound != nil {
-				p.mu.RUnlock()
-				// The lookup was served entirely from cache, so it is a cache hit even
-				// though it fails closed. Counting it keeps hits+misses equal to the
-				// number of lookups, and the dedicated ambiguity counter makes the
-				// failure itself alertable instead of invisible.
-				metrics.ClusterCacheHits.WithLabelValues(name).Inc()
-				metrics.ClusterCacheAmbiguous.WithLabelValues(name, "cache").Inc()
-				return nil, fmt.Errorf("multiple ClusterConfigs found for name %q in cache", name)
-			}
-			cachedFound = cfg
-		}
-	}
+	cached, err := p.cachedByNameLocked(name)
 	p.mu.RUnlock()
-	if cachedFound != nil {
+	if cached != nil || err != nil {
 		metrics.ClusterCacheHits.WithLabelValues(name).Inc()
-		return cachedFound, nil
+		return cached, err
 	}
 	metrics.ClusterCacheMisses.WithLabelValues(name).Inc()
-
-	found, err := p.lookupByName(ctx, name)
-	if err != nil {
-		return nil, err
-	}
 	p.mu.Lock()
-	p.data[cacheKey(found.Namespace, found.Name)] = found
-	p.mu.Unlock()
-	return found, nil
+	defer p.mu.Unlock()
+	return p.getAcrossAllNamespacesLocked(ctx, name)
+}
+
+func (p *ClientProvider) cachedByNameLocked(name string) (*breakglassv1alpha1.ClusterConfig, error) {
+	entry, ok := p.byName[name]
+	if ok && entry.key == "" {
+		metrics.ClusterCacheAmbiguous.WithLabelValues(name, "cache").Inc()
+		return nil, fmt.Errorf("multiple ClusterConfigs found for name %q in cache", name)
+	}
+	if entry.unique {
+		return p.data[entry.key], nil
+	}
+	return nil, nil
 }
 
 func (p *ClientProvider) lookupByName(ctx context.Context, name string) (*breakglassv1alpha1.ClusterConfig, error) {
@@ -509,43 +496,25 @@ func (p *ClientProvider) GetInNamespace(ctx context.Context, namespace, name str
 	}
 	metrics.ClusterCacheMisses.WithLabelValues(name).Inc()
 
-	got := breakglassv1alpha1.ClusterConfig{}
-	if err := p.k8s.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &got); err != nil {
-		return nil, fmt.Errorf("get clusterconfig %s/%s: %w", namespace, name, err)
-	}
-	cp := got
 	p.mu.Lock()
-	p.data[key] = &cp
-	p.mu.Unlock()
-	return &cp, nil
+	defer p.mu.Unlock()
+	return p.getInNamespaceLocked(ctx, namespace, name)
 }
 
 // getAcrossAllNamespacesLocked is the lock-held variant of GetAcrossAllNamespaces.
 // Caller MUST hold p.mu as a write lock (Lock, not RLock) before calling this method,
 // as this function may modify p.data when caching results.
 func (p *ClientProvider) getAcrossAllNamespacesLocked(ctx context.Context, name string) (*breakglassv1alpha1.ClusterConfig, error) {
-	var found *breakglassv1alpha1.ClusterConfig
-	// First, try to find a cached entry by scanning for any namespace with this name
-	for _, cfg := range p.data {
-		if cfg != nil && cfg.Name == name {
-			if found != nil {
-				// Callers of the locked variant have already accounted the
-				// hit/miss for this lookup, so only the ambiguity is recorded here.
-				metrics.ClusterCacheAmbiguous.WithLabelValues(name, "cache").Inc()
-				return nil, fmt.Errorf("multiple ClusterConfigs found for name %q in cache", name)
-			}
-			found = cfg
-		}
+	if cached, err := p.cachedByNameLocked(name); cached != nil || err != nil {
+		return cached, err
 	}
-	if found != nil {
-		return found, nil
-	}
-
 	found, err := p.lookupByName(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	p.data[cacheKey(found.Namespace, found.Name)] = found
+	key := cacheKey(found.Namespace, found.Name)
+	p.data[key] = found
+	p.byName[name] = cachedClusterName{key: key, unique: true}
 	return found, nil
 }
 
@@ -562,9 +531,15 @@ func (p *ClientProvider) getInNamespaceLocked(ctx context.Context, namespace, na
 	if err := p.k8s.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &got); err != nil {
 		return nil, fmt.Errorf("get clusterconfig %s/%s: %w", namespace, name, err)
 	}
-	cp := got
-	p.data[key] = &cp
-	return &cp, nil
+	p.data[key] = &got
+	entry, ok := p.byName[name]
+	if !ok {
+		p.byName[name] = cachedClusterName{key: key}
+	} else if entry.key != "" && entry.key != key {
+		p.forgetBareNameLocked(name)
+		p.byName[name] = cachedClusterName{}
+	}
+	return &got, nil
 }
 
 // GetRESTConfig returns a rest.Config for the cluster, supporting both kubeconfig and OIDC authentication.
@@ -746,12 +721,7 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 	p.mu.RLock()
 	cached, ok := p.rest[cacheLookupKey]
 	if cacheLookupKey != "" && ok && now.Before(cached.expiresAt) {
-		canonicalKey := cacheLookupKey
-		if parsedNamespace == "" {
-			if mapped, mappedOk := p.bareToCanonical[cacheLookupKey]; mappedOk {
-				canonicalKey = mapped
-			}
-		}
+		canonicalKey := p.canonicalKeyLocked(cacheLookupKey)
 		p.mu.RUnlock()
 
 		if p.circuitBreakers != nil && p.circuitBreakers.IsEnabled() && !cbChecked {
@@ -875,10 +845,8 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 	p.rest[finalCacheKey] = entry
 	// When the caller used a bare name (no namespace), also store under
 	// the original lookup key so subsequent bare-name lookups hit the cache.
-	// Track the mapping so evictClusterLocked can clean up both entries.
 	if cacheLookupKey != finalCacheKey {
 		p.rest[cacheLookupKey] = entry
-		p.bareToCanonical[cacheLookupKey] = finalCacheKey
 	}
 
 	// Wrap transport with circuit breaker instrumentation so that every HTTP
@@ -913,29 +881,9 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 		return nil, fmt.Errorf("cluster name must not be empty")
 	}
 
-	now := time.Now()
-
-	// Determine cache key (same logic as GetRESTConfig)
-	var cacheLookupKey string
-	if ns, n, ok := splitNamespacedName(name); ok {
-		cacheLookupKey = cacheKey(ns, n)
-	} else {
-		cacheLookupKey = name
-	}
-
-	// Canonicalize: resolve bare name to canonical namespace/name key if already known
-	// from a prior GetRESTConfig call. This prevents duplicate clientset entries when
-	// the same cluster is accessed via bare name (e.g., "my-cluster") and namespaced
-	// name (e.g., "default/my-cluster").
+	// Resolve and read under one lock so an invalidated alias cannot hit its old client.
 	p.mu.RLock()
-	if canonical, ok := p.bareToCanonical[cacheLookupKey]; ok {
-		cacheLookupKey = canonical
-	}
-	p.mu.RUnlock()
-
-	// Fast path: check clientset cache under read lock
-	p.mu.RLock()
-	if entry, ok := p.clientsets[cacheLookupKey]; ok && now.Before(entry.expiresAt) {
+	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry != nil && time.Now().Before(entry.expiresAt) {
 		p.mu.RUnlock()
 		return entry.clientset, nil
 	}
@@ -948,14 +896,8 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 		return nil, fmt.Errorf("get REST config for clientset: %w", err)
 	}
 
-	// Re-canonicalize after GetRESTConfig which may have populated bareToCanonical
-	// for the first time during this call.
 	p.mu.RLock()
-	if canonical, ok := p.bareToCanonical[cacheLookupKey]; ok {
-		cacheLookupKey = canonical
-	}
-	// Fast-path: check cache with canonicalized key before creating a new clientset.
-	if entry, ok := p.clientsets[cacheLookupKey]; ok && time.Now().Before(entry.expiresAt) {
+	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry != nil && time.Now().Before(entry.expiresAt) {
 		p.mu.RUnlock()
 		return entry.clientset, nil
 	}
@@ -966,30 +908,18 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 		return nil, fmt.Errorf("create clientset for cluster %s: %w", name, err)
 	}
 
-	// Double-checked locking: re-check under write lock before caching.
-	// Another goroutine may have populated the entry while we were creating ours.
-	// Align clientset TTL with the underlying REST config TTL so kubeconfig-backed
-	// clusters (KubeconfigCacheTTL=15m) don't get the shorter RESTConfigCacheTTL (5m).
-	// Recompute `now` after the slow path to avoid stale expiry calculations.
-	now = time.Now()
 	p.mu.Lock()
-	if entry, ok := p.clientsets[cacheLookupKey]; ok && now.Before(entry.expiresAt) {
-		p.mu.Unlock()
-		return entry.clientset, nil // use the entry written by the other goroutine
+	defer p.mu.Unlock()
+	key := p.canonicalKeyLocked(name)
+	// Rotation or a new namesake can invalidate the input during construction.
+	current := p.rest[key]
+	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") {
+		return nil, fmt.Errorf("REST config for cluster %s changed while creating clientset", name)
 	}
-	clientsetTTL := RESTConfigCacheTTL
-	if rcEntry, ok := p.rest[cacheLookupKey]; ok {
-		// Derive clientset TTL from the REST config entry's remaining lifetime.
-		if remaining := time.Until(rcEntry.expiresAt); remaining > 0 {
-			clientsetTTL = remaining
-		}
+	if entry := p.clientsets[key]; entry != nil && time.Now().Before(entry.expiresAt) {
+		return entry.clientset, nil
 	}
-	p.clientsets[cacheLookupKey] = &cachedClientset{
-		clientset: cs,
-		expiresAt: now.Add(clientsetTTL),
-	}
-	p.mu.Unlock()
-
+	p.clientsets[key] = &cachedClientset{clientset: cs, expiresAt: current.expiresAt}
 	return cs, nil
 }
 
@@ -1137,10 +1067,9 @@ func (p *ClientProvider) Invalidate(namespace, name string) {
 
 // InvalidateSecret removes all cached entries (ClusterConfig + rest.Config) that rely on a specific secret.
 func (p *ClientProvider) InvalidateSecret(namespace, name string) {
-	key := cacheKey(namespace, name)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.isSecretTrackedLocked(key) {
+	if !p.isSecretTrackedLocked(namespace, name) {
 		return
 	}
 	metrics.ClusterCacheInvalidations.WithLabelValues("secret_update").Inc()
@@ -1149,20 +1078,19 @@ func (p *ClientProvider) InvalidateSecret(namespace, name string) {
 
 // IsSecretTracked reports whether the provider currently caches any cluster configs referencing the secret.
 func (p *ClientProvider) IsSecretTracked(namespace, name string) bool {
-	key := cacheKey(namespace, name)
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.isSecretTrackedLocked(key)
+	return p.isSecretTrackedLocked(namespace, name)
 }
 
-func (p *ClientProvider) isSecretTrackedLocked(key string) bool {
+func (p *ClientProvider) isSecretTrackedLocked(namespace, name string) bool {
 	// The registry scans dependencies too; retain no second credential index.
 	for _, entry := range p.rest {
 		if entry.clusterConfig == nil || entry.authType != breakglassv1alpha1.ClusterAuthTypeKubeconfig {
 			continue
 		}
 		ref := entry.clusterConfig.Spec.KubeconfigSecretRef
-		if ref != nil && cacheKey(ref.Namespace, ref.Name) == key {
+		if ref != nil && ref.Namespace == namespace && ref.Name == name {
 			return true
 		}
 	}
@@ -1292,23 +1220,20 @@ func (p *ClientProvider) evictClusterLocked(clusterKey string) {
 	}
 }
 
-func (p *ClientProvider) clearClusterLocked(clusterKey string) {
+func (p *ClientProvider) forgetBareNameLocked(name string) {
+	delete(p.byName, name)
+	delete(p.rest, name)
+	delete(p.clientsets, name)
+}
+
+func (p *ClientProvider) clearClusterLocked(key types.NamespacedName) {
+	clusterKey := cacheKey(key.Namespace, key.Name)
 	delete(p.data, clusterKey)
 	delete(p.rest, clusterKey)
 	delete(p.clientsets, clusterKey)
-	// Also evict any bare-name alias that maps to this canonical key.
-	for bare, canonical := range p.bareToCanonical {
-		if canonical == clusterKey {
-			delete(p.rest, bare)
-			delete(p.clientsets, bare)
-			delete(p.bareToCanonical, bare)
-			break
-		}
-	}
+	p.forgetBareNameLocked(key.Name)
 	if p.oidcProvider != nil {
-		if ns, name, ok := splitNamespacedName(clusterKey); ok {
-			p.oidcProvider.Invalidate(ns, name)
-		}
+		p.oidcProvider.Invalidate(key.Namespace, key.Name)
 	}
 	if p.circuitBreakers != nil {
 		p.circuitBreakers.Remove(clusterKey)
@@ -1327,17 +1252,18 @@ func (p *ClientProvider) clearClusterLocked(clusterKey string) {
 	}
 }
 
-func (p *ClientProvider) canonicalBreakerKey(clusterName string) string {
-	if ns, name, ok := splitNamespacedName(clusterName); ok {
-		return cacheKey(ns, name)
-	}
-	p.mu.RLock()
-	canonical, ok := p.bareToCanonical[clusterName]
-	p.mu.RUnlock()
-	if ok {
-		return canonical
+func (p *ClientProvider) canonicalKeyLocked(clusterName string) string {
+	canonical := p.byName[clusterName]
+	if canonical.unique {
+		return canonical.key
 	}
 	return clusterName
+}
+
+func (p *ClientProvider) canonicalBreakerKey(clusterName string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.canonicalKeyLocked(clusterName)
 }
 
 // AllowCluster checks whether a non-HTTP operation may start and returns the

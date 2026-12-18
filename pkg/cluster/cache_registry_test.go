@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -50,6 +51,30 @@ func TestKubeconfigRegistryReusesFreshPrivilegedClient(t *testing.T) {
 	p.Invalidate("registry", "target")
 	_, ok = p.remoteClients.Get(types.NamespacedName{Namespace: "registry", Name: "target"})
 	require.False(t, ok)
+}
+
+func TestGetClientsetDoesNotRestoreInvalidatedConfig(t *testing.T) {
+	for _, name := range []string{"target", "registry/target"} {
+		t.Run(name, func(t *testing.T) {
+			p, secret := registryTestProvider(t, mustBuildKubeconfigYAML("https://target.example"))
+			rc, err := p.GetRESTConfig(t.Context(), name)
+			require.NoError(t, err)
+			// Rotate after GetRESTConfig returns but before NewForConfig finishes.
+			inFlight := rest.CopyConfig(rc)
+			inFlight.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+				p.InvalidateSecret(secret.Namespace, secret.Name)
+				return rt
+			}
+			p.rest[name].config = inFlight
+			_, err = p.GetClientset(t.Context(), name)
+			require.ErrorContains(t, err, "changed while creating clientset")
+			require.NoError(t, p.k8s.Delete(t.Context(), secret))
+			for _, key := range []string{"target", "registry/target"} {
+				_, err = p.GetClientset(t.Context(), key)
+				require.ErrorContains(t, err, "fetch kubeconfig secret")
+			}
+		})
+	}
 }
 
 func TestKubeconfigFactoryDoesNotRetainConfigArgument(t *testing.T) {

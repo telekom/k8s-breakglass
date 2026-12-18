@@ -29,6 +29,27 @@ func (f *fakeCacheSyncer) WaitForCacheSync(_ context.Context) bool {
 	return f.synced
 }
 
+func TestTrimSecretMetadataPreservesRotationIdentity(t *testing.T) {
+	meta := &metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "hub", Name: "credentials", UID: "original", ResourceVersion: "42",
+			Annotations:   map[string]string{corev1.LastAppliedConfigAnnotation: `{"data":{"value":"YQ=="}}`},
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubectl"}},
+		},
+	}
+	want := meta.DeepCopy()
+	want.Annotations, want.ManagedFields = nil, nil
+	got, err := trimSecretMetadata(meta)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	meta.Kind = "ConfigMap"
+	meta.Annotations = map[string]string{"owner": "team"}
+	_, err = trimSecretMetadata(meta)
+	require.NoError(t, err)
+	require.Equal(t, "team", meta.Annotations["owner"])
+}
+
 func TestNewManager(t *testing.T) {
 	// Create a minimal scheme
 	scheme := runtime.NewScheme()

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -174,6 +175,30 @@ func TestClientProviderRealAPI(t *testing.T) {
 		waitEvicted(t, keys...)
 		_, err = provider.GetRESTConfig(ctx, a.Name)
 		require.ErrorContains(t, err, "fetch kubeconfig secret")
+	})
+
+	t.Run("new duplicate invalidates warm bare names but not explicit clients", func(t *testing.T) {
+		left := newNamespace(t, "remote-warm-left")
+		right := newNamespace(t, "remote-warm-right")
+		const name = "warm-target"
+		newCluster(t, left, name, newSecret(t, left, "credentials", config.Host).Name)
+		first, err := provider.GetClientset(ctx, name)
+		require.NoError(t, err)
+		duplicate := newCluster(t, right, name, newSecret(t, right, "credentials", config.Host).Name)
+		require.Eventually(t, func() bool {
+			_, err := provider.GetClientset(ctx, name)
+			return err != nil && strings.Contains(err.Error(), "multiple ClusterConfigs")
+		}, 10*time.Second, 10*time.Millisecond)
+		_, err = provider.GetAcrossAllNamespaces(ctx, name)
+		require.ErrorContains(t, err, "multiple ClusterConfigs")
+		explicit, err := provider.GetClientset(ctx, cacheKey(left, name))
+		require.NoError(t, err)
+		require.Same(t, first, explicit)
+		require.NoError(t, live.Delete(ctx, duplicate))
+		require.Eventually(t, func() bool {
+			cc, err := provider.GetAcrossAllNamespaces(ctx, name)
+			return err == nil && cc.Namespace == left
+		}, 10*time.Second, 10*time.Millisecond)
 	})
 
 	t.Run("ClusterConfig reference changes and deletion invalidate all layers", func(t *testing.T) {

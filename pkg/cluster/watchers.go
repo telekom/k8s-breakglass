@@ -31,6 +31,19 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 		return fmt.Errorf("get ClusterConfig informer: %w", err)
 	}
 	if _, err := ccInformer.AddEventHandler(clientcache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			cfg := extractClusterConfig(obj)
+			if cfg == nil {
+				return
+			}
+			// A new namesake invalidates a previously unique bare-name lookup,
+			// not the original namespace's explicit client.
+			provider.mu.Lock()
+			if cached := provider.data[provider.byName[cfg.Name].key]; cached != nil && cached.Namespace != cfg.Namespace {
+				provider.forgetBareNameLocked(cfg.Name)
+			}
+			provider.mu.Unlock()
+		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldCfg := extractClusterConfig(oldObj)
 			newCfg := extractClusterConfig(newObj)

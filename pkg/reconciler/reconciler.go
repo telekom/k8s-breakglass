@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -36,6 +37,15 @@ import (
 
 func boolPtr(val bool) *bool {
 	return &val
+}
+
+func trimSecretMetadata(obj any) (any, error) {
+	if secret, ok := obj.(*metav1.PartialObjectMetadata); ok && secret.GroupVersionKind() == corev1.SchemeGroupVersion.WithKind("Secret") {
+		// kubectl's last-applied annotation can contain the entire Secret.
+		secret.Annotations = nil
+		secret.ManagedFields = nil
+	}
+	return obj, nil
 }
 
 func NewManager(
@@ -85,6 +95,7 @@ func NewManager(
 		LeaderElection:          leaderElection,
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: leaderElectionNamespace,
+		Cache:                   crcache.Options{DefaultTransform: trimSecretMetadata},
 		Client: crclient.Options{
 			// A typed read would otherwise start a second informer retaining every
 			// Secret payload alongside the metadata-only invalidation watch.

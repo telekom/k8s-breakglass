@@ -48,6 +48,13 @@ func TestColdClusterLookupOnlyLoadsMatchingNames(t *testing.T) {
 	require.ErrorContains(t, err, "multiple ClusterConfigs")
 	require.Equal(t, []string{"target", "target"}, loaded)
 	loaded = nil
+	// An explicit lookup proves existence, not uniqueness across namespaces.
+	_, err = provider.GetInNamespace(t.Context(), "a", "target")
+	require.NoError(t, err)
+	_, err = provider.GetAcrossAllNamespaces(t.Context(), "target")
+	require.ErrorContains(t, err, "multiple ClusterConfigs")
+	require.Equal(t, []string{"target", "target"}, loaded)
+	loaded = nil
 	_, err = provider.GetRESTConfig(t.Context(), "target")
 	require.ErrorContains(t, err, "multiple ClusterConfigs")
 	require.Equal(t, []string{"target", "target"}, loaded)
@@ -513,26 +520,31 @@ func TestInvalidateSecret_RemovesMultipleClusters(t *testing.T) {
 	ctx := context.Background()
 
 	// Load both configs
-	_, err := provider.GetRESTConfig(ctx, "default/cluster-1")
+	first, err := provider.GetRESTConfig(ctx, "cluster-1")
 	require.NoError(t, err)
-	_, err = provider.GetRESTConfig(ctx, "default/cluster-2")
+	second, err := provider.GetRESTConfig(ctx, "cluster-2")
 	require.NoError(t, err)
 
 	// Both should be tracked
 	assert.True(t, provider.IsSecretTracked("default", "shared-secret"))
+	assert.False(t, provider.IsSecretTracked("other", "shared-secret"))
+	provider.InvalidateSecret("other", "shared-secret")
+	unchanged, err := provider.GetRESTConfig(ctx, "cluster-1")
+	require.NoError(t, err)
+	require.Same(t, first, unchanged)
 
 	// Invalidate the shared secret
 	provider.InvalidateSecret("default", "shared-secret")
 
-	// Both clusters should be evicted
-	provider.mu.RLock()
-	_, hasCluster1 := provider.rest["cluster-1"]
-	_, hasCluster2 := provider.rest["cluster-2"]
-	provider.mu.RUnlock()
-
-	assert.False(t, hasCluster1)
-	assert.False(t, hasCluster2)
 	assert.False(t, provider.IsSecretTracked("default", "shared-secret"))
+	for name, previous := range map[string]*rest.Config{"cluster-1": first, "cluster-2": second} {
+		fresh, err := provider.GetRESTConfig(ctx, name)
+		require.NoError(t, err)
+		require.NotSame(t, previous, fresh)
+		explicit, err := provider.GetRESTConfig(ctx, "default/"+name)
+		require.NoError(t, err)
+		require.Same(t, fresh, explicit)
+	}
 }
 
 // ============================================================================
@@ -1028,7 +1040,7 @@ current-context: test
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cc, sec).Build()
 	p := NewClientProviderWithCircuitBreaker(client, zap.NewNop().Sugar(), config)
 
-	// 2) Call GetRESTConfig with a bare name to populate the alias cache + bareToCanonical mapping
+	// 2) Call GetRESTConfig with a bare name to populate the alias cache and name index
 	cfg, err := p.GetRESTConfig(context.Background(), "test-cluster")
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
