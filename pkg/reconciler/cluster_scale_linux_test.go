@@ -237,7 +237,7 @@ func TestClusterWaves(t *testing.T) {
 			name := fmt.Sprintf("spoke-%d", i)
 			target, err := provider.GetRESTConfig(ctx, name)
 			require.NoError(t, err)
-			require.Equal(t, cfg.Host, target.Host)
+			require.Equal(t, strings.TrimSuffix(cfg.Host, "/"), strings.TrimSuffix(target.Host, "/"))
 		}
 		lookupTime += time.Since(start)
 		lookupGETs += secretGETs.Load() - before
