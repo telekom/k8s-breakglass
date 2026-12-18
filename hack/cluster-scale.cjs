@@ -59,6 +59,7 @@ function compare(base, head) {
 }
 
 function report(dir) {
+  if (fs.existsSync(path.join(dir, 'base-incompatible'))) return null;
   const revision = path.join(dir, 'base-sha');
   if (fs.statSync(revision).size !== 41) throw Error('Invalid base revision');
   const baseSha = fs.readFileSync(revision, 'utf8').trim();
@@ -72,6 +73,7 @@ function report(dir) {
 }
 
 async function publish(github, context, result) {
+  if (result === null) return;
   const run = context.payload.workflow_run;
   const marker = '<!-- cluster-scale -->';
   const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
@@ -96,4 +98,7 @@ async function publish(github, context, result) {
 }
 
 module.exports = { compare, report, publish };
-if (require.main === module) console.log(report(process.argv[2]).body);
+if (require.main === module) {
+  const result = report(process.argv[2]);
+  if (result) console.log(result.body);
+}

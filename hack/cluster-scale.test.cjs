@@ -3,7 +3,10 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { compare, publish } = require('./cluster-scale.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { compare, report, publish } = require('./cluster-scale.cjs');
 
 function trials(...peaks) {
   return peaks.map(peak => [0, 100, 200, 300].map(clusters => ({
@@ -66,6 +69,15 @@ test('report direct reads from a cached baseline and slower lookups without divi
   assert.match(compare(base, head).body, /Lookup wall time \(s\) \| 0\.30 \| 0\.60 \| \*\*\+100\.0%\*\*/);
   head[0][3].secretGETs = 1;
   assert.throws(() => compare(base, head), /Counter decreased/);
+});
+
+test('only an explicit incompatible baseline skips reporting without clearing a previous result', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cluster-scale-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, 'base-sha'), 'a'.repeat(40) + '\n');
+  assert.throws(() => report(dir), /ENOENT/);
+  fs.writeFileSync(path.join(dir, 'base-incompatible'), 'head only\n');
+  await publish({ paginate: () => assert.fail('unexpected PR lookup') }, { payload: {} }, report(dir));
 });
 
 test('post only for the current PR, update the bot comment and clear it after recovery', async () => {

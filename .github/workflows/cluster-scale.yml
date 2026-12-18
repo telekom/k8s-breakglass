@@ -5,6 +5,17 @@ name: Cluster scale
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'api/**'
+      - 'cmd/**'
+      - 'pkg/**'
+      - 'config/crd/**'
+      - 'go.*'
+      - 'Makefile'
+      - 'versions.env'
+      - 'hack/tools/setup-envtest/**'
+      - 'hack/cluster-scale*'
+      - '.github/workflows/cluster-scale*.yml'
   workflow_dispatch:
     inputs:
       clusters:
@@ -41,21 +52,33 @@ jobs:
         with:
           go-version-file: go.mod
       - run: node --test hack/cluster-scale.test.cjs
-      - name: Build identical workload against both revisions
+      - name: Build head and check baseline compatibility
+        shell: bash
         run: |
-          mkdir -p profiles
+          mkdir profiles
           git -C baseline rev-parse HEAD > profiles/base-sha
           make setup-envtest
           version=$(sed -n 's/^ENVTEST_K8S_VERSION=//p' versions.env)
           assets=$(bin/setup-envtest use "$version" --bin-dir "$PWD/bin" -p path)
           echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
-          cp pkg/reconciler/cluster_scale_linux_test.go baseline/pkg/reconciler/
-          go -C baseline test -c -o "$RUNNER_TEMP/base.test" ./pkg/reconciler
           go test -c -o "$RUNNER_TEMP/head.test" ./pkg/reconciler
+          workload=pkg/reconciler/cluster_scale_linux_test.go
+          if [[ -d baseline/pkg/reconciler ]]; then
+            cp "$workload" "baseline/$workload"
+            if go -C baseline test -c -o "$RUNNER_TEMP/base.test" ./pkg/reconciler 2>&1 | tee "$RUNNER_TEMP/base-build.log"; then
+              exit 0
+            fi
+            # Only diagnostics from the transplanted workload are optional.
+            grep -Eq '(^|/)cluster_scale_linux_test\.go:[0-9]+:' "$RUNNER_TEMP/base-build.log" || exit 1
+          fi
+          echo 'Baseline incompatible with the head workload; profiling head only. No comparison or PR comment update.' \
+            | tee profiles/base-incompatible >> "$GITHUB_STEP_SUMMARY"
       - name: Profile three cumulative waves in fresh processes
         run: |
+          revisions=(base head)
+          if [[ -f profiles/base-incompatible ]]; then revisions=(head); fi
           for trial in 1 2 3; do
-            for rev in base head; do
+            for rev in "${revisions[@]}"; do
               src="$PWD"
               if [[ $rev == base ]]; then src="$PWD/baseline"; fi
               out="$PWD/profiles/$rev/$trial"
@@ -78,6 +101,7 @@ jobs:
           name: cluster-samples
           path: |
             profiles/base-sha
+            profiles/base-incompatible
             profiles/*/*/samples.json
           if-no-files-found: error
           retention-days: 7

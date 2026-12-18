@@ -56,8 +56,15 @@ invalidates the bare alias when the informer observes it; explicit
 clientset construction, the provider rejects the stale result rather than
 repopulating the cache. A subsequent request resolves the current config.
 
-The **Cluster scale** GitHub Actions workflow compares the PR base and head
-on the same runner. Three waves add 300 ClusterConfigs each (1-500 per wave
+The **Cluster scale** GitHub Actions workflow runs for backend, CRD, build
+and profiling changes. It builds the head first and compares both revisions
+on the same runner using the same workload. If the base lacks the reconciler
+package or cannot compile the copied workload, CI still profiles the head
+three times and records the skipped comparison in the summary. It leaves
+any existing PR comment unchanged. Head failures and unrelated baseline
+build errors still fail CI.
+
+Three waves add 300 ClusterConfigs each (1-500 per wave
 on manual dispatch), each with a synthetic kubeconfig and an unrelated 256 KiB
 Secret. The real reconciler manager cache and client provider resolve all
 targets after each wave against a disposable envtest hub. Each revision
