@@ -85,7 +85,7 @@
     "stylelint-config-html": "^2.0.0",
     "terser": "^5.51.4",
     "typescript": "npm:@typescript/typescript6@~6.0.2",
-    "vite": "^8.4.2",
+    "vite": "^8.4.3",
     "vitest": "^5.1.2",
     "vue-eslint-parser": "^10.5.1",
     "vue-tsc": "^3.4.1"
