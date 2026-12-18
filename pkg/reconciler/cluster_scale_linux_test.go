@@ -55,6 +55,7 @@ import (
 type waveInput struct {
 	Host          string
 	CA, Cert, Key []byte
+	Spoke         []byte
 	Start, End    int
 }
 
@@ -81,11 +82,7 @@ func TestSeedClusterWave(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "other-" + name},
 			Data:       map[string][]byte{"payload": make([]byte, 256<<10)},
 		}))
-		raw := fmt.Sprintf(`{"apiVersion":"v1","kind":"Config","current-context":"test",
-"contexts":[{"name":"test","context":{"cluster":"test","user":"test"}}],
-"clusters":[{"name":"test","cluster":{"server":"https://%s.invalid"}}],
-"users":[{"name":"test","user":{}}]}`, name)
-		require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": []byte(raw)}}))
+		require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": in.Spoke}}))
 		require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.ClusterConfig{
 			ObjectMeta: meta,
 			Spec: breakglassv1alpha1.ClusterConfigSpec{
@@ -138,6 +135,11 @@ func TestClusterWaves(t *testing.T) {
 	cfg, err := environment.Start()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, environment.Stop()) })
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	probe, err := environment.AddUser(envtest.User{Name: "scale-rbac"}, nil)
+	require.NoError(t, err)
+	spoke, err := probe.KubeConfig()
+	require.NoError(t, err)
 	cfg.QPS, cfg.Burst = 200, 400
 	var secretGETs atomic.Int64
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
@@ -213,7 +215,7 @@ func TestClusterWaves(t *testing.T) {
 	record(0)
 	for wave := range 3 {
 		count := (wave + 1) * size
-		input, err := json.Marshal(waveInput{cfg.Host, cfg.CAData, cfg.CertData, cfg.KeyData, wave * size, count})
+		input, err := json.Marshal(waveInput{cfg.Host, cfg.CAData, cfg.CertData, cfg.KeyData, spoke, wave * size, count})
 		require.NoError(t, err)
 		seed := exec.CommandContext(ctx, binary, "-test.run=^TestSeedClusterWave$")
 		seed.Env = append(os.Environ(), "CLUSTER_SCALE_SEED=1")
@@ -235,7 +237,7 @@ func TestClusterWaves(t *testing.T) {
 			name := fmt.Sprintf("spoke-%d", i)
 			target, err := provider.GetRESTConfig(ctx, name)
 			require.NoError(t, err)
-			require.Equal(t, "https://"+name+".invalid", target.Host)
+			require.Equal(t, cfg.Host, target.Host)
 		}
 		lookupTime += time.Since(start)
 		lookupGETs += secretGETs.Load() - before
@@ -297,7 +299,7 @@ func TestClusterWaves(t *testing.T) {
 	}
 	t.Logf("Keycloak approver config: 100 warm loads, %d Secret GETs, %s elapsed", secretGETs.Load()-before, time.Since(start))
 
-	samples[3].Authorization = measureAuthorization(t, ctx, environment, mgr, provider, &secretGETs)
+	samples[3].Authorization = measureAuthorization(t, ctx, mgr, provider, &secretGETs, size*3)
 	require.EqualValues(t, 1, memberships.Load(), "the real approver resolver must load and reuse group membership")
 	data, err := json.Marshal(samples)
 	require.NoError(t, err)
@@ -309,26 +311,22 @@ type authorizationSample struct {
 	Workers    int   `json:"workers"`
 	P50Usec    int64 `json:"p50Usec"`
 	P95Usec    int64 `json:"p95Usec"`
+	WallUsec   int64 `json:"wallUsec"`
 	SecretGETs int64 `json:"secretGETs"`
 }
 
 // Use the disposable API server as the spoke too, so the production RBAC
 // probes and final live reads run without a second cluster or external traffic.
-func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Environment, mgr ctrl.Manager, provider *cluster.ClientProvider, gets *atomic.Int64) map[string]authorizationSample {
+func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, provider *cluster.ClientProvider, gets *atomic.Int64, fleet int) map[string]authorizationSample {
 	t.Helper()
-	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
 	hub := mgr.GetClient()
-	const target = "scale-rbac"
+	const target = "spoke-0"
 	const grant = "scale-readers"
-	probe, err := env.AddUser(envtest.User{Name: target}, nil)
-	require.NoError(t, err)
-	raw, err := probe.KubeConfig()
-	require.NoError(t, err)
 	for _, role := range []struct {
 		name, kind string
 		rules      []rbacv1.PolicyRule
 	}{
-		{target, rbacv1.UserKind, []rbacv1.PolicyRule{
+		{"scale-rbac", rbacv1.UserKind, []rbacv1.PolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"users"}, ResourceNames: []string{breakglass.AuthCheckerUsername}, Verbs: []string{"impersonate"}},
 			{APIGroups: []string{""}, Resources: []string{"groups"}, ResourceNames: []string{grant}, Verbs: []string{"impersonate"}},
 		}},
@@ -346,12 +344,6 @@ func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Enviro
 		}))
 	}
 	meta := metav1.ObjectMeta{Namespace: "default", Name: target}
-	require.NoError(t, hub.Create(ctx, &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"value": raw}}))
-	require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.ClusterConfig{
-		ObjectMeta: meta, Spec: breakglassv1alpha1.ClusterConfigSpec{
-			KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: meta.Namespace, Name: target},
-		},
-	}))
 	esc := &breakglassv1alpha1.BreakglassEscalation{
 		ObjectMeta: meta, Spec: breakglassv1alpha1.BreakglassEscalationSpec{
 			Allowed:        breakglassv1alpha1.BreakglassEscalationAllowed{Clusters: []string{target}, Groups: []string{"requesters"}},
@@ -362,10 +354,11 @@ func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Enviro
 		},
 	}
 	require.NoError(t, hub.Create(ctx, esc))
-	for _, name := range []string{"session", "keycloak"} {
+	seedSession := func(name, clusterName, user string) {
+		t.Helper()
 		session := &breakglassv1alpha1.BreakglassSession{
 			ObjectMeta: metav1.ObjectMeta{Namespace: meta.Namespace, Name: name},
-			Spec:       breakglassv1alpha1.BreakglassSessionSpec{Cluster: target, User: name + "@example.org", GrantedGroup: grant},
+			Spec:       breakglassv1alpha1.BreakglassSessionSpec{Cluster: clusterName, User: user + "@example.org", GrantedGroup: grant},
 		}
 		if name == "keycloak" {
 			session.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(esc, breakglassv1alpha1.GroupVersion.WithKind("BreakglassEscalation"))}
@@ -376,6 +369,11 @@ func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Enviro
 			Approvers: []string{"reviewer@example.org"}, ApproverIdentityProviders: []string{"scale-approver"},
 		}
 		require.NoError(t, hub.Status().Update(ctx, session))
+	}
+	seedSession("keycloak", target, "keycloak")
+	for i := range fleet {
+		name := fmt.Sprintf("spoke-%d", i)
+		seedSession(name, name, "session")
 	}
 
 	log := zap.NewNop().Sugar()
@@ -389,11 +387,12 @@ func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Enviro
 	require.NoError(t, controller.Register(router.Group(base, controller.Handlers()...)))
 	results := make(map[string]authorizationSample)
 	for _, scenario := range []struct {
-		name, user string
-		workers    int
+		name, user     string
+		workers, count int
 	}{
-		{"allow", "session", 1}, {"deny", "none", 1}, {"cold", "session", 1},
-		{"keycloak", "keycloak", 1}, {"parallel", "keycloak", 4},
+		{"allow", "session", 1, 100}, {"deny", "none", 1, 100}, {"cold", "session", 1, 100},
+		{"keycloak", "keycloak", 1, 100}, {"parallel", "keycloak", 4, 100},
+		{"fleet", "session", min(16, fleet), fleet}, {"repeat", "session", min(16, fleet), fleet},
 	} {
 		payload, err := json.Marshal(authorizationv1.SubjectAccessReview{
 			TypeMeta: metav1.TypeMeta{APIVersion: authorizationv1.SchemeGroupVersion.String(), Kind: "SubjectAccessReview"},
@@ -403,8 +402,8 @@ func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Enviro
 			},
 		})
 		require.NoError(t, err)
-		request := func() (int64, error) {
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, base+"/authorize/"+target, bytes.NewReader(payload))
+		request := func(clusterName string) (int64, error) {
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, base+"/authorize/"+clusterName, bytes.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			start := time.Now()
@@ -415,37 +414,46 @@ func measureAuthorization(t *testing.T, ctx context.Context, env *envtest.Enviro
 				response.Kind != "SubjectAccessReview" || response.Status.Allowed != (scenario.name != "deny") ||
 				(!response.Status.Allowed && !strings.Contains(response.Status.Reason, "?search="+target)) ||
 				(response.Status.Allowed && !strings.Contains(response.Status.Reason, "Allowed by RBAC")) {
-				return 0, fmt.Errorf("%s: unexpected SAR response: HTTP %d, %s", scenario.name, w.Code, w.Body.String())
+				return 0, fmt.Errorf("%s on %s: unexpected SAR response: HTTP %d, %s", scenario.name, clusterName, w.Code, w.Body.String())
 			}
 			return elapsed, nil
 		}
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			_, err := request()
+			_, err := request(target)
 			require.NoError(c, err)
 		}, 10*time.Second, 50*time.Millisecond)
 		// Refill the hub client's 400-token burst at 200 QPS between batches.
 		time.Sleep(2 * time.Second)
-		const count = 100
-		var timings [count]int64
-		var errs [count]error
+		count := scenario.count
+		timings := make([]int64, count)
+		errs := make([]error, count)
 		before := gets.Load()
+		start := time.Now()
 		var wg sync.WaitGroup
 		for worker := range scenario.workers {
 			wg.Go(func() {
 				for i := worker; i < count; i += scenario.workers {
-					if scenario.name == "cold" {
+					name := target
+					switch scenario.name {
+					case "cold":
 						provider.Invalidate(meta.Namespace, target)
+					case "fleet", "repeat":
+						name = fmt.Sprintf("spoke-%d", i)
 					}
-					timings[i], errs[i] = request()
+					timings[i], errs[i] = request(name)
 				}
 			})
 		}
 		wg.Wait()
+		wall := time.Since(start)
 		for _, err := range errs {
 			require.NoError(t, err)
 		}
-		slices.Sort(timings[:])
-		results[scenario.name] = authorizationSample{count, scenario.workers, timings[49], timings[94], gets.Load() - before}
+		slices.Sort(timings)
+		results[scenario.name] = authorizationSample{
+			Requests: count, Workers: scenario.workers, WallUsec: wall.Microseconds(), SecretGETs: gets.Load() - before,
+			P50Usec: timings[(count*50-1)/100], P95Usec: timings[(count*95-1)/100],
+		}
 		t.Logf("SAR %s: %+v", scenario.name, results[scenario.name])
 	}
 	return results

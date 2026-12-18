@@ -14,8 +14,11 @@ function trials(...peaks) {
     clusters, peakKiB: peak * 1024, heapBytes: 20 * 1024 ** 2,
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
     secretGETs: 0, lookupUsec: clusters * 1000,
-    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel'].map(name =>
-      [name, { requests: 100, workers: name === 'parallel' ? 4 : 1, p50Usec: 1000, p95Usec: 2000, secretGETs: 0 }])) : undefined,
+    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat'].map(name => {
+      const fleet = name === 'fleet' || name === 'repeat';
+      return [name, { requests: fleet ? clusters : 100, workers: fleet ? 16 : name === 'parallel' ? 4 : 1,
+        wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0 }];
+    })) : undefined,
   })));
 }
 
@@ -31,6 +34,15 @@ test('compare matched SAR latency and GETs independently of manager metrics', ()
   assert.match(result.body, /Keycloak allow \(4 in flight\) p95 \(ms\) \| 2\.00 \| 2\.50 \| \*\*\+25\.0%\*\*/);
   for (const trial of head) trial[3].authorization.cold.secretGETs = 100;
   assert.match(compare(base, head).body, /Cold allow .*Secret GETs .* \*\*\+100\*\*/);
+});
+test('report fleet throughput only for the same request count and concurrency', () => {
+  const head = trials(100, 100, 100);
+  for (const trial of head) trial[3].authorization.repeat.wallUsec *= 2;
+  const result = compare(base, head);
+  assert.equal(result.significant, true);
+  assert.match(result.body, /Fleet allow, repeat .*throughput .*300\.00 \| 150\.00 \| \*\*-50\.0%\*\*/);
+  head[1][3].authorization.fleet.requests = 100;
+  assert.throws(() => compare(base, head), /Invalid authorization sample/);
 });
 test('reject missing, malformed and unmatched authorization trials', () => {
   for (const patch of [{ workers: 4 }, { requests: 99 }, { p50Usec: 2001 }, { p95Usec: 'bad' }, { secretGETs: -1 }]) {
