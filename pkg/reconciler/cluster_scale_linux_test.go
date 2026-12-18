@@ -347,6 +347,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 	esc := &breakglassv1alpha1.BreakglassEscalation{
 		ObjectMeta: meta, Spec: breakglassv1alpha1.BreakglassEscalationSpec{
 			Allowed:        breakglassv1alpha1.BreakglassEscalationAllowed{Clusters: []string{target}, Groups: []string{"requesters"}},
+			Approvers:      breakglassv1alpha1.BreakglassEscalationApprovers{Groups: []string{"security"}},
 			EscalatedGroup: grant,
 			PodSecurityOverrides: &breakglassv1alpha1.PodSecurityOverrides{
 				Enabled: true, RequireApproval: true, Approvers: &breakglassv1alpha1.PodSecurityApprovers{Groups: []string{"security"}},
