@@ -60,7 +60,16 @@ func TestApproverResolverReusesProductionMembershipCache(t *testing.T) {
 	idp, secret := approverResolverProvider("provider")
 	idp.Spec.Keycloak.BaseURL = server.URL
 	idp.Spec.Keycloak.CertificateAuthority = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
-	kube := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(idp, secret).Build()
+	var secretReads atomic.Int32
+	kube := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(idp, secret).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					secretReads.Add(1)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
 	core, observed := observer.New(zap.DebugLevel)
 	controller := &WebhookController{log: zap.New(core).Sugar(), escalManager: &escalation.EscalationManager{Client: kube}}
 	first, err := controller.resolveApproverProvider(context.Background(), idp.Name)
@@ -77,6 +86,7 @@ func TestApproverResolverReusesProductionMembershipCache(t *testing.T) {
 	require.EqualValues(t, 1, searches.Load())
 	require.EqualValues(t, 1, members.Load())
 	require.EqualValues(t, 1, details.Load())
+	require.EqualValues(t, 3, secretReads.Load(), "initial and both cached resolver lookups check for rotation")
 	require.NotEmpty(t, observed.FilterMessage("Loading specific IdentityProvider resource").All())
 	require.Len(t, observed.FilterMessage("Keycloak group sync enabled").All(), 1)
 	require.NotEmpty(t, observed.FilterMessage("Keycloak cache hit for group").All())

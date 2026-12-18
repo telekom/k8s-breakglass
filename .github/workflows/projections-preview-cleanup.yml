@@ -23,8 +23,10 @@ on:
 permissions: {}
 
 concurrency:
-  group: projections-preview-cleanup-${{ github.event.pull_request.number || 'sweep' }}
+  # Serialize close-time removal with the trusted publisher for this branch.
+  group: projections-pull-request-${{ github.event.pull_request.head.repo.full_name && format('{0}-{1}', github.event.pull_request.head.repo.full_name, github.event.pull_request.head.ref) || 'sweep' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   cleanup:

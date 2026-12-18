@@ -78,12 +78,24 @@ fixture setup, readiness polls and list/watch traffic. The test uses a
 loopback hub with client QPS 200 and burst 400; remote latency and production
 throttling can make direct reads slower.
 
+After the profiles close, each trial logs the GET count and time for 100
+warm Keycloak approver configuration loads. For pod-security override
+group checks, the webhook reloads credentials under its resolver mutex,
+even on a membership cache hit. Each distinct Keycloak provider reached
+per decision adds one direct Secret GET; explicit user matches need none
+if they short-circuit before group resolution. At 20 such single-provider
+decisions/s that is 20 GETs/s. A slow GET delays other resolver loads.
+This preserves rotation and deletion checks. The timing excludes external
+Keycloak calls, mutex queueing and other authorization work.
+
 The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
 32 MiB allocations, 0.25 seconds of CPU or lookup time, or 50 Secret GETs.
 Thresholds use raw integer samples before display conversion or rounding.
-For a zero GET baseline only the absolute threshold applies. It removes the
+For a zero GET baseline only the absolute threshold applies. Only a run
+matching both the current PR head and the measured base SHA can change
+the comment. It removes the
 comment when a new successful comparison is within those thresholds. These are noise filters,
 not a statistical significance test or a merge gate.
 

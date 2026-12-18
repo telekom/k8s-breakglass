@@ -12,7 +12,9 @@ permissions: {}
 
 concurrency:
   group: projections-pull-request-${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha || format('{0}-{1}', github.event.workflow_run.head_repository.full_name || github.event.workflow_run.id, github.event.workflow_run.head_branch) }}
-  cancel-in-progress: ${{ github.event.workflow_run.event == 'pull_request' }}
+  # A late workflow_run must not cancel a close-time cleanup in the same group.
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   pull-request:

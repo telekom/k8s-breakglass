@@ -59,12 +59,16 @@ function compare(base, head) {
 }
 
 function report(dir) {
+  const revision = path.join(dir, 'base-sha');
+  if (fs.statSync(revision).size !== 41) throw Error('Invalid base revision');
+  const baseSha = fs.readFileSync(revision, 'utf8').trim();
+  if (!/^[0-9a-f]{40}$/.test(baseSha)) throw Error('Invalid base revision');
   const trials = rev => [1, 2, 3].map(n => {
     const file = path.join(dir, rev, String(n), 'samples.json');
     if (fs.statSync(file).size > 4096) throw Error('Oversized sample');
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   });
-  return compare(trials('base'), trials('head'));
+  return { ...compare(trials('base'), trials('head')), baseSha };
 }
 
 async function publish(github, context, result) {
@@ -76,7 +80,8 @@ async function publish(github, context, result) {
   for (const pr of prs) {
     if (pr.state !== 'open' || pr.head.sha !== run.head_sha ||
         pr.head.repo?.id !== run.head_repository.id || pr.head.ref !== run.head_branch ||
-        pr.base.repo.id !== context.payload.repository.id || pr.base.ref !== 'main') continue;
+        pr.base.repo.id !== context.payload.repository.id || pr.base.ref !== 'main' ||
+        pr.base.sha !== result.baseSha) continue;
     const issue = { ...context.repo, issue_number: pr.number };
     const comments = await github.paginate(github.rest.issues.listComments, issue);
     const old = comments.find(c => c.user.login === 'github-actions[bot]' && c.body?.startsWith(marker));
@@ -84,7 +89,7 @@ async function publish(github, context, result) {
       if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
       continue;
     }
-    const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · \`${run.head_sha}\``;
+    const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · \`${pr.base.sha}\` → \`${run.head_sha}\``;
     if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
     else await github.rest.issues.createComment({ ...issue, body });
   }

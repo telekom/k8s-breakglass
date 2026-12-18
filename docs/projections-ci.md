@@ -52,7 +52,11 @@ attestation or SARIF upload.
 
 The `Projections preview cleanup` workflow removes legacy `gh-pages` previews
 (without creating `gh-pages` when absent) and per-PR `projections-snapshots`
-directories when a same-repository PR closes. Fork PRs (whose `pull_request`
+directories when a same-repository PR closes. Close-time cleanup queues
+behind direct PR comparisons for the same repository and head branch, so a
+publisher already running cannot recreate previews after removal. The
+weekly sweep also covers races with main-push comparison batches.
+Fork PRs (whose `pull_request`
 close event receives a read-only token even though `workflow_run` publishes
 their comparison images) and PRs closed with merge conflicts are cleaned by the
 weekly (or manual) sweep. The cleanup workflow is excluded from `ci-gate.yml`

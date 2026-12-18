@@ -70,7 +70,8 @@ test('report direct reads from a cached baseline and slower lookups without divi
 
 test('post only for the current PR, update the bot comment and clear it after recovery', async () => {
   const head = { sha: 'abc', ref: 'feature', repo: { id: 2 } };
-  const pr = { state: 'open', head, base: { ref: 'main', repo: { id: 1 } }, number: 5 };
+  const baseSha = 'a'.repeat(40);
+  const pr = { state: 'open', head, base: { ref: 'main', sha: baseSha, repo: { id: 1 } }, number: 5 };
   const run = { head_sha: head.sha, head_branch: head.ref, head_repository: head.repo, html_url: 'https://example.org/run' };
   const context = { repo: { owner: 'org', repo: 'repo' }, payload: { workflow_run: run, repository: pr.base.repo } };
   const comments = [{ id: 1, user: { login: 'human' }, body: '<!-- cluster-scale -->' }];
@@ -83,14 +84,17 @@ test('post only for the current PR, update the bot comment and clear it after re
   };
   const repos = { listPullRequestsAssociatedWithCommit: () => [pr, { ...pr, number: 6, head: { ...head, sha: 'new' } }] };
   const github = { rest: { issues, repos }, paginate: fn => fn() };
-  const quiet = compare(base, base);
-  const changed = compare(base, trials(140, 130, 120));
+  const quiet = { ...compare(base, base), baseSha };
+  const changed = { ...compare(base, trials(140, 130, 120)), baseSha };
+  await publish(github, context, { ...changed, baseSha: 'b'.repeat(40) });
   await publish(github, context, quiet);
   await publish(github, context, changed);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 2), ['create', 5]);
   assert.match(calls[0][2], /\+30\.0%/);
   comments.push({ id: 2, user: { login: 'github-actions[bot]' }, body: calls[0][2] });
+  await publish(github, context, { ...quiet, baseSha: 'b'.repeat(40) });
+  assert.equal(calls.length, 1, 'a stale baseline cannot clear the current report');
   await publish(github, context, changed);
   await publish(github, context, quiet);
   assert.deepEqual(calls.slice(1).map(call => call.slice(0, 2)), [['update', 2], ['delete', 2]]);

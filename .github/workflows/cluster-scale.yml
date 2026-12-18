@@ -43,6 +43,8 @@ jobs:
       - run: node --test hack/cluster-scale.test.cjs
       - name: Build identical workload against both revisions
         run: |
+          mkdir -p profiles
+          git -C baseline rev-parse HEAD > profiles/base-sha
           make setup-envtest
           version=$(sed -n 's/^ENVTEST_K8S_VERSION=//p' versions.env)
           assets=$(bin/setup-envtest use "$version" --bin-dir "$PWD/bin" -p path)
@@ -60,7 +62,7 @@ jobs:
               mkdir -p "$out"
               (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" \
                 "$RUNNER_TEMP/$rev.test" -test.run '^TestClusterWaves$' -test.v \
-                -test.timeout 5m -test.cpuprofile "$out/cpu.pprof")
+                -test.timeout 5m)
               test -s "$out/samples.json"
               go tool pprof -top -nodecount=12 "$out/cpu.pprof" | tee "$out/cpu.txt"
               for metric in inuse_space alloc_space; do
@@ -74,7 +76,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cluster-samples
-          path: profiles/*/*/samples.json
+          path: |
+            profiles/base-sha
+            profiles/*/*/samples.json
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -16,6 +16,7 @@ import (
 	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
+	"github.com/telekom/k8s-breakglass/pkg/config"
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -188,6 +190,14 @@ func TestClusterWaves(t *testing.T) {
 	}
 	binary, err := os.Executable()
 	require.NoError(t, err)
+	cpu, err := os.Create(filepath.Join(dir, "cpu.pprof"))
+	require.NoError(t, err)
+	stopCPU := sync.OnceFunc(func() {
+		pprof.StopCPUProfile()
+		require.NoError(t, cpu.Close())
+	})
+	t.Cleanup(stopCPU)
+	require.NoError(t, pprof.StartCPUProfile(cpu))
 	record(0)
 	for wave := range 3 {
 		count := (wave + 1) * size
@@ -219,6 +229,7 @@ func TestClusterWaves(t *testing.T) {
 		lookupGETs += secretGETs.Load() - before
 		record(count)
 	}
+	stopCPU()
 	heap, err := os.Create(filepath.Join(dir, "heap.pprof"))
 	require.NoError(t, err)
 	require.NoError(t, pprof.WriteHeapProfile(heap))
@@ -227,4 +238,37 @@ func TestClusterWaves(t *testing.T) {
 	data, err := json.Marshal(samples)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "samples.json"), data, 0o600))
+
+	// Isolate the serialized config load in resolveApproverProvider from the
+	// wave profiles. No group membership or external Keycloak calls are made.
+	idp := &breakglassv1alpha1.IdentityProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "scale-approver"},
+		Spec: breakglassv1alpha1.IdentityProviderSpec{
+			OIDC:              breakglassv1alpha1.OIDCConfig{Authority: "https://issuer.invalid", ClientID: "test", ExpectedAudience: "test"},
+			GroupSyncProvider: breakglassv1alpha1.GroupSyncProviderKeycloak,
+			Keycloak: &breakglassv1alpha1.KeycloakGroupSync{
+				BaseURL: "https://groups.invalid", Realm: "test", ClientID: "sync",
+				ClientSecretRef: breakglassv1alpha1.SecretKeyReference{Namespace: "default", Name: "scale-approver", Key: "value"},
+			},
+		},
+	}
+	require.NoError(t, hub.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "scale-approver"},
+		Data:       map[string][]byte{"value": []byte("synthetic")},
+	}))
+	require.NoError(t, hub.Create(ctx, idp))
+	loader := config.NewIdentityProviderLoader(hub).WithLogger(log)
+	require.Eventually(t, func() bool {
+		_, err := loader.LoadIdentityProviderByName(ctx, idp.Name)
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+	before := secretGETs.Load()
+	start := time.Now()
+	for range 100 {
+		loaded, err := loader.LoadIdentityProviderByName(ctx, idp.Name)
+		require.NoError(t, err)
+		require.NotNil(t, loaded.Keycloak)
+		require.Equal(t, "synthetic", loaded.Keycloak.ClientSecret)
+	}
+	t.Logf("Keycloak approver config: 100 warm loads, %d Secret GETs, %s elapsed", secretGETs.Load()-before, time.Since(start))
 }
