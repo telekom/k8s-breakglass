@@ -140,14 +140,20 @@ func TestApproverResolverReloadsIdentityAndCredentials(t *testing.T) {
 
 func TestWarmApproverReadCannotBlockOrUndoRotation(t *testing.T) {
 	t.Run("rotation", func(t *testing.T) {
-		testWarmApproverRead(t, "initial", "rotated")
+		testWarmApproverRead(t, "initial", "rotated", nil)
 	})
 	t.Run("rollback", func(t *testing.T) {
-		testWarmApproverRead(t, "rotated", "initial")
+		testWarmApproverRead(t, "rotated", "initial", nil)
+	})
+	t.Run("delayed failure after revalidation", func(t *testing.T) {
+		testWarmApproverRead(t, "initial", "initial", context.DeadlineExceeded)
+	})
+	t.Run("delayed cancellation after rotation", func(t *testing.T) {
+		testWarmApproverRead(t, "initial", "rotated", context.Canceled)
 	})
 }
 
-func testWarmApproverRead(t *testing.T, delayedValue, currentValue string) {
+func testWarmApproverRead(t *testing.T, delayedValue, currentValue string, delayedErr error) {
 	t.Helper()
 	idp, secret := approverResolverProvider("provider")
 	paused := make(chan struct{})
@@ -161,6 +167,9 @@ func testWarmApproverRead(t *testing.T, delayedValue, currentValue string) {
 				close(paused)
 				select {
 				case <-release:
+					if delayedErr != nil {
+						return delayedErr
+					}
 				case <-ctx.Done():
 					return ctx.Err()
 				}
@@ -177,13 +186,14 @@ func testWarmApproverRead(t *testing.T, delayedValue, currentValue string) {
 		secret.Data["secret"] = []byte(delayedValue)
 		require.NoError(t, kube.Update(ctx, secret))
 	}
-	slow := make(chan breakglass.GroupMemberResolver, 1)
+	type result struct {
+		resolver breakglass.GroupMemberResolver
+		err      error
+	}
+	slow := make(chan result, 1)
 	go func() {
 		resolver, err := controller.resolveApproverProvider(ctx, idp.Name)
-		if err != nil {
-			t.Errorf("delayed resolver: %v", err)
-		}
-		slow <- resolver
+		slow <- result{resolver, err}
 	}()
 	select {
 	case <-paused:
@@ -204,7 +214,17 @@ func testWarmApproverRead(t *testing.T, delayedValue, currentValue string) {
 	case <-ctx.Done():
 		t.Fatal("rotation blocked on earlier read")
 	}
-	require.Same(t, current, <-slow)
+	got := <-slow
+	if delayedErr != nil {
+		require.ErrorIs(t, got.err, delayedErr)
+		require.Nil(t, got.resolver)
+		next, err := controller.resolveApproverProvider(ctx, idp.Name)
+		require.NoError(t, err)
+		require.Same(t, current, next)
+	} else {
+		require.NoError(t, got.err)
+		require.Same(t, current, got.resolver)
+	}
 	require.Equal(t, currentValue, controller.approverResolvers[idp.Name].config.keycloak.ClientSecret)
 }
 

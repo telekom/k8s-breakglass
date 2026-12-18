@@ -308,8 +308,9 @@ func approverResolverKey(idp *config.IdentityProviderConfig) approverResolverCon
 }
 
 type cachedApproverResolver struct {
-	config   approverResolverConfig
-	resolver breakglass.GroupMemberResolver
+	config      approverResolverConfig
+	resolver    breakglass.GroupMemberResolver
+	validations uint64
 }
 
 type WebhookController struct {
@@ -842,14 +843,17 @@ func (wc *WebhookController) resolveApproverProvider(ctx context.Context, provid
 	loader := config.NewIdentityProviderLoader(wc.escalManager.Client).WithLogger(log)
 	var idp *config.IdentityProviderConfig
 	var err error
+	var validations uint64
 	wc.approverResolverMu.Lock()
 	cached := wc.approverResolvers[provider]
 	if cached != nil {
+		validations = cached.validations
 		wc.approverResolverMu.Unlock()
 		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
 		unchanged := err == nil && approverResolverKey(idp) == cached.config
 		wc.approverResolverMu.Lock()
 		if unchanged && wc.approverResolvers[provider] == cached {
+			cached.validations++
 			wc.approverResolverMu.Unlock()
 			return cached.resolver, nil
 		}
@@ -857,15 +861,19 @@ func (wc *WebhookController) resolveApproverProvider(ctx context.Context, provid
 	defer wc.approverResolverMu.Unlock()
 	// A rollback can leave the cached pointer unchanged. Never publish a
 	// different configuration based solely on an unlocked read.
-	if err == nil || wc.approverResolvers[provider] != cached {
+	if err == nil {
 		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
 	}
 	if err != nil {
-		delete(wc.approverResolvers, provider)
+		// An overlapping success can revalidate the same resolver pointer.
+		if cached != nil && wc.approverResolvers[provider] == cached && cached.validations == validations {
+			delete(wc.approverResolvers, provider)
+		}
 		return nil, fmt.Errorf("load approver identity provider %q: %w", provider, err)
 	}
 	key := approverResolverKey(idp)
 	if cached, ok := wc.approverResolvers[provider]; ok && cached.config == key {
+		cached.validations++
 		return cached.resolver, nil
 	}
 	resolver := escalation.SetupResolver(idp, log)

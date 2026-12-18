@@ -103,6 +103,8 @@ hit. Warm reads run in parallel. Cold loads run under the publication lock.
 If a warm read sees different credentials or overlaps a resolver replacement
 or eviction, the webhook reloads under that lock. This prevents a delayed
 read from undoing a rollback even when the cached resolver never changed.
+Failed reads still fail closed, but do not evict a resolver another request
+successfully revalidated or replaced while the failed read was in progress.
 Each distinct Keycloak provider reached
 per decision adds one direct Secret GET; explicit user matches need none
 if they short-circuit before group resolution. At 20 such single-provider
