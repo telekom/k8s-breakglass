@@ -25,6 +25,15 @@ test('flag both regressions and improvements at the boundary', () => {
     assert.match(result.body, /\*\*[+-]15\.0%\*\*/);
   }
 });
+test('compare CPU microseconds before rounding or converting to seconds', () => {
+  const cpu = usec => trials(100, 100, 100).map(samples =>
+    samples.map(s => ({ ...s, cpuUsec: 10000 + Math.floor(usec * s.clusters / 300) })));
+  const baseline = cpu(2400000);
+  assert.match(compare(baseline, cpu(2040000)).body, /\*\*-15\.0%\*\*/);
+  assert.equal(compare(baseline, cpu(2040001)).significant, false);
+  assert.equal(compare(cpu(1250000), cpu(1500000)).significant, true);
+  assert.equal(compare(cpu(1250000), cpu(1499999)).significant, false);
+});
 test('subtract startup CPU and flag workload drift', () => {
   const head = trials(100, 100, 100);
   for (const samples of head) {

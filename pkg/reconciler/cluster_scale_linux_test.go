@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
@@ -31,6 +32,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -80,6 +83,32 @@ func TestSeedClusterWave(t *testing.T) {
 	}
 }
 
+// Observe registration rather than asking for a particular Secret type:
+// requesting the wrong type would start a second informer on one revision.
+type waveManager struct {
+	ctrl.Manager
+	watched *waveCache
+}
+
+func (m waveManager) GetCache() crcache.Cache { return m.watched }
+
+type waveCache struct {
+	crcache.Cache
+	secret client.Object
+}
+
+func (c *waveCache) GetInformer(ctx context.Context, obj client.Object, opts ...crcache.InformerGetOption) (crcache.Informer, error) {
+	switch o := obj.(type) {
+	case *corev1.Secret:
+		c.secret = o.DeepCopy()
+	case *metav1.PartialObjectMetadata:
+		if o.GroupVersionKind() == corev1.SchemeGroupVersion.WithKind("Secret") {
+			c.secret = o.DeepCopy()
+		}
+	}
+	return c.Cache.GetInformer(ctx, obj, opts...)
+}
+
 func TestClusterWaves(t *testing.T) {
 	dir := os.Getenv("CLUSTER_SCALE_OUTPUT")
 	if dir == "" {
@@ -118,7 +147,10 @@ func TestClusterWaves(t *testing.T) {
 	require.NoError(t, indexer.RegisterCommonFieldIndexes(ctx, mgr.GetFieldIndexer(), log))
 	hub := mgr.GetClient()
 	provider := cluster.NewClientProvider(hub, log).WithLiveReader(mgr.GetAPIReader())
-	require.NoError(t, cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log))
+	watched := &waveCache{Cache: mgr.GetCache()}
+	require.NoError(t, cluster.RegisterInvalidationHandlers(ctx, waveManager{mgr, watched}, provider, log))
+	require.NotNil(t, watched.secret, "expected the production Secret informer")
+	t.Logf("Waiting for %T after each wave", watched.secret)
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
 	t.Cleanup(func() { require.NoError(t, <-done) })
@@ -167,9 +199,12 @@ func TestClusterWaves(t *testing.T) {
 		seed.Stdout, seed.Stderr = os.Stdout, os.Stderr
 		require.NoError(t, seed.Run())
 		last := client.ObjectKey{Namespace: "default", Name: fmt.Sprintf("spoke-%d", count-1)}
-		require.Eventually(t, func() bool {
-			return hub.Get(ctx, last, &breakglassv1alpha1.ClusterConfig{}) == nil &&
-				hub.Get(ctx, last, &corev1.Secret{}) == nil
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			require.NoError(c, watched.Get(ctx, last, &breakglassv1alpha1.ClusterConfig{}))
+			secret, ok := watched.secret.DeepCopyObject().(client.Object)
+			require.True(c, ok)
+			require.NoError(c, watched.Get(ctx, last, secret))
+			require.Equal(c, last, client.ObjectKeyFromObject(secret))
 		}, 10*time.Second, 20*time.Millisecond)
 		// Exclude the readiness poll above and the seed process from lookup costs.
 		before := secretGETs.Load()

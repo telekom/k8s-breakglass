@@ -42,17 +42,17 @@ function compare(base, head) {
   for (const [key, label, divisor, unit, floor] of metrics) {
     const median = runs => runs.map(samples => {
       const start = ['allocated', 'cpuUsec'].includes(key) ? samples[0][key] : 0;
-      return (samples[3][key] - start) / divisor;
+      return samples[3][key] - start;
     }).sort((a, b) => a - b)[1];
     const before = median(base);
     const after = median(head);
     if (key !== 'secretGETs' && (before <= 0 || after <= 0)) throw Error('Invalid measurement');
     const delta = after - before;
-    const flag = Math.abs(delta) >= floor && Math.abs(delta) >= before * 0.15;
+    const flag = Math.abs(delta) >= floor * divisor && BigInt(Math.abs(delta)) * 100n >= BigInt(before) * 15n;
     significant ||= flag;
     const change = before === 0 ? (after ? `+${after}` : '0') : `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
     const places = key === 'secretGETs' ? 0 : 2;
-    lines.push(`| ${label} (${unit}) | ${before.toFixed(places)} | ${after.toFixed(places)} | ${flag ? `**${change}**` : change} |`);
+    lines.push(`| ${label} (${unit}) | ${(before / divisor).toFixed(places)} | ${(after / divisor).toFixed(places)} | ${flag ? `**${change}**` : change} |`);
   }
   lines.push('', `Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time or ≥50 GETs (absolute only from zero). Manager process only; ${size * 6} serial lookups, not full pod usage.`);
   return { significant, body: lines.join('\n') };
