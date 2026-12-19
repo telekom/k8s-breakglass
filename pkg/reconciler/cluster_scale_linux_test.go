@@ -318,6 +318,8 @@ type authorizationSample struct {
 	P95Usec      int64  `json:"p95Usec"`
 	WallUsec     int64  `json:"wallUsec"`
 	First256Usec int64  `json:"first256Usec"`
+	First256P50  int64  `json:"first256P50Usec"`
+	First256P95  int64  `json:"first256P95Usec"`
 	Allocated    uint64 `json:"allocated"`
 	CPUUsec      int64  `json:"cpuUsec"`
 	SecretGETs   int64  `json:"secretGETs"`
@@ -500,6 +502,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		var wg sync.WaitGroup
 		var completed atomic.Int64
 		var first256 time.Duration
+		var initial [256]int64
 		start := time.Now()
 		for worker := range scenario.workers {
 			wg.Go(func() {
@@ -512,8 +515,13 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 					}
 					timings[i], errs[i] = request(name)
 					// Record the initial fleet burst before exhausting the hub's 400 tokens.
-					if scenario.acrossFleet && completed.Add(1) == 256 {
-						first256 = time.Since(start)
+					if scenario.acrossFleet && count >= 256 {
+						if n := completed.Add(1); n <= 256 {
+							initial[n-1] = timings[i]
+							if n == 256 {
+								first256 = time.Since(start)
+							}
+						}
 					}
 				}
 			})
@@ -536,13 +544,19 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 			}
 		}
 		slices.Sort(timings)
-		results[scenario.name] = authorizationSample{
+		sample := authorizationSample{
 			Requests: count, Workers: scenario.workers, WallUsec: wall.Microseconds(), SecretGETs: secretGETs, SessionLists: sessionLists,
-			First256Usec: first256.Microseconds(),
-			Allocated:    mem.TotalAlloc - allocated, CPUUsec: (usage.Utime.Nano() + usage.Stime.Nano() - cpuStart) / 1000,
+			Allocated: mem.TotalAlloc - allocated, CPUUsec: (usage.Utime.Nano() + usage.Stime.Nano() - cpuStart) / 1000,
 			P50Usec: timings[(count*50-1)/100], P95Usec: timings[(count*95-1)/100],
 		}
-		t.Logf("SAR %s: %+v", scenario.name, results[scenario.name])
+		if first256 > 0 {
+			slices.Sort(initial[:])
+			sample.First256Usec = first256.Microseconds()
+			sample.First256P50 = initial[(256*50-1)/100]
+			sample.First256P95 = initial[(256*95-1)/100]
+		}
+		results[scenario.name] = sample
+		t.Logf("SAR %s: %+v", scenario.name, sample)
 	}
 	return results
 }

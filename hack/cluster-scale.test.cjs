@@ -18,7 +18,8 @@ function trials(...peaks) {
       const fleet = ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector'].includes(name);
       return [name, { requests: fleet ? clusters : name === 'burst' ? 1800 : 100, workers: fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
         wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0,
-        first256Usec: fleet ? 256000 : 0, cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
+        first256Usec: fleet ? 256000 : 0, first256P50Usec: fleet ? 1000 : 0, first256P95Usec: fleet ? 2000 : 0,
+        cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
     })) : undefined,
   })));
 }
@@ -63,9 +64,13 @@ test('report fleet throughput only for the same request count and concurrency', 
 });
 test('distinguish initial fleet throughput from a batch waiting on client throttling', () => {
   const head = trials(100, 100, 100);
-  for (const samples of head) samples[3].authorization.policy.first256Usec /= 2;
+  for (const samples of head) {
+    samples[3].authorization.policy.first256Usec /= 2;
+    samples[3].authorization.policy.first256P95Usec = 1500;
+  }
   const result = compare(base, head);
   assert.match(result.comment, /Fleet namespace policy deny .*first 256 .*1000\.00 \| 2000\.00 \| \*\*\+100\.0%\*\*/);
+  assert.match(result.comment, /Fleet namespace policy deny .*first 256 p95 .*2\.00 \| 1\.50 \| \*\*-25\.0%\*\*/);
   assert.doesNotMatch(result.comment, /Fleet namespace policy deny .*throughput/);
   head[0][3].authorization.policy.first256Usec = 1000001;
   assert.throws(() => compare(base, head), /Invalid authorization sample/);

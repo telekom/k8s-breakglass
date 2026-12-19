@@ -95,6 +95,9 @@ function compare(base, head) {
           !Number.isSafeInteger(s.wallUsec) || s.wallUsec < s.p95Usec ||
           !Number.isSafeInteger(s.first256Usec) || s.first256Usec > s.wallUsec ||
           (initialBurst ? s.first256Usec <= 0 : s.first256Usec !== 0) ||
+          !Number.isSafeInteger(s.first256P50Usec) || !Number.isSafeInteger(s.first256P95Usec) ||
+          (initialBurst ? s.first256P50Usec <= 0 : s.first256P50Usec !== 0) ||
+          s.first256P95Usec < s.first256P50Usec || s.first256P95Usec > s.first256Usec ||
           !Number.isSafeInteger(s.allocated) || s.allocated <= 0 ||
           !Number.isSafeInteger(s.cpuUsec) || s.cpuUsec <= 0 ||
           !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0 ||
@@ -104,7 +107,11 @@ function compare(base, head) {
     row(`${prefix} p50`, 1000, 'ms', 0.5, trial => sample(trial).p50Usec);
     row(`${prefix} p95`, 1000, 'ms', 0.5, trial => sample(trial).p95Usec);
     row(`${prefix} throughput`, 1, 'req/s', 10, trial => sample(trial).wallUsec, requests);
-    if (initialBurst) row(`${prefix} first 256`, 1, 'req/s', 10, trial => sample(trial).first256Usec, 256);
+    if (initialBurst) {
+      row(`${prefix} first 256`, 1, 'req/s', 10, trial => sample(trial).first256Usec, 256);
+      row(`${prefix} first 256 p50`, 1000, 'ms', 0.5, trial => sample(trial).first256P50Usec);
+      row(`${prefix} first 256 p95`, 1000, 'ms', 0.5, trial => sample(trial).first256P95Usec);
+    }
     row(`${prefix} allocated`, 1024 * requests, 'KiB/req', 8, trial => sample(trial).allocated);
     row(`${prefix} CPU`, 1e6, 's', 0.25, trial => sample(trial).cpuUsec);
     row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
@@ -112,7 +119,8 @@ function compare(base, head) {
   }
   lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB manager or ≥8 KiB/req SAR allocations, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
   const comment = [`### Cluster scale deviations: 3 × ${size} clusters`, '',
-    '| Metric | Base | Head | Change |', '| --- | ---: | ---: | ---: |', ...deviations, '', lines.at(-1)];
+    '| Metric | Base | Head | Change |', '| --- | ---: | ---: | ---: |', ...deviations, '', lines.at(-1), '',
+    'Fleet p50/p95 include hub throttling (200 QPS, burst 400). Faster early decisions can increase full-pass queueing; compare the first 256 completions separately.'];
   return { significant: deviations.length > 0, body: lines.join('\n'), comment: comment.join('\n') };
 }
 
