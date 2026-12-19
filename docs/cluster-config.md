@@ -199,6 +199,9 @@ request, but a qualified request for the same target can still proceed.
 A functional probe, session SAR, pod GET or namespace
 GET can retry that operation once with fresh credentials while the request
 is active and the ClusterConfig UID, generation and spec are unchanged.
+The kubeconfig Secret can redirect the client without changing the
+ClusterConfig. A changed server URL, gateway path or TLS server name
+therefore stops the retry before dispatch to the new endpoint.
 Earlier successful session probes are not repeated. Functional probes set
 impersonation headers on individual requests, not on the cached client.
 The UID-bearing capability check stays separate but shares the same budget.

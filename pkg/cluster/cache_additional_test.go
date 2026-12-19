@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/flowcontrol"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1059,37 +1061,70 @@ func TestWebhookBareAliasRetryPreservesOriginalTarget(t *testing.T) {
 	require.Zero(t, dispatched.Load(), "do not retry against another UID even if the spec is identical")
 }
 
-func TestWebhookDoesNotDispatchAfterRotationDuringThrottle(t *testing.T) {
+func TestWebhookRetryDuringKubeconfigRotation(t *testing.T) {
 	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
-	var dispatched atomic.Int32
-	old := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dispatched.Add(1) }))
-	defer old.Close()
-	replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"replacement"}}`))
-	}))
-	defer replacement.Close()
-	p, secret := registryTestProvider(t, mustBuildKubeconfigYAML(old.URL))
-	rc, err := p.GetRESTConfig(t.Context(), "target")
-	require.NoError(t, err)
-	cfg := rest.CopyConfig(rc)
-	cfg.RateLimiter = rotatingLimiter{flowcontrol.NewFakeAlwaysRateLimiter(), sync.OnceFunc(func() {
-		secret.Data["value"] = mustBuildKubeconfigYAML(replacement.URL)
-		require.NoError(t, p.k8s.Update(t.Context(), secret))
-		p.InvalidateSecret(secret.Namespace, secret.Name)
-	})}
-	p.rest["target"].config = cfg
-	clients, err := p.GetWebhookClients(t.Context(), "target")
-	require.NoError(t, err)
-	_, err = clients.Authorization.RESTClient().Post().Resource("selfsubjectaccessreviews").Body([]byte("{}")).DoRaw(t.Context())
-	require.ErrorIs(t, err, remoteclient.ErrSuperseded)
-	require.Zero(t, dispatched.Load())
-	ns, err := DoWebhookRequest(t.Context(), "target", clients, func(current *WebhookClients) (*corev1.Namespace, error) {
-		return current.Core.Namespaces().Get(t.Context(), "replacement", metav1.GetOptions{})
-	})
-	require.NoError(t, err)
-	require.Equal(t, "replacement", ns.Name)
-	require.Zero(t, dispatched.Load())
+	for _, change := range []string{"token only", "server", "base path", "TLS server name"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			var dispatched atomic.Int32
+			spoke := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				dispatched.Add(1)
+				assert.Equal(t, "Bearer refreshed", r.Header.Get("Authorization"))
+				assert.Equal(t, "/apis/authorization.k8s.io/v1/subjectaccessreviews", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`))
+			}))
+			defer spoke.Close()
+			kube, err := clientcmd.Load(mustBuildKubeconfigYAML(spoke.URL))
+			require.NoError(t, err)
+			active := kube.Contexts[kube.CurrentContext]
+			server, auth := kube.Clusters[active.Cluster], kube.AuthInfos[active.AuthInfo]
+			server.CertificateAuthorityData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: spoke.Certificate().Raw})
+			auth.Token = "refreshed"
+			updated, err := clientcmd.Write(*kube)
+			require.NoError(t, err)
+
+			auth.Token = "original"
+			switch change {
+			case "server":
+				old := httptest.NewTLSServer(spoke.Config.Handler)
+				defer old.Close()
+				server.Server = old.URL
+			case "base path":
+				server.Server += "/original"
+			case "TLS server name":
+				server.TLSServerName = "original.example"
+			}
+			initial, err := clientcmd.Write(*kube)
+			require.NoError(t, err)
+			p, secret := registryTestProvider(t, initial)
+			rc, err := p.GetRESTConfig(ctx, "target")
+			require.NoError(t, err)
+			cfg := rest.CopyConfig(rc)
+			cfg.RateLimiter = rotatingLimiter{flowcontrol.NewFakeAlwaysRateLimiter(), sync.OnceFunc(func() {
+				secret.Data["value"] = updated
+				require.NoError(t, p.k8s.Update(ctx, secret))
+				p.InvalidateSecret(secret.Namespace, secret.Name)
+			})}
+			p.rest["target"].config = cfg
+			clients, err := p.GetWebhookClients(ctx, "target")
+			require.NoError(t, err)
+			review := func(current *WebhookClients) (*authorizationv1.SubjectAccessReview, error) {
+				return current.Authorization.SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{}, metav1.CreateOptions{})
+			}
+			resp, err := DoWebhookRequest(ctx, "target", clients, review)
+			if change != "token only" {
+				require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+				require.Zero(t, dispatched.Load(), "a queued SAR must not follow a changed endpoint")
+				fresh, refreshErr := p.GetWebhookClients(ctx, "target")
+				require.NoError(t, refreshErr)
+				resp, err = review(fresh)
+			}
+			require.NoError(t, err)
+			require.True(t, resp.Status.Allowed)
+			require.Equal(t, int32(1), dispatched.Load())
+		})
+	}
 }
 
 func TestWebhookReadRetryBound(t *testing.T) {

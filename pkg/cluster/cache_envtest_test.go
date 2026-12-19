@@ -234,6 +234,10 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, rotated.Core.RESTClient().Get().URL().Path, "/rotated")
 		require.Contains(t, rotated.Authorization.RESTClient().Post().URL().Path, "/rotated")
+		_, err = DoWebhookRequest(ctx, cacheKey(ns, b.Name), clients, func(current *WebhookClients) (*corev1.Namespace, error) {
+			return current.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded, "a qualified read must not retry through a different API path")
 		require.NoError(t, live.Delete(ctx, secret))
 		waitEvicted(t, keys...)
 		_, err = provider.GetRESTConfig(ctx, a.Name)

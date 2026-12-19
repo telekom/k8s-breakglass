@@ -109,7 +109,9 @@ func DoWebhookRequest[T any](ctx context.Context, name string, clients *WebhookC
 	if err != nil {
 		return result, err
 	}
-	if !sameClientInputs(clients.source.clusterConfig, fresh.source.clusterConfig) {
+	// A kubeconfig Secret can change the server URL or TLS routing name without a ClusterConfig update.
+	if clients.Config.Host != fresh.Config.Host || clients.Config.ServerName != fresh.Config.ServerName ||
+		!sameClientInputs(clients.source.clusterConfig, fresh.source.clusterConfig) {
 		return result, remoteclient.ErrSuperseded
 	}
 	return request(fresh)

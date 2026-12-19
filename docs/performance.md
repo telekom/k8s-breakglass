@@ -180,10 +180,12 @@ This adds no hub read and stores no copy of the spec. Cold OIDC setup can
 still delay **acquiring** a client, not dispatch on a client already acquired
 for another spoke.
 
-A functional RBAC probe, session SAR, pod or namespace
-read rejected as superseded can retry once while the request is active,
-only for the same ClusterConfig UID, generation and spec. Ordinary denials
-and network errors do not trigger this retry. Required namespace selectors
+A superseded RBAC probe, session SAR, pod or namespace read can retry
+once while the request is active. The ClusterConfig UID, generation and
+spec, resolved API server URL (including any gateway path) and TLS server
+name must still match. Credential-only rotation can retry; a changed
+endpoint requires a new request. Ordinary denials and network errors do
+not trigger this retry. Required namespace selectors
 deny access if the lookup still fails, including ServiceAccount impersonation.
 An unlabeled namespace is different from a failed read. This
 protects against **observed** rotation; it cannot eliminate watch lag or
