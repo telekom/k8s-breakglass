@@ -208,11 +208,15 @@ The new value is used:
 | `GroupSyncHealthy` condition, approver expansion for session notifications | Next IdentityProvider reconcile. The reconciler watches IdentityProviders, not Secrets, so a Secret-only change is picked up by the periodic resync, at most 10 minutes later. |
 | Approver group checks in the authorization webhook | Next check: the IdentityProvider and its Secret are re-read on each check. |
 
-With `--enable-controllers=false` (for example a webhook-only instance) the
-Secret watch, the IdentityProvider reconciler and the escalation status updater
-do not run. Cluster tokens then
-switch to the new value when the cached token expires, and the approver
-expansion keeps the startup value. **Restart these instances** after a rotation.
+With `--enable-controllers=false`, the IdentityProvider reconciler and the
+escalation status updater do not run. **API and authorization webhook replicas**
+(`--enable-api=true`) still watch Secret metadata and invalidate affected
+cluster clients and tokens on rotation. Keep `get`, `list` and `watch` on
+hub Secrets for these replicas. No restart is needed for cluster client
+rotation or the webhook's per-check credential reads. Restart replicas using
+the startup resolver for notification group expansion after rotating its
+group-sync secret. With both API and controllers disabled, cluster cache
+invalidation handlers do not run.
 
 ### Procedure
 
