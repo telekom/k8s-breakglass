@@ -732,36 +732,45 @@ func TestConstrainedImpersonationConfig_NilClusterConfig(t *testing.T) {
 	assert.Equal(t, breakglassv1alpha1.LegacyImpersonationFallbackAllow, cfg.EffectiveLegacyFallback())
 }
 
-func TestEvaluateImpersonation_ActionRuleWithNamespaceFilterDoesNotDeny(t *testing.T) {
-	pol := &breakglassv1alpha1.DenyPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "action-with-identity-namespace"},
-		Spec: breakglassv1alpha1.DenyPolicySpec{
-			ImpersonationRules: []breakglassv1alpha1.ImpersonationDenyRule{{
-				ActionVerbs: []string{"get"},
-				Namespaces:  &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"prod"}},
-			}, {
-				ActionVerbs: []string{"get"},
-				Namespaces: &breakglassv1alpha1.NamespaceFilter{
-					SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{
-						MatchLabels: map[string]string{"tier": "restricted"},
-					}},
-				},
-			}},
-		},
+func TestEvaluateImpersonation_StoredActionRuleWithNamespacesFailsClosed(t *testing.T) {
+	pattern := &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"prod"}}
+	selector := &breakglassv1alpha1.NamespaceFilter{
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"tier": "restricted"}}},
 	}
-
-	for _, targetNS := range []string{"dev", "prod", ""} {
-		t.Run("target-ns-"+targetNS, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, verb, resource, targetNS string
+		filter                         *breakglassv1alpha1.NamespaceFilter
+		wantDenied                     bool
+	}{
+		{"same target namespace", "get", "pods", "prod", pattern, true},
+		{"other target namespace", "get", "pods", "dev", pattern, true},
+		{"selector without target namespace", "get", "pods", "", selector, true},
+		{"selector with target namespace", "get", "pods", "dev", selector, true},
+		{"different verb", "list", "pods", "prod", selector, false},
+		{"different target", "get", "services", "prod", pattern, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pol := &breakglassv1alpha1.DenyPolicy{ObjectMeta: metav1.ObjectMeta{Name: "stored-mixed-rule"}}
+			pol.Spec.ImpersonationRules = []breakglassv1alpha1.ImpersonationDenyRule{{
+				ActionVerbs:     []string{"get"},
+				TargetResources: []string{"pods"},
+				Namespaces:      tc.filter,
+			}}
 			f := newImpersonationFixture(t, nil, pol).
-				withSAR("impersonate-on:user-info:get", "", "pods", "", "app-0", targetNS)
+				withSAR("impersonate-on:user-info:"+tc.verb, "", tc.resource, "", "", tc.targetNS)
 			f.wc.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
 				t.Fatal("namespace labels must not be fetched for action checks")
 				return nil, nil
 			})
 
-			assert.False(t, f.wc.evaluateImpersonation(f.c, f.s),
-				"action rule with identity namespace filter must not deny action check")
-			assert.Empty(t, f.w.Body.String())
+			require.Equal(t, tc.wantDenied, f.wc.evaluateImpersonation(f.c, f.s))
+			if tc.wantDenied {
+				resp := f.response(t)
+				assert.False(t, resp.Status.Allowed)
+				assert.Contains(t, resp.Status.Reason, "fail-closed")
+			} else {
+				assert.Empty(t, f.w.Body.String())
+			}
 		})
 	}
 }

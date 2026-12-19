@@ -65,7 +65,7 @@ jobs:
             set -a
             source "$ENV_FILE"
             set +a
-            env | grep -E '^(KEYCLOAK_|BREAKGLASS_|WEBHOOK_|TDIR|TENANT_|API_PORT|METRICS_PORT)' >> "$GITHUB_ENV" || true
+            env | grep -E '^(KEYCLOAK_|BREAKGLASS_|WEBHOOK_|TDIR|TENANT_|API_PORT|METRICS_PORT|AUDIT_WEBHOOK_RECEIVER_EXTERNAL_URL=)' >> "$GITHUB_ENV" || true
           fi
 
       - name: Run E2E bootstrap smoke tests (C-001, C-002, K-001, K-002, W-001, W-002, T-001, T-002)

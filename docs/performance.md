@@ -209,7 +209,9 @@ delay new approvals.
   checks decisions and revocation on both, then verifies 2 → 1 and denial
   on the survivor. The API-only pods load the cluster's AuditConfig. The
   webhook receiver must record a distinct service account denial from each
-  scaled backend and another from the survivor. Pending and revoked sessions must produce an explicit
+  scaled backend and another from the survivor. CI reads the receipts through
+  the kind fixture's `breakglass-audit-webhook-receiver` Service port-forward,
+  not the API pod logs. Pending and revoked sessions must produce an explicit
   denial, not a lookup failure, skipped check or evaluation error.
   The fixture requests 50m CPU, targets 30% (15m) and stabilizes scale-in
   for 60 seconds. During scale-out one client attempts two concurrent SARs

@@ -352,11 +352,20 @@ func TestImpersonationNamespaceWildcardOnlyMatchesServiceAccountIdentities(t *te
 	if matched, err := impersonationRuleMatches(rule, sa); err != nil || !matched {
 		t.Fatalf("legacy service account did not match: %v, %v", matched, err)
 	}
+	action := actionCheck("impersonate-on:serviceaccount:get", "pods", "")
+	if matched, err := impersonationRuleMatches(rule, action); err != nil || matched {
+		t.Errorf("namespace-only rule affected an action: %v, %v", matched, err)
+	}
 	rule.ActionVerbs = []string{"get"}
-	for _, act := range []ImpersonationAction{sa, actionCheck("impersonate-on:serviceaccount:get", "pods", "")} {
-		if matched, err := impersonationRuleMatches(rule, act); err != nil || matched {
-			t.Errorf("mixed rule matched %q: %v, %v", act.Verb.Raw, matched, err)
-		}
+	if matched, err := impersonationRuleMatches(rule, sa); err != nil || matched {
+		t.Errorf("mixed rule matched identity %q: %v, %v", sa.Verb.Raw, matched, err)
+	}
+	if matched, err := impersonationRuleMatches(rule, action); err == nil || matched {
+		t.Errorf("mixed rule matching action = (%v, %v), want (false, error)", matched, err)
+	}
+	rule.Namespaces = &breakglassv1alpha1.NamespaceFilter{}
+	if matched, err := impersonationRuleMatches(rule, action); err != nil || !matched {
+		t.Errorf("empty namespace filter blocked an action rule: %v, %v", matched, err)
 	}
 }
 

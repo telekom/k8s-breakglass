@@ -358,10 +358,17 @@ namespace rule cannot be loaded, the authorization request is denied instead of
 falling through to RBAC or breakglass session authorization.
 
 For `impersonationRules`, `namespaces` matches only the impersonated
-ServiceAccount's namespace, never the target resource's namespace. A rule
-combining `actionVerbs` with a non-empty `namespaces` filter matches neither
-check. To deny an action, use an action rule without `namespaces`. An
-identity rule and an action rule deny independently, not as an intersection.
+ServiceAccount's namespace, never the target resource's namespace. The
+validating webhook rejects `actionVerbs` combined with non-empty `namespaces`
+(patterns or `selectorTerms`) on create and update. For a stored mixed rule,
+the authorization webhook denies actions matching its scope, mode, verb,
+resource and API group without reading namespace labels. Other actions and
+identity checks are unaffected by this rule.
+
+Before upgrading, remove `namespaces` to retain the action denial. Only add
+a separate `serviceaccounts` identity rule with `namespaces` if you also want
+to deny those identities. The two rules deny independently, not as an
+intersection.
 
 The webhook reads the identity namespace's labels
 only after scope, mode and identity match and no namespace name pattern

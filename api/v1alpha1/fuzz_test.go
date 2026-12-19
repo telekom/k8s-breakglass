@@ -363,10 +363,8 @@ func FuzzValidateImpersonationConstraints(f *testing.F) {
 	})
 }
 
-// FuzzValidateImpersonationDenyRules fuzzes DenyPolicy impersonation rule
-// validation. The invariant that matters is that a rule combining identities with
-// actionVerbs is always rejected: the API server issues identity and action checks
-// as separate authorization requests, so such a rule silently denies nothing.
+// FuzzValidateImpersonationDenyRules checks that action rules cannot require
+// identities or their namespaces: the API server checks them separately.
 func FuzzValidateImpersonationDenyRules(f *testing.F) {
 	seeds := []struct {
 		mode, identityResource, identity, actionVerb, targetResource, extraKey string
@@ -375,6 +373,7 @@ func FuzzValidateImpersonationDenyRules(f *testing.F) {
 		{"legacy", "users", "jane", "", "", ""},
 		{"user-info", "groups", "system:masters", "", "", ""},
 		{"user-info", "", "", "delete", "secrets", ""},
+		{"serviceaccount", "", "", "*", "*", ""},
 		{"serviceaccount", "serviceaccounts", "probe", "", "", ""},
 		{"arbitrary-node", "nodes", "worker-1", "", "", ""},
 		{"associated-node", "nodes", "*", "", "", ""},
@@ -430,6 +429,12 @@ func FuzzValidateImpersonationDenyRules(f *testing.F) {
 		if identity != "" && actionVerb != "" && len(errs) == 0 {
 			t.Fatalf("a rule combining identities=%q with actionVerbs=%q passed validation; "+
 				"it would silently deny nothing", identity, actionVerb)
+		}
+		if actionVerb != "" && len(errs) == 0 {
+			rules[0].Namespaces = &NamespaceFilter{Patterns: []string{"*"}}
+			if len(validateImpersonationDenyRules(rules, path)) == 0 {
+				t.Fatalf("action %q accepted a wildcard identity namespace", actionVerb)
+			}
 		}
 
 		// INVARIANT: unknown enum values are always rejected.
