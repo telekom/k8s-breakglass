@@ -601,6 +601,21 @@ func TestAPIReplicaAuditReadiness(t *testing.T) {
 	require.NoError(t, check(req), "unchanged pipeline still serving")
 	require.Error(t, svc.ReloadMultipleWithAvailability(ctx, nil, true))
 	require.Error(t, check(req), "no valid pipeline left")
+	rejected := configs[0].DeepCopy()
+	rejected.Name = "unsupported"
+	rejected.Spec.Filtering = &breakglassv1alpha1.AuditFilterConfig{ExcludeNamespaces: &breakglassv1alpha1.NamespaceFilter{
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"private": "true"}}},
+	}}
+	require.NoError(t, svc.ReloadMultiple(ctx, configs))
+	require.ErrorIs(t, svc.ReloadMultiple(ctx, []*breakglassv1alpha1.AuditConfig{rejected, configs[0]}), audit.ErrKeptPreviousPipeline)
+	require.NoError(t, check(req), "an invalid addition leaves the unchanged sink active")
+	require.Error(t, svc.ReloadMultiple(ctx, []*breakglassv1alpha1.AuditConfig{rejected}))
+	require.Error(t, check(req), "deleting the running config must retire the sink")
+	require.NoError(t, svc.ReloadMultiple(ctx, configs))
+	require.NoError(t, check(req), "valid configuration restored")
+	rejected.Name = configs[0].Name
+	require.Error(t, svc.ReloadMultiple(ctx, []*breakglassv1alpha1.AuditConfig{rejected}))
+	require.Error(t, check(req), "an invalid edit must not preserve the previous spec")
 	require.NoError(t, svc.ReloadMultiple(ctx, nil))
 	require.NoError(t, check(req), "intentionally disabled")
 }

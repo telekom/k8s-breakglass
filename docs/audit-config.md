@@ -395,13 +395,14 @@ emitters do not populate from target clusters. Inclusion selector terms match
 only events carrying labels; they are not a general namespace label lookup.
 
 **Upgrade compatibility:** enabled AuditConfigs containing
-`excludeNamespaces.selectorTerms` are rejected during reload. The last working
-configuration remains active, and the new configuration is reported with
-`Ready=False` / `ReloadFailed` (see [Reload failures](#reload-failures)). Convert selector exclusions to namespace patterns
-before upgrading or applying the configuration. At startup or after auditing
-was disabled there is no previous pipeline to retain: a rejected configuration
-leaves auditing unavailable, not disabled. Adding labels to individual events does not
-make selector exclusions supported by AuditConfig.
+`excludeNamespaces.selectorTerms` are rejected during reload with
+`Ready=False` / `ReloadFailed`. An invalid addition leaves the working
+pipeline active only if **every** running AuditConfig is still present,
+enabled and unchanged. An invalid edit to a running config, or removing or
+disabling one while another is rejected, stops new delivery and makes
+API-only replicas unready. At startup or after disablement there is no
+pipeline to retain. See [Reload failures](#reload-failures). Convert selector
+exclusions to namespace patterns before upgrading or applying the configuration.
 
 Direct users of the filtered-sink library can supply namespace labels and use
 selector exclusions; absent labels fail closed in that lower-level API.
