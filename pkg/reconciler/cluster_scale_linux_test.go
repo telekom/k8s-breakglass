@@ -34,6 +34,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/api"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
+	"github.com/telekom/k8s-breakglass/pkg/cert"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
@@ -42,6 +43,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
 	"github.com/telekom/k8s-breakglass/pkg/webhook"
 	"go.uber.org/zap"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -49,6 +51,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -123,6 +126,72 @@ func (c *waveCache) GetInformer(ctx context.Context, obj client.Object, opts ...
 	return c.Cache.GetInformer(ctx, obj, opts...)
 }
 
+// The rotator owns another cache, independent of the reconciler's Secret informer.
+func startWaveRotator(t *testing.T, ctx context.Context, mgr ctrl.Manager, log *zap.SugaredLogger) func() {
+	t.Helper()
+	key := client.ObjectKey{Namespace: "default", Name: "scale-webhook"}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+	require.NoError(t, mgr.GetClient().Create(ctx, secret))
+	webhookConfig := &admissionv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: key.Name},
+		Webhooks: []admissionv1.ValidatingWebhook{{
+			Name: "scale.example.org", AdmissionReviewVersions: []string{"v1"},
+			SideEffects: ptr.To(admissionv1.SideEffectClassNone),
+			ClientConfig: admissionv1.WebhookClientConfig{Service: &admissionv1.ServiceReference{
+				Name: key.Name, Namespace: key.Namespace,
+			}},
+		}},
+	}
+	require.NoError(t, mgr.GetClient().Create(ctx, webhookConfig))
+	dir := t.TempDir()
+	ready := make(chan struct{})
+	rotator := cert.NewManager(mgr.GetConfig(), key.Name, key.Namespace, dir, webhookConfig.Name, ready, nil, log)
+	done := make(chan error, 1)
+	go func() { done <- rotator.Start(ctx, mgr.GetScheme()) }()
+	t.Cleanup(func() {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Error("certificate manager did not stop")
+		}
+	})
+
+	// envtest has no kubelet to project the generated Secret onto disk.
+	project := func() {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			return mgr.GetAPIReader().Get(ctx, key, secret) == nil &&
+				len(secret.Data[cert.DefaultTLSCertFile]) > 0 && len(secret.Data[cert.DefaultTLSKeyFile]) > 0
+		}, 20*time.Second, 50*time.Millisecond)
+		for _, name := range []string{cert.DefaultTLSCertFile, cert.DefaultTLSKeyFile} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), secret.Data[name], 0o600))
+		}
+	}
+	project()
+	select {
+	case <-ready:
+	case <-time.After(20 * time.Second):
+		t.Fatal("certificate manager did not become ready")
+	}
+	require.NoError(t, mgr.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(webhookConfig), webhookConfig))
+	require.NotEmpty(t, secret.Data["ca.crt"])
+	require.Equal(t, secret.Data["ca.crt"], webhookConfig.Webhooks[0].ClientConfig.CABundle)
+
+	// Force one renewal after seeding so the rotator watch has caught up before the final sample.
+	return func() {
+		t.Helper()
+		require.NoError(t, mgr.GetAPIReader().Get(ctx, key, secret))
+		leaf := secret.Data[cert.DefaultTLSCertFile]
+		delete(secret.Data, cert.DefaultTLSCertFile)
+		delete(secret.Data, cert.DefaultTLSKeyFile)
+		require.NoError(t, mgr.GetClient().Update(ctx, secret))
+		project()
+		require.NotEqual(t, leaf, secret.Data[cert.DefaultTLSCertFile])
+		t.Log("Verified certificate bootstrap, CA injection and leaf renewal after the final wave")
+	}
+}
+
 func TestClusterWaves(t *testing.T) {
 	dir := os.Getenv("CLUSTER_SCALE_OUTPUT")
 	if dir == "" {
@@ -149,6 +218,9 @@ func TestClusterWaves(t *testing.T) {
 	var secretGETs, sessionLists atomic.Int64
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return promhttp.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodGet && req.URL.Path == "/api/v1/namespaces/default/secrets" && req.URL.Query().Get("watch") == "true" {
+				t.Logf("Certificate Secret watch: fieldSelector=%q", req.URL.Query().Get("fieldSelector"))
+			}
 			if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/namespaces/default/secrets/") {
 				secretGETs.Add(1)
 			}
@@ -160,6 +232,7 @@ func TestClusterWaves(t *testing.T) {
 	})
 	scheme := k8sruntime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, admissionv1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
 	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
 	log := zap.NewNop().Sugar()
@@ -252,6 +325,7 @@ func TestClusterWaves(t *testing.T) {
 	t.Cleanup(stopCPU)
 	require.NoError(t, pprof.StartCPUProfile(cpu))
 	record(0)
+	renewCertificate := startWaveRotator(t, ctx, mgr, log)
 	for wave := range 3 {
 		count := (wave + 1) * size
 		input, err := json.Marshal(waveInput{cfg.Host, cfg.CAData, cfg.CertData, cfg.KeyData, spoke, wave * size, count})
@@ -280,6 +354,9 @@ func TestClusterWaves(t *testing.T) {
 		}
 		lookupTime += time.Since(start)
 		lookupGETs += secretGETs.Load() - before
+		if wave == 2 {
+			renewCertificate()
+		}
 		record(count)
 	}
 	stopCPU()

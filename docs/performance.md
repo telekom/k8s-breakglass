@@ -18,7 +18,9 @@ uses 512 MiB/1 GiB. A 512 MiB limit is not a capacity guarantee. Every API
 replica watches ClusterConfigs and Secret metadata, maintains its own client
 and session caches, and makes its own live checks. For example, three replicas
 touching 400 cold kubeconfigs each can make 1,200 Secret GETs, before rotation,
-readiness or identity checks. Budget for rolling-update surge too. See
+readiness or identity checks. Self-managed webhook certificate generation
+adds a separate cache for one serving Secret, not all Secrets in the
+controller namespace. Budget for rolling-update surge too. See
 [cluster costs and measured counters](./cluster-config.md#cluster-scale-and-memory).
 
 Example PromQL (use your scrape target's pod label and filter by namespace):
@@ -162,7 +164,10 @@ delay new approvals.
 ## CI evidence and limits
 
 - **Cluster scale** compares three fresh processes per revision on one
-  runner. Inspect the job summary and seven-day `cluster-profiles` artifact:
+  runner. Both sides run the certificate manager alongside the reconciler
+  with 225 MiB of unrelated Secret payload in the same namespace at default
+  scale. Bootstrap and one leaf renewal are included in CPU and memory,
+  not timed credential lookups. Inspect the job summary and seven-day `cluster-profiles` artifact:
   manager CPU/heap, separate burst and fleet CPU profiles, allocation,
   latency and request counts. Compare the post-GC `heap-after-sar.pprof`
   with `heap.pprof` for retained growth including clients, sessions and

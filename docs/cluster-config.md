@@ -36,6 +36,11 @@ interval, not a rate limit) per active checker, separate from provider reads.
 Leader election limits this to one checker; without it each controller
 replica runs the sweep.
 
+With `--webhook-cert-generation=true`, the certificate rotator runs a
+separate typed Secret watch. Its namespace and `metadata.name` selector
+limit that cache to the serving certificate Secret. This does not narrow
+the reconciler's metadata watch or change the hub permissions it needs.
+
 OIDC costs depend on the flow. For example, validating a client Secret
 and a pinned CA Secret and reading both again for a successful OIDC
 preflight takes four GETs per cluster (3,600 per 900-cluster sweep, or
@@ -91,9 +96,13 @@ drop both fields while preserving the live UID and resource version.
 Each revision
 waits for its registered ClusterConfig and Secret informers to observe the
 last objects in the wave before starting lookups. The lookup loop makes no
-spoke requests. The fixture generator, API server and etcd run in separate
-processes excluded from the measurements. Peak process RSS is not container
-memory or a full deployment sizing test.
+spoke requests. Both revisions also start the real certificate manager in
+the same namespace as the wave Secrets. The profile includes certificate
+generation and CA injection, then one leaf renewal after the last wave so
+the independent watch must catch up. The fixture projects the generated
+files in a temporary directory in place of a kubelet. The fixture generator,
+API server and etcd run in separate processes excluded from the measurements.
+Peak process RSS is not container memory or a full deployment sizing test.
 The `cluster-profiles` artifact contains CPU and heap profiles, allocation
 and retained-memory summaries and per-wave measurements for seven days.
 
