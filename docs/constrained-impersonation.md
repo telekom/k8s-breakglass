@@ -116,9 +116,11 @@ Four rules keep this safe:
 - **Only a clean authorization answer settles a spoke.** A network error, timeout or
   unrelated 500 leaves capability *undetermined and uncached*, so a transient blip
   cannot pin a spoke to legacy.
-- **Capability is re-detected every 10 minutes**, and a ClusterConfig change
-  invalidates the record immediately, so flipping the gate or the `support:` setting
-  takes effect without restarting the controller.
+- **Auto-detected capability expires after 10 minutes.** The next probe
+  re-detects it. When a replica observes a ClusterConfig spec change,
+  replacement, addition or deletion, it drops both the bare and
+  namespace-qualified records. Switching `support` back to `Auto` therefore
+  does not reuse the old override. Status-only writes keep both records warm.
 
 ### Known limitation of the probe
 

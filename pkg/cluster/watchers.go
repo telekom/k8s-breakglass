@@ -13,7 +13,8 @@ import (
 
 // RegisterInvalidationHandlers wires controller-runtime cache event handlers to keep the ClientProvider caches fresh.
 // It watches ClusterConfig and Secret events to invalidate cached ClusterConfigs and REST configs whenever
-// a relevant object changes or is deleted.
+// a relevant object changes or is deleted. ClusterConfig callbacks receive both
+// lookup keys, not the qualified names of other clusters sharing the bare name.
 func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provider *ClientProvider, log *zap.SugaredLogger, onClusterChange ...func(string)) error {
 	if provider == nil {
 		return fmt.Errorf("client provider is nil")
@@ -30,9 +31,10 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 	if err != nil {
 		return fmt.Errorf("get ClusterConfig informer: %w", err)
 	}
-	notify := func(name string) {
+	notify := func(cfg *breakglassv1alpha1.ClusterConfig) {
 		for _, changed := range onClusterChange {
-			changed(name)
+			changed(cfg.Name)
+			changed(cacheKey(cfg.Namespace, cfg.Name))
 		}
 	}
 	if _, err := ccInformer.AddEventHandler(clientcache.ResourceEventHandlerFuncs{
@@ -48,7 +50,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				provider.forgetBareNameLocked(cfg.Name)
 			}
 			provider.mu.Unlock()
-			notify(cfg.Name)
+			notify(cfg)
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldCfg := extractClusterConfig(oldObj)
@@ -71,7 +73,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				return
 			}
 			provider.Invalidate(newCfg.Namespace, newCfg.Name)
-			notify(newCfg.Name)
+			notify(newCfg)
 			if log != nil {
 				log.Debugw("ClusterConfig cache invalidated", "cluster", fmt.Sprintf("%s/%s", newCfg.Namespace, newCfg.Name))
 			}
@@ -82,7 +84,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				return
 			}
 			provider.Invalidate(cfg.Namespace, cfg.Name)
-			notify(cfg.Name)
+			notify(cfg)
 			if log != nil {
 				log.Debugw("ClusterConfig cache invalidated due to delete", "cluster", fmt.Sprintf("%s/%s", cfg.Namespace, cfg.Name))
 			}

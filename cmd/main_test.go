@@ -43,6 +43,9 @@ func TestAPIOnlyInvalidatesWarmClusterAlias(t *testing.T) {
 	scheme.AddKnownTypeWithName(corev1.SchemeGroupVersion.WithKind("Secret"), &metav1.PartialObjectMetadata{})
 	mgr := cacheManager{informers: &informertest.FakeInformers{Scheme: scheme}}
 	first := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "one"}}
+	first.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
+		Support: breakglassv1alpha1.ConstrainedImpersonationDisabled,
+	}
 	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()
 	provider := cluster.NewClientProvider(hub, log)
 	cfg := &cli.Config{EnableAPI: true, EnableControllers: false}
@@ -50,31 +53,43 @@ func TestAPIOnlyInvalidatesWarmClusterAlias(t *testing.T) {
 	_, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
 	require.NoError(t, err)
 
+	capabilities := breakglass.ProbeCapabilityCache()
+	for _, key := range []string{first.Name, "one/spoke", "two/spoke"} {
+		t.Cleanup(func() { breakglass.ForgetProbeCapability(key) })
+		capabilities.RecordConfigured(key, impersonation.SupportNo, impersonation.ModeLegacy)
+	}
 	second := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: first.Name, Namespace: "two"}}
 	require.NoError(t, hub.Create(ctx, second))
 	informer, err := mgr.informers.FakeInformerFor(ctx, second)
 	require.NoError(t, err)
 	informer.Add(second)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get(first.Name).Support)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get("two/spoke").Support)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get("one/spoke").Support)
 	_, err = provider.GetAcrossAllNamespaces(ctx, first.Name)
 	require.ErrorContains(t, err, "multiple ClusterConfigs")
+	capabilities.RecordProbe("two/spoke", impersonation.ModeUserInfo, true, "v1.36.0")
 	require.NoError(t, hub.Delete(ctx, second))
 	informer.Delete(second)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get("two/spoke").Support)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get("one/spoke").Support)
 	found, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
 	require.NoError(t, err)
 	require.Equal(t, first.Namespace, found.Namespace)
 
-	capabilities := breakglass.ProbeCapabilityCache()
-	t.Cleanup(func() { breakglass.ForgetProbeCapability(first.Name) })
 	capabilities.RecordConfigured(first.Name, impersonation.SupportNo, impersonation.ModeLegacy)
 	statusOnly := first.DeepCopy()
 	statusOnly.ResourceVersion = "status-update"
 	informer.Update(first, statusOnly)
 	require.Equal(t, impersonation.SupportNo, capabilities.Get(first.Name).Support)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get("one/spoke").Support)
 	next := statusOnly.DeepCopy()
 	next.Generation++
 	next.ResourceVersion = "spec-update"
+	next.Spec.ConstrainedImpersonation.Support = breakglassv1alpha1.ConstrainedImpersonationAuto
 	informer.Update(statusOnly, next)
 	require.Equal(t, impersonation.SupportUnknown, capabilities.Get(first.Name).Support)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get("one/spoke").Support)
 
 	mgr.informers.Error = errors.New("watch unavailable")
 	require.ErrorIs(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log), mgr.informers.Error)
