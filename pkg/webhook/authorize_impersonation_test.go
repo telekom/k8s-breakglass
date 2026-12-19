@@ -15,7 +15,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -751,13 +753,14 @@ func TestEvaluateImpersonation_StoredActionRuleWithNamespacesFailsClosed(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pol := &breakglassv1alpha1.DenyPolicy{ObjectMeta: metav1.ObjectMeta{Name: "stored-mixed-rule"}}
-			pol.Spec.ImpersonationRules = []breakglassv1alpha1.ImpersonationDenyRule{{
-				ActionVerbs:     []string{"get"},
-				TargetResources: []string{"pods"},
-				Namespaces:      tc.filter,
-			}}
+			pol.Spec.ImpersonationRules = []breakglassv1alpha1.ImpersonationDenyRule{
+				{ActionVerbs: []string{"delete"}},
+				{ActionVerbs: []string{"get"}, TargetResources: []string{"pods"}, Namespaces: tc.filter},
+			}
 			f := newImpersonationFixture(t, nil, pol).
 				withSAR("impersonate-on:user-info:"+tc.verb, "", tc.resource, "", "", tc.targetNS)
+			core, logs := observer.New(zap.ErrorLevel)
+			f.s.reqLog = zap.New(core).Sugar()
 			f.wc.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
 				t.Fatal("namespace labels must not be fetched for action checks")
 				return nil, nil
@@ -768,7 +771,12 @@ func TestEvaluateImpersonation_StoredActionRuleWithNamespacesFailsClosed(t *test
 				resp := f.response(t)
 				assert.False(t, resp.Status.Allowed)
 				assert.Contains(t, resp.Status.Reason, "fail-closed")
+				assert.NotContains(t, f.w.Body.String(), pol.Name)
+				entries := logs.All()
+				require.Len(t, entries, 1)
+				assert.Contains(t, entries[0].ContextMap()["error"], "stored-mixed-rule: spec.impersonationRules[1]")
 			} else {
+				assert.Zero(t, logs.Len())
 				assert.Empty(t, f.w.Body.String())
 			}
 		})

@@ -363,10 +363,12 @@ DenyPolicy CRD rejects new combinations of `actionVerbs` and non-empty
 `namespaces` (`patterns` or `selectorTerms`) even with the validating
 webhook disabled. The webhook enforces the same rule on create and update.
 An empty filter is allowed. Updating the CRD does not rewrite stored rules.
-For a stored mixed rule,
-the authorization webhook denies actions matching its scope, mode, verb,
-resource and API group without reading namespace labels. Other actions and
-identity checks are unaffected by this rule.
+For a stored mixed rule, the authorization webhook denies actions matching
+its scope, mode, verb, resource and API group without reading namespace
+labels. Other actions and identity checks are unaffected by this rule.
+The webhook logs the policy
+name and zero-based rule path (for example, `spec.impersonationRules[1]`
+for the second rule). The caller receives a generic fail-closed denial.
 
 Before upgrading, remove `namespaces` to retain the action denial. Apply
 the updated DenyPolicy CRD before rolling out the controller. Only add

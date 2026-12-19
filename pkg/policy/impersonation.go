@@ -74,7 +74,7 @@ func (e *Evaluator) MatchImpersonation(ctx context.Context, act ImpersonationAct
 		for i, rule := range pol.Spec.ImpersonationRules {
 			matched, err := impersonationRuleMatches(rule, act)
 			if err != nil {
-				return false, "", "", fmt.Errorf("evaluate impersonation policy %s: %w", pol.Name, err)
+				return false, "", "", fmt.Errorf("evaluate impersonation policy %s: spec.impersonationRules[%d]: %w", pol.Name, i, err)
 			}
 			if matched {
 				reason := rule.Reason
