@@ -14,13 +14,17 @@ const metrics = [
   ['secretGETs', 'Lookup Secret GETs', 1, 'requests', 50],
 ];
 const scenarios = [
-  ['allow', 'Warm allow', 1],
-  ['deny', 'No-session deny', 1],
-  ['cold', 'Cold allow', 1],
-  ['keycloak', 'Keycloak allow', 1],
-  ['parallel', 'Keycloak allow', 4],
+  ['allow', 'Warm allow', 1, 100],
+  ['deny', 'No-session deny', 1, 100],
+  ['cold', 'Cold allow', 1, 100],
+  ['keycloak', 'Keycloak allow', 1, 100],
+  ['parallel', 'Keycloak allow', 4, 100],
   ['fleet', 'Fleet allow, first pass', 16],
   ['repeat', 'Fleet allow, repeat', 16],
+  ['burst', 'No-session deny burst', 16, 1800],
+  ['absent', 'Fleet no-session deny', 16],
+  ['rbac', 'Fleet session RBAC deny', 16],
+  ['policy', 'Fleet namespace policy deny', 16],
 ];
 
 // The privileged reporter must never interpolate PR-supplied strings.
@@ -74,10 +78,9 @@ function compare(base, head) {
     });
   }
   lines.push('', `Manager process only; ${size * 6} serial lookups, not full pod usage.`,
-    '', `### Authorization webhook (${size * 3} requests per fleet pass, 100 per other scenario)`,
+    '', `### Authorization webhook (${size * 3} requests per fleet pass, 1,800 per burst, 100 per other scenario)`,
     '', '| SAR handler | Base | Head | Change |', '| --- | ---: | ---: | ---: |');
-  for (const [name, label, concurrency] of scenarios) {
-    const requests = name === 'fleet' || name === 'repeat' ? size * 3 : 100;
+  for (const [name, label, concurrency, requests = size * 3] of scenarios) {
     const workers = Math.min(concurrency, requests);
     const sample = samples => samples[3].authorization?.[name];
     for (const trial of [...base, ...head]) {
@@ -86,15 +89,17 @@ function compare(base, head) {
           !Number.isSafeInteger(s.p50Usec) || s.p50Usec <= 0 ||
           !Number.isSafeInteger(s.p95Usec) || s.p95Usec < s.p50Usec ||
           !Number.isSafeInteger(s.wallUsec) || s.wallUsec < s.p95Usec ||
-          !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0) throw Error('Invalid authorization sample');
+          !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0 ||
+          !Number.isSafeInteger(s.sessionLists) || s.sessionLists < 0) throw Error('Invalid authorization sample');
     }
     const prefix = `${label} (${workers} in flight)`;
     row(`${prefix} p50`, 1000, 'ms', 0.5, trial => sample(trial).p50Usec);
     row(`${prefix} p95`, 1000, 'ms', 0.5, trial => sample(trial).p95Usec);
     row(`${prefix} throughput`, 1, 'req/s', 10, trial => sample(trial).wallUsec, requests);
     row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
+    row(`${prefix} session LISTs`, 1, 'requests', 50, trial => sample(trial).sessionLists);
   }
-  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
+  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
   return { significant, body: lines.join('\n') };
 }
 

@@ -123,18 +123,25 @@ an approved session after evicting the target client before each request,
 and a session with a Keycloak group-based override approval at one and four
 workers. Two further passes send one allow request per cluster each with
 up to 16 concurrent workers, exercising initial RBAC capability detection
-and then reuse. Default: 2,300 decisions per trial, 13,800 per comparison.
+and then reuse. A 1,800-request no-session burst targets one cluster with
+16 workers. Three more fleet passes measure no session, an approved
+session without the requested permission and a namespaced DenyPolicy
+rejection. Default: 6,800 decisions per trial, 40,800 per comparison.
+Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
+fleet pass and the burst. They exclude warmup and the inter-batch wait.
 All targets have individual ClusterConfigs and Secrets but point to the same
 disposable loopback API server, not 900 independent network endpoints.
 The handler performs real Kubernetes RBAC probes and live session and cluster
 checks. A loopback TLS fixture serves Keycloak; membership is warmed before
-timing, but resolver locking and credential reads are included. The request
-is a `get` of the `default` namespace, not a pod exec or a pod risk evaluation.
+timing, but resolver locking and credential reads are included. Most requests
+get the `default` namespace. The RBAC denial requests `kube-system` instead;
+the policy denial requests a ConfigMap in `default`. None measures pod exec.
 
 CI rejects unexpected HTTP or authorization outcomes. It times the handler
 from dispatch through response generation, excluding request setup, response
 validation, cache eviction and inbound network/TLS. Each trial records
-nearest-rank p50 and p95 latency, elapsed batch time and hub Secret GET attempts in
+nearest-rank p50 and p95 latency, elapsed batch time, hub Secret GET attempts
+and live session LIST attempts (excluding watches) in
 the final wave's `authorization` object in `samples.json`. The summary and
 PR comment compare medians across three trials, not pooled percentiles. Batch
 throughput includes request setup, eviction, validation and client throttling.
@@ -145,9 +152,9 @@ The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
 32 MiB allocations, 0.25 seconds of CPU or lookup time, 0.5 ms of SAR
-latency, 10 requests/s throughput, or 50 Secret GETs.
+latency, 10 requests/s throughput, 50 Secret GETs or 50 session LISTs.
 Thresholds use raw integer samples before display conversion or rounding.
-For a zero GET baseline only the absolute threshold applies. Only a run
+For a zero request-count baseline only the absolute threshold applies. Only a run
 matching both the current PR head and the measured base SHA can change
 the comment. It removes the
 comment when a new successful comparison is within those thresholds. These are noise filters,

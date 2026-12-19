@@ -14,15 +14,27 @@ function trials(...peaks) {
     clusters, peakKiB: peak * 1024, heapBytes: 20 * 1024 ** 2,
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
     secretGETs: 0, lookupUsec: clusters * 1000,
-    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat'].map(name => {
-      const fleet = name === 'fleet' || name === 'repeat';
-      return [name, { requests: fleet ? clusters : 100, workers: fleet ? 16 : name === 'parallel' ? 4 : 1,
-        wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0 }];
+    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy'].map(name => {
+      const fleet = ['fleet', 'repeat', 'absent', 'rbac', 'policy'].includes(name);
+      return [name, { requests: fleet ? clusters : name === 'burst' ? 1800 : 100, workers: fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
+        wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0 }];
     })) : undefined,
   })));
 }
 
 const base = trials(100, 100, 100);
+test('report denial burst throughput and live session traffic without accepting incomplete batches', () => {
+  const head = trials(100, 100, 100);
+  for (const samples of head) {
+    samples[3].authorization.burst.wallUsec = 500000;
+    samples[3].authorization.absent.sessionLists = 300;
+  }
+  const result = compare(base, head);
+  assert.match(result.body, /No-session deny burst .*throughput .*1800\.00 \| 3600\.00 \| \*\*\+100\.0%\*\*/);
+  assert.match(result.body, /Fleet no-session deny .*session LISTs .* \*\*\+300\*\*/);
+  head[1][3].authorization.policy.sessionLists = -1;
+  assert.throws(() => compare(base, head), /Invalid authorization sample/);
+});
 test('compare matched SAR latency and GETs independently of manager metrics', () => {
   const head = trials(100, 100, 100);
   for (const trial of head) trial[3].authorization.parallel.p95Usec = 2499;

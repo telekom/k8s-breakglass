@@ -90,6 +90,9 @@ jobs:
                 -test.timeout 5m)
               test -s "$out/samples.json"
               go tool pprof -top -nodecount=12 "$out/cpu.pprof" | tee "$out/cpu.txt"
+              for profile in "$out"/sar-*.pprof; do
+                go tool pprof -top -cum -nodecount=30 "$profile" > "${profile%.pprof}.txt"
+              done
               for metric in inuse_space alloc_space; do
                 go tool pprof -top -nodecount=12 "-$metric" "$out/heap.pprof" | tee "$out/$metric.txt"
               done
