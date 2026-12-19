@@ -96,7 +96,9 @@ response is not a denial decision; check the spoke authorizer's failure policy.
 
 One repeated missing user/cluster pair can share one live LIST during the
 one-second negative cache interval. Distinct pairs normally require a LIST
-each. At the CI hub client's 200 QPS with 400 initial tokens, 900 such reads
+each. Email addresses and `system:serviceaccount:` identities use exact
+session matching. Short human usernames may need additional cluster-wide
+LISTs to find email aliases. At the CI hub client's 200 QPS with 400 initial tokens, 900 such reads
 alone take at least `(900 - 400) / 200 = 2.5 s`. Compare the first 256
 completions with the entire pass: faster early answers can mean more later
 requests wait in the limiter. A short peak is not sustainable throughput.
@@ -117,7 +119,9 @@ requests wait in the limiter. A short peak is not sustainable throughput.
   kind, Metrics Server and the Kubernetes CPU HPA. It waits for measured
   idle CPU, sends approved requests, observes 1 → 2 ready backends,
   checks decisions and revocation on both, then verifies 2 → 1 and denial
-  on the survivor. The fixture uses 50m requested CPU, a 30% target and
+  on the survivor. Pending and revoked sessions must produce an explicit
+  denial, not a lookup failure, skipped check or evaluation error.
+  The fixture uses 50m requested CPU, a 30% target and
   60 seconds of downscale stabilization to keep CI bounded. These are not
   production defaults. This test verifies scaling and consistency, not
   linear throughput or a production latency objective.

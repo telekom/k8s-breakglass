@@ -64,6 +64,16 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 	other := helpers.BuildResourceSAR("system:serviceaccount:default:worker", []string{"system:serviceaccounts", "system:serviceaccounts:default", "system:authenticated"}, "list", "services", s.Namespace)
 	core, err := typedcorev1.NewForConfig(helpers.GetConfig(t))
 	require.NoError(t, err)
+	checkDecision := func(source string, result *authorizationv1.SubjectAccessReview, allow bool) {
+		t.Helper()
+		require.Equal(t, "SubjectAccessReview", result.Kind, source)
+		require.Empty(t, result.Status.EvaluationError, source)
+		if !allow {
+			require.Contains(t, result.Status.Reason, "Access denied.", source)
+		}
+		require.NotContains(t, result.Status.Reason, "checks were skipped", source)
+		require.Equal(t, allow, result.Status.Allowed, "%s: %s", source, result.Status.Reason)
+	}
 	// A service port-forward stays on one backend. Probe every ready endpoint by pod name.
 	checkPod := func(pod string, sar *authorizationv1.SubjectAccessReview, allow bool) {
 		t.Helper()
@@ -75,13 +85,7 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 		require.NoError(t, err, pod)
 		var result authorizationv1.SubjectAccessReview
 		require.NoError(t, json.Unmarshal(raw, &result))
-		require.Equal(t, "SubjectAccessReview", result.Kind, pod)
-		require.Empty(t, result.Status.EvaluationError, pod)
-		if !allow {
-			require.Contains(t, result.Status.Reason, "Access denied.", pod)
-		}
-		require.NotContains(t, result.Status.Reason, "checks were skipped", pod)
-		require.Equal(t, allow, result.Status.Allowed, "%s: %s", pod, result.Status.Reason)
+		checkDecision(pod, &result, allow)
 	}
 	port, stop := helpers.StartPortForward(t, ctx, s.Namespace, name, 8080, 0)
 	defer stop()
@@ -89,8 +93,7 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 	api.BaseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 	response, err := api.SendSAR(ctx, t, s.Cluster, review)
 	require.NoError(t, err)
-	require.Equal(t, "SubjectAccessReview", response.Kind)
-	require.False(t, response.Status.Allowed, "pending session")
+	checkDecision("pending session", response, false)
 	require.NoError(t, s.TC.ClientForUser(approver).ApproveSessionViaAPI(ctx, t, session.Name, session.Namespace))
 	helpers.WaitForSessionState(t, ctx, s.Client, session.Name, session.Namespace, breakglassv1alpha1.SessionStateApproved, helpers.WaitForStateTimeout)
 
@@ -126,9 +129,7 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 				if err != nil {
 					return false, err
 				}
-				if result.Kind != "SubjectAccessReview" || !result.Status.Allowed || result.Status.EvaluationError != "" {
-					return false, fmt.Errorf("unexpected authorization during scale-out: %+v", result.Status)
-				}
+				checkDecision("scale-out", result, true)
 				requests++
 			}
 			if time.Now().Before(nextCheck) {

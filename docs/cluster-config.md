@@ -186,7 +186,8 @@ limit is 1,000/s with a 5,000-request burst. The main listener additionally
 applies 20/s with a burst of 50 per IP. At 200 hub QPS with a fresh
 400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
 passes with at least 256 requests, CI also reports throughput and p50/p95
-for the first 256 completions, inside that initial budget for session LISTs.
+for the first 256 completions. They can exhaust the initial budget when a
+decision requires multiple live reads.
 This subset excludes requests still in flight at that point. Full-pass
 p50 and p95 include client throttling: faster early completions can exhaust
 the burst earlier, putting more requests into the queue and increasing
@@ -976,8 +977,10 @@ issuer-ineligible exact matches do not suppress a valid alias, and aliases from
 multiple issuers are rejected when the SAR does not provide an issuer.
 
 Webhook local-part compatibility accepts only a nonempty local part and domain
-separated by one `@`. Requesters already expressed as email addresses use exact
-identity matching and do not trigger the local-part alias lookup.
+separated by one `@`. Email addresses and Kubernetes service account identities
+(`system:serviceaccount:` prefix) use exact identity matching and do not
+trigger the local-part alias lookup. Service accounts still go through the
+normal session, issuer, RBAC and policy checks.
 
 Use `userIdentifierClaim` to specify any string-valued OIDC claim the spoke cluster uses. Common examples are:
 

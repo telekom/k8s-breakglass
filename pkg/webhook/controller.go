@@ -29,6 +29,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
+	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/policy"
 	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
@@ -1561,7 +1562,7 @@ func (wc *WebhookController) getSessionsWithIDPMismatchInfo(ctx context.Context,
 	}
 	now := time.Now()
 	out, idpMismatches := filterSessionsForAuthorization(all, issuer, now)
-	if len(out) == 0 && username != "" && !strings.ContainsRune(username, '@') {
+	if len(out) == 0 && canUseEmailAlias(username) {
 		clusterSessions, listErr := wc.sesManager.GetClusterBreakglassSessions(ctx, clustername)
 		if listErr != nil {
 			return nil, nil, listErr
@@ -1581,8 +1582,12 @@ func (wc *WebhookController) getSessionsWithIDPMismatchInfo(ctx context.Context,
 	return out, idpMismatches, nil
 }
 
+func canUseEmailAlias(username string) bool {
+	return username != "" && !strings.ContainsRune(username, '@') && !impersonation.IsServiceAccountUsername(username)
+}
+
 func sessionUserAliasMatches(username, sessionUser string) bool {
-	if username == "" || strings.ContainsRune(username, '@') || strings.Count(sessionUser, "@") != 1 {
+	if !canUseEmailAlias(username) || strings.Count(sessionUser, "@") != 1 {
 		return false
 	}
 	at := strings.LastIndexByte(sessionUser, '@')
