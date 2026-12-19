@@ -108,14 +108,18 @@ func impersonationRuleMatches(r breakglassv1alpha1.ImpersonationDenyRule, act Im
 	if !impersonationTargetMatches(r, act) {
 		return false, nil
 	}
-	if r.Namespaces.IsEmpty() || act.Verb.Kind == impersonation.VerbKindAction {
+	if r.Namespaces.IsEmpty() {
 		return true, nil
+	}
+	// An action check's target namespace is not an impersonated identity.
+	if act.Verb.Kind == impersonation.VerbKindAction || act.IdentityResource != impersonation.ResourceServiceAccounts {
+		return false, nil
 	}
 	matcher := utils.NewNamespaceMatcher(r.Namespaces)
 	if matcher.Matches(act.IdentityNamespace) {
 		return true, nil
 	}
-	if !matcher.RequiresNamespaceLabels() || act.IdentityResource != impersonation.ResourceServiceAccounts {
+	if !matcher.RequiresNamespaceLabels() {
 		return false, nil
 	}
 	labels := act.NamespaceLabels

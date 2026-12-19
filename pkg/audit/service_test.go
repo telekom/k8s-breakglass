@@ -1551,6 +1551,12 @@ func TestServiceRejectsSelectorExclusionsBeforeReplacingActiveManager(t *testing
 	require.Eventually(t, func() bool {
 		return len(logs.FilterMessage("audit_event").All()) == 1
 	}, time.Second, 10*time.Millisecond)
+	require.NoError(t, svc.ReloadMultiple(t.Context(), nil))
+	require.Equal(t, ConfigurationDisabled, svc.ConfigurationState())
+	require.ErrorContains(t, svc.ReloadMultiple(t.Context(), []*breakglassv1alpha1.AuditConfig{cfg}), "unsupported namespace selector exclusions")
+	assert.Equal(t, ConfigurationUnavailable, svc.ConfigurationState())
+	assert.True(t, svc.IsConfigured())
+	assert.False(t, svc.IsEnabled())
 	require.NoError(t, svc.Close())
 	entries := logs.FilterMessage("audit_event").All()
 	require.Len(t, entries, 1)

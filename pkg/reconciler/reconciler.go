@@ -128,6 +128,16 @@ func InformerSyncCheck(cache CacheSyncer) func(req *http.Request) error {
 	}
 }
 
+func auditConfigCheck(svc *audit.Service) healthz.Checker {
+	return func(_ *http.Request) error {
+		// A failed reload can retain a working pipeline. Check the service, not CR status.
+		if svc == nil || svc.ConfigurationState() == audit.ConfigurationUnavailable {
+			return fmt.Errorf("audit configuration unavailable")
+		}
+		return nil
+	}
+}
+
 type controllerSetupPlan struct {
 	registerReconcilers     bool
 	attachCachedReconcilers bool
@@ -175,7 +185,7 @@ func Setup(
 	disableEmail bool,
 	debugSessionOptions DebugSessionOptions,
 	escalationManager *escalation.EscalationManager,
-	enableControllers bool,
+	enableControllers, enableAPI bool,
 	log *zap.SugaredLogger,
 	artifactReconcilers ...*artifactcontroller.Reconciler,
 ) error {
@@ -379,8 +389,12 @@ func Setup(
 			}
 			log.Infow("Successfully registered DebugSessionArtifact reconciler")
 		}
+	} else {
+		log.Infow("Reconcilers disabled via --enable-controllers=false")
+	}
 
-		// Register AuditConfig Reconciler with controller-runtime manager
+	// Each serving process owns its audit queues and must follow the hub configuration.
+	if plan.registerReconcilers || enableAPI {
 		log.Debugw("Setting up AuditConfig reconciler")
 		auditConfigReconciler := config.NewAuditConfigReconciler(
 			mgr.GetClient(),
@@ -419,8 +433,12 @@ func Setup(
 			auditConfigReconciler.SetControllerNamespace(auditService.ControllerNamespace())
 		}
 
-		// Set up sink health provider to report circuit breaker status
-		if auditService != nil {
+		if !plan.registerReconcilers {
+			auditConfigReconciler.SetReadOnly()
+			if err := mgr.AddReadyzCheck("audit-config", auditConfigCheck(auditService)); err != nil {
+				return fmt.Errorf("register API audit readiness check: %w", err)
+			}
+		} else if auditService != nil {
 			auditConfigReconciler.SetSinkHealthProvider(func() []config.SinkHealthInfo {
 				sinkHealth := auditService.GetSinkHealth()
 				result := make([]config.SinkHealthInfo, len(sinkHealth))
@@ -453,8 +471,6 @@ func Setup(
 			return fmt.Errorf("failed to setup AuditConfig reconciler with manager: %w", err)
 		}
 		log.Infow("Successfully registered AuditConfig reconciler", "resyncPeriod", "10m")
-	} else {
-		log.Infow("Reconcilers disabled via --enable-controllers=false")
 	}
 
 	// Note: Leadership election is NOT handled by the manager at this level.

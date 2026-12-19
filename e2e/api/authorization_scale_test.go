@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/e2e/helpers"
+	"github.com/telekom/k8s-breakglass/pkg/audit"
 	"golang.org/x/sync/errgroup"
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -24,6 +25,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/utils/ptr"
@@ -201,9 +203,17 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 	checkPod(initial[0], other, false)
 	scaled := waitForPods(2, true)
 	require.Contains(t, scaled, initial[0])
+	missingAudit := sets.New[string]()
+	checkAuditedDenial := func(pod, phase string) {
+		t.Helper()
+		// A distinct subject ties each sink receipt to one backend and scaling phase.
+		other.Spec.User = "system:serviceaccount:default:" + phase + "-" + pod
+		missingAudit.Insert(other.Spec.User)
+		checkPod(pod, other, false)
+	}
 	for _, pod := range scaled {
 		checkPod(pod, review, true)
-		checkPod(pod, other, false)
+		checkAuditedDenial(pod, "out")
 	}
 	require.NoError(t, requester.DropSessionViaAPI(ctx, t, session.Name, session.Namespace))
 	helpers.WaitForSessionState(t, ctx, s.Client, session.Name, session.Namespace, breakglassv1alpha1.SessionStateExpired, helpers.WaitForStateTimeout)
@@ -213,4 +223,22 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 	survivors := waitForPods(1, false)
 	require.Contains(t, scaled, survivors[0])
 	checkPod(survivors[0], review, false)
+	checkAuditedDenial(survivors[0], "in")
+
+	err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		events, err := helpers.AuditEvents(ctx)
+		if err != nil {
+			t.Logf("waiting for audit receiver: %v", err)
+			return false, nil
+		}
+		for _, event := range events {
+			if event.Type == string(audit.EventAccessDenied) && event.Target.Kind == "services" &&
+				event.Target.Namespace == s.Namespace && event.Details["verb"] == "list" && event.Details["allowed"] == false {
+				missingAudit.Delete(event.Actor.User)
+			}
+		}
+		return missingAudit.Len() == 0, nil
+	})
+	require.NoError(t, err, "missing webhook audit receipts for %v", sets.List(missingAudit))
+	t.Logf("Authorization HPA: webhook received distinct service account denials from both ready pods %v and survivor %s", scaled, survivors[0])
 }

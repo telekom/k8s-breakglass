@@ -175,7 +175,7 @@ func Parse() *Config {
 	flag.BoolVar(&config.EnableCleanup, "enable-cleanup", getEnvBool("ENABLE_CLEANUP", true),
 		"Enable the background cleanup routine for expired sessions. Use false when deploying a webhook-only instance")
 	flag.BoolVar(&config.EnableControllers, "enable-controllers", getEnvBool("ENABLE_CONTROLLERS", true),
-		"Enable Kubernetes reconcilers, ClusterConfig checker, and escalation status updater. Shared cache field indexes remain enabled; API replicas also keep cache invalidation handlers")
+		"Enable Kubernetes reconcilers, ClusterConfig checker, and escalation status updater. Shared cache field indexes remain enabled; API replicas also keep cache invalidation and read-only AuditConfig watches")
 	flag.BoolVar(&config.EnableValidatingWebhooks, "enable-validating-webhooks", getEnvBool("ENABLE_VALIDATING_WEBHOOKS", true),
 		"Enable validating webhooks for breakglass CRDs. Disable when running a frontend/API-only instance")
 

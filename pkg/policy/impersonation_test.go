@@ -339,6 +339,27 @@ func TestImpersonationSelectorDistinguishesUnavailableAndUnlabeled(t *testing.T)
 	}
 }
 
+func TestImpersonationNamespaceWildcardOnlyMatchesServiceAccountIdentities(t *testing.T) {
+	rule := breakglassv1alpha1.ImpersonationDenyRule{
+		Namespaces: &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"*"}},
+	}
+	user := identityAction("impersonate:user-info", "users", "target")
+	if matched, err := impersonationRuleMatches(rule, user); err != nil || matched {
+		t.Fatalf("wildcard matched a non-namespaced identity: %v, %v", matched, err)
+	}
+	sa := identityAction("impersonate", "serviceaccounts", "worker")
+	sa.IdentityNamespace = "prod"
+	if matched, err := impersonationRuleMatches(rule, sa); err != nil || !matched {
+		t.Fatalf("legacy service account did not match: %v, %v", matched, err)
+	}
+	rule.ActionVerbs = []string{"get"}
+	for _, act := range []ImpersonationAction{sa, actionCheck("impersonate-on:serviceaccount:get", "pods", "")} {
+		if matched, err := impersonationRuleMatches(rule, act); err != nil || matched {
+			t.Errorf("mixed rule matched %q: %v, %v", act.Verb.Raw, matched, err)
+		}
+	}
+}
+
 // TestImpersonationRuleMatches_MalformedVerbOnlyMatchesBroadRules asserts we do
 // not evaluate attributes parsed out of a verb we already know is bogus.
 func TestImpersonationRuleMatches_MalformedVerbOnlyMatchesBroadRules(t *testing.T) {

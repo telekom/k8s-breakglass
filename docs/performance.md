@@ -37,9 +37,10 @@ sum(rate(breakglass_webhook_session_sar_errors_total[5m]))
    Put [API-only replicas](./scaling-and-leader-election.md#pattern-2-multiple-replicas---api-only-currently-safe)
    behind a separate Service with a selector unique to this pool. Use the
    same config, identity trust and hub permissions on each. Keep `get`, `list`
-   and `watch` on ClusterConfigs and Secrets. Route only to ready pods; the
-   manager's `/readyz` checks informer sync. Do not send CRD admission to
-   this Service. Keep features requiring controllers on the controller pool.
+   and `watch` on ClusterConfigs, Secrets and AuditConfigs. Route only to ready
+   pods; the manager's `/readyz` checks informer sync and, on API-only pods,
+   whether local audit configuration is available. Do not send CRD admission
+   to this Service. Keep features requiring controllers on the controller pool.
 2. Measure sustainable per-pod requests/s at your p95 objective with the
    expected identity mix. For example, at **measured** 100/s per pod, 240/s
    demand and one spare pod, start with `ceil(240/100) + 1 = 4`. This is an
@@ -142,9 +143,13 @@ pattern or one for a label selector when auditing is explicitly disabled.
 With auditing enabled, add one independent live GET for audit filtering
 (500 ms timeout). At 100 selector denials/s that is 200 Namespace GETs/s.
 Startup or a failed configuration reload is not proof that auditing is disabled.
-With `--enable-controllers=false`, API-only replicas do not reconcile
-AuditConfigs. The service stays unavailable: budget the extra policy-denial
-read even though these replicas do not have a delivery pipeline.
+With `--enable-controllers=false`, each API pod still watches AuditConfigs
+and maintains its own [audit pipeline](./audit-config.md#reload-failures).
+Budget for connections and queues per replica, not per deployment. With one
+default sink, three pods have three 100,000-event ingress queues and three
+10,000-event sink queues. Those are capacities, not reserved event payloads.
+Check actual delivery and drops per pod: controller status does not aggregate
+API-only replicas.
 
 Credential or target invalidation and privileged rebuilds start a new client
 budget. Bare and namespace-qualified names get separate typed clients on
@@ -192,8 +197,7 @@ delay new approvals.
   Both namespace denial cases run with the production audit service
   disabled, then with a label-filtered local log sink. CI counts actual
   Namespace GETs and verifies delivery outside the timed handler. It
-  excludes external sink I/O. The fixture loads these configurations
-  directly; the API-only HPA test does not exercise AuditConfig reconciliation.
+  excludes external sink I/O. This fixture loads the configurations directly.
   Separately, one source sends 1,024 valid SARs across both aliases,
   followed by [bounded overload and recovery checks](./cluster-config.md#authorization-request-latency).
   The HTTP tests run in-process, not against a deployed endpoint. One loopback API server
@@ -203,7 +207,9 @@ delay new approvals.
   kind, Metrics Server and the Kubernetes CPU HPA. It waits for measured
   idle CPU, sends approved requests, observes 1 → 2 ready backends,
   checks decisions and revocation on both, then verifies 2 → 1 and denial
-  on the survivor. Pending and revoked sessions must produce an explicit
+  on the survivor. The API-only pods load the cluster's AuditConfig. The
+  webhook receiver must record a distinct service account denial from each
+  scaled backend and another from the survivor. Pending and revoked sessions must produce an explicit
   denial, not a lookup failure, skipped check or evaluation error.
   The fixture requests 50m CPU, targets 30% (15m) and stabilizes scale-in
   for 60 seconds. During scale-out one client attempts two concurrent SARs

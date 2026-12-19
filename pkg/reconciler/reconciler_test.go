@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/audit"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 )
 
@@ -579,6 +580,29 @@ func TestNewManager_RestConfigVariations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPIReplicaAuditReadiness(t *testing.T) {
+	ctx := t.Context()
+	svc := audit.NewService(nil, nil, zap.NewNop(), "hub")
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	check := auditConfigCheck(svc)
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	require.Error(t, check(req), "not ready before initial sync")
+	configs := []*breakglassv1alpha1.AuditConfig{{
+		ObjectMeta: metav1.ObjectMeta{Name: "local"},
+		Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
+			Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
+		}}},
+	}}
+	require.NoError(t, svc.ReloadMultiple(ctx, configs))
+	require.NoError(t, check(req))
+	require.ErrorIs(t, svc.ReloadMultipleWithAvailability(ctx, configs, true), audit.ErrKeptPreviousPipeline)
+	require.NoError(t, check(req), "unchanged pipeline still serving")
+	require.Error(t, svc.ReloadMultipleWithAvailability(ctx, nil, true))
+	require.Error(t, check(req), "no valid pipeline left")
+	require.NoError(t, svc.ReloadMultiple(ctx, nil))
+	require.NoError(t, check(req), "intentionally disabled")
 }
 
 func TestInformerSyncReadyzCheck(t *testing.T) {

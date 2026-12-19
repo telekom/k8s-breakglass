@@ -169,6 +169,10 @@ func (s *Service) ReloadMultipleWithAvailability(ctx context.Context, configs []
 	defer s.reloadMu.Unlock()
 	for _, cfg := range configs {
 		if cfg != nil && cfg.Spec.Enabled && cfg.Spec.Filtering != nil && cfg.Spec.Filtering.ExcludeNamespaces != nil && len(cfg.Spec.Filtering.ExcludeNamespaces.SelectorTerms) > 0 {
+			// Preserve a running pipeline, but a rejected enablement is not an intentional disable.
+			if !s.IsEnabled() {
+				s.swap(nil, nil, nil, nil, false, ConfigurationUnavailable)
+			}
 			return fmt.Errorf("audit config %q uses unsupported namespace selector exclusions; use namespace patterns", cfg.Name)
 		}
 	}

@@ -731,3 +731,37 @@ func TestConstrainedImpersonationConfig_NilClusterConfig(t *testing.T) {
 	assert.True(t, cfg.ShouldDenyUnrecognisedVerbs())
 	assert.Equal(t, breakglassv1alpha1.LegacyImpersonationFallbackAllow, cfg.EffectiveLegacyFallback())
 }
+
+func TestEvaluateImpersonation_ActionRuleWithNamespaceFilterDoesNotDeny(t *testing.T) {
+	pol := &breakglassv1alpha1.DenyPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "action-with-identity-namespace"},
+		Spec: breakglassv1alpha1.DenyPolicySpec{
+			ImpersonationRules: []breakglassv1alpha1.ImpersonationDenyRule{{
+				ActionVerbs: []string{"get"},
+				Namespaces:  &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"prod"}},
+			}, {
+				ActionVerbs: []string{"get"},
+				Namespaces: &breakglassv1alpha1.NamespaceFilter{
+					SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{
+						MatchLabels: map[string]string{"tier": "restricted"},
+					}},
+				},
+			}},
+		},
+	}
+
+	for _, targetNS := range []string{"dev", "prod", ""} {
+		t.Run("target-ns-"+targetNS, func(t *testing.T) {
+			f := newImpersonationFixture(t, nil, pol).
+				withSAR("impersonate-on:user-info:get", "", "pods", "", "app-0", targetNS)
+			f.wc.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
+				t.Fatal("namespace labels must not be fetched for action checks")
+				return nil, nil
+			})
+
+			assert.False(t, f.wc.evaluateImpersonation(f.c, f.s),
+				"action rule with identity namespace filter must not deny action check")
+			assert.Empty(t, f.w.Body.String())
+		})
+	}
+}

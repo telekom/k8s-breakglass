@@ -787,8 +787,7 @@ func startBackgroundRoutines(ctx context.Context, wg *sync.WaitGroup, errCh chan
 	}
 
 	// Reconciler manager stays running for shared manager services such as
-	// health checks, metrics, clients, and field indexes. Reconcilers are gated
-	// by --enable-controllers.
+	// health checks, metrics, clients, field indexes and per-API audit configuration.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -801,7 +800,7 @@ func startBackgroundRoutines(ctx context.Context, wg *sync.WaitGroup, errCh chan
 				DisablePodGraceEnforcement:         deps.cliConfig.DisableDebugSessionPodGraceEnforcement,
 				AllowLegacyIdentityAcknowledgement: deps.cliConfig.AllowLegacyIdentityCleanupAcknowledgement,
 			},
-			deps.escalationManager, deps.cliConfig.EnableControllers, log, deps.artifactReconciler); err != nil {
+			deps.escalationManager, deps.cliConfig.EnableControllers, deps.cliConfig.EnableAPI, log, deps.artifactReconciler); err != nil {
 			errCh <- fmt.Errorf("reconciler manager failed: %w", err)
 		}
 	}()

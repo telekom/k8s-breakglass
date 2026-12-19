@@ -187,7 +187,14 @@ breakglass-controller \
   --enable-webhooks=false
 ```
 
-✅ Stateless endpoints scale horizontally
+Each API pod loads and watches [AuditConfigs](./audit-config.md) for its
+own requests. Give it cluster-wide `get`, `list` and `watch` on AuditConfigs,
+access to the configured sink Secrets in the controller namespace, and
+connectivity to each sink. It does not write AuditConfig status or
+reconciliation Events. Use the manager's `/readyz` on port 8082: with
+controllers disabled, the pod is not ready until its audit pipeline is
+configured or it has confirmed that auditing is disabled. Readiness is
+not a delivery receipt. Verify the sink receives events from **each** pod.
 
 Each API replica runs its own informers, cached spoke clients and rate
 limiters. Leader election does not divide these costs. Both authorization
