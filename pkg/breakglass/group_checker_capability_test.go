@@ -116,6 +116,19 @@ func probeSAR() authorizationv1.SubjectAccessReview {
 	}
 }
 
+func TestProbeRejectsMissingBurstWithExplicitQPS(t *testing.T) {
+	rc := newFakeSpoke(t, &fakeSpoke{major: "1", minor: "36", allowUIDImpersonation: true})
+	rc.QPS = 10
+	allowed, err := runCapabilityProbe(t.Context(), rc)
+	require.ErrorContains(t, err, "burst")
+	assert.False(t, allowed)
+
+	rc.Burst = 1
+	allowed, err = runCapabilityProbe(t.Context(), rc)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
 // TestCapabilityDetection_LegacyOnlySpokeIsNotReportedSupported is THE regression
 // test for the detection defect, and the test whose absence allowed it.
 //

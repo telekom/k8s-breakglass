@@ -27,6 +27,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -35,6 +36,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
+	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/policy"
 	"github.com/telekom/k8s-breakglass/pkg/webhook"
 	"go.uber.org/zap"
@@ -310,13 +312,15 @@ func TestClusterWaves(t *testing.T) {
 }
 
 type authorizationSample struct {
-	Requests     int   `json:"requests"`
-	Workers      int   `json:"workers"`
-	P50Usec      int64 `json:"p50Usec"`
-	P95Usec      int64 `json:"p95Usec"`
-	WallUsec     int64 `json:"wallUsec"`
-	SecretGETs   int64 `json:"secretGETs"`
-	SessionLists int64 `json:"sessionLists"`
+	Requests     int    `json:"requests"`
+	Workers      int    `json:"workers"`
+	P50Usec      int64  `json:"p50Usec"`
+	P95Usec      int64  `json:"p95Usec"`
+	WallUsec     int64  `json:"wallUsec"`
+	Allocated    uint64 `json:"allocated"`
+	CPUUsec      int64  `json:"cpuUsec"`
+	SecretGETs   int64  `json:"secretGETs"`
+	SessionLists int64  `json:"sessionLists"`
 }
 
 // Use the disposable API server as the spoke too, so the production RBAC
@@ -411,18 +415,25 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		{"absent", "none", min(16, fleet), fleet, true, true},
 		{"rbac", "session", min(16, fleet), fleet, true, true},
 		{"policy", "none", min(16, fleet), fleet, true, true},
+		{"selector", "none", min(16, fleet), fleet, true, true},
 	} {
 		attrs := &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: "default"}
 		switch scenario.name {
 		case "rbac":
 			attrs.Name = "kube-system"
-		case "policy":
+		case "policy", "selector":
 			attrs.Resource, attrs.Namespace, attrs.Name = "configmaps", "default", "example"
+			filter := &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"default"}}
+			if scenario.name == "selector" {
+				attrs.Resource = "services"
+				filter = &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{
+					MatchLabels: map[string]string{corev1.LabelMetadataName: "default"},
+				}}}
+			}
 			require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.DenyPolicy{
-				ObjectMeta: metav1.ObjectMeta{Name: "scale-deny"},
+				ObjectMeta: metav1.ObjectMeta{Name: "scale-" + scenario.name},
 				Spec: breakglassv1alpha1.DenyPolicySpec{Rules: []breakglassv1alpha1.DenyRule{{
-					Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"configmaps"},
-					Namespaces: &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"default"}},
+					Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{attrs.Resource}, Namespaces: filter,
 				}}},
 			}))
 		}
@@ -446,8 +457,8 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 			if scenario.deny {
 				wantReason = "Access denied."
 			}
-			if scenario.name == "policy" {
-				wantReason = "Denied by policy scale-deny;"
+			if scenario.name == "policy" || scenario.name == "selector" {
+				wantReason = "Denied by policy scale-" + scenario.name + ";"
 			}
 			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil ||
 				response.Kind != "SubjectAccessReview" || response.Status.Allowed == scenario.deny ||
@@ -467,12 +478,22 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		count := scenario.count
 		timings := make([]int64, count)
 		errs := make([]error, count)
+		if scenario.name == "rbac" {
+			metrics.WebhookSessionSARsDenied.Reset()
+			metrics.WebhookSessionSARErrors.Reset()
+		}
 		var cpu *os.File
-		if scenario.workers > 4 || scenario.acrossFleet {
+		if scenario.name == "burst" || scenario.acrossFleet {
 			cpu, err = os.Create(filepath.Join(dir, "sar-"+scenario.name+".pprof"))
 			require.NoError(t, err)
 			require.NoError(t, pprof.StartCPUProfile(cpu))
 		}
+		var mem runtime.MemStats
+		var usage syscall.Rusage
+		runtime.ReadMemStats(&mem)
+		allocated := mem.TotalAlloc
+		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
+		cpuStart := usage.Utime.Nano() + usage.Stime.Nano()
 		before, beforeLists := gets.Load(), lists.Load()
 		start := time.Now()
 		var wg sync.WaitGroup
@@ -492,16 +513,24 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		wg.Wait()
 		wall := time.Since(start)
 		secretGETs, sessionLists := gets.Load()-before, lists.Load()-beforeLists
+		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
+		runtime.ReadMemStats(&mem)
 		if cpu != nil {
 			pprof.StopCPUProfile()
 			require.NoError(t, cpu.Close())
 		}
-		for _, err := range errs {
+		for i, err := range errs {
 			require.NoError(t, err)
+			if scenario.name == "rbac" {
+				clusterName := fmt.Sprintf("spoke-%d", i)
+				require.Equal(t, 1.0, testutil.ToFloat64(metrics.WebhookSessionSARsDenied.WithLabelValues(clusterName)), clusterName)
+				require.Zero(t, testutil.ToFloat64(metrics.WebhookSessionSARErrors.WithLabelValues(clusterName)), clusterName)
+			}
 		}
 		slices.Sort(timings)
 		results[scenario.name] = authorizationSample{
 			Requests: count, Workers: scenario.workers, WallUsec: wall.Microseconds(), SecretGETs: secretGETs, SessionLists: sessionLists,
+			Allocated: mem.TotalAlloc - allocated, CPUUsec: (usage.Utime.Nano() + usage.Stime.Nano() - cpuStart) / 1000,
 			P50Usec: timings[(count*50-1)/100], P95Usec: timings[(count*95-1)/100],
 		}
 		t.Logf("SAR %s: %+v", scenario.name, results[scenario.name])

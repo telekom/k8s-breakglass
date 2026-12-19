@@ -19,7 +19,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -1704,14 +1703,14 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 	if len(sessions) == 0 || (incoming.Spec.ResourceAttributes == nil && incoming.Spec.NonResourceAttributes == nil) {
 		return false, "", "", "", nil
 	}
-	clientset, err := kubernetes.NewForConfig(rc)
+	authClient, err := breakglass.NewAuthorizationClient(rc)
 	if err != nil {
 		if log != nil {
-			log.With("error", err).Error("failed creating clientset for session SAR")
+			log.With("error", err).Error("failed creating authorization client for session SAR")
 		}
 		return false, "", "", "", nil
 	}
-	sarClient := clientset.AuthorizationV1().SubjectAccessReviews()
+	sarClient := authClient.SubjectAccessReviews()
 	var firstGroup, firstName, firstImpersonated string
 	var candidates []sessionAuthorizationCandidate
 	for _, s := range sessions {
@@ -1928,7 +1927,7 @@ func (wc *WebhookController) fetchPodFromCluster(ctx context.Context, clusterNam
 }
 
 // fetchNamespaceLabels retrieves namespace labels from the target cluster for DenyPolicy evaluation.
-// Returns nil if namespace cannot be fetched (DenyPolicy SelectorTerms will be skipped).
+// A failed lookup must not be treated as an empty label set.
 func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterName, namespace string) (map[string]string, error) {
 	// Use injected function if available (for testing)
 	if wc.namespaceLabelsFetchFn != nil {

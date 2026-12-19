@@ -14,10 +14,11 @@ function trials(...peaks) {
     clusters, peakKiB: peak * 1024, heapBytes: 20 * 1024 ** 2,
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
     secretGETs: 0, lookupUsec: clusters * 1000,
-    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy'].map(name => {
-      const fleet = ['fleet', 'repeat', 'absent', 'rbac', 'policy'].includes(name);
+    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy', 'selector'].map(name => {
+      const fleet = ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector'].includes(name);
       return [name, { requests: fleet ? clusters : name === 'burst' ? 1800 : 100, workers: fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
-        wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0 }];
+        wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0,
+        cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
     })) : undefined,
   })));
 }
@@ -28,10 +29,14 @@ test('report denial burst throughput and live session traffic without accepting 
   for (const samples of head) {
     samples[3].authorization.burst.wallUsec = 500000;
     samples[3].authorization.absent.sessionLists = 300;
+    samples[3].authorization.selector.allocated *= 0.75;
+    samples[3].authorization.rbac.cpuUsec = 250000;
   }
   const result = compare(base, head);
   assert.match(result.body, /No-session deny burst .*throughput .*1800\.00 \| 3600\.00 \| \*\*\+100\.0%\*\*/);
   assert.match(result.body, /Fleet no-session deny .*session LISTs .* \*\*\+300\*\*/);
+  assert.match(result.body, /Fleet label selector deny .*allocated .*32\.00 \| 24\.00 \| \*\*-25\.0%\*\*/);
+  assert.match(result.body, /Fleet session RBAC deny .*CPU .* \*\*-50\.0%\*\*/);
   head[1][3].authorization.policy.sessionLists = -1;
   assert.throws(() => compare(base, head), /Invalid authorization sample/);
 });

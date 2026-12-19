@@ -668,9 +668,9 @@ func TestPerformRBACCheckAttributesSessionGroups(t *testing.T) {
 			State: breakglassv1alpha1.SessionStateApproved, ExpiresAt: metav1.NewTime(time.Now().Add(time.Hour)),
 		},
 	}
-	var probedGroups []string
+	var probedGroups [][]string
 	wc := &WebhookController{canDoFn: func(_ context.Context, _ *rest.Config, groups []string, _ authorization.SubjectAccessReview, _ string) (bool, error) {
-		probedGroups = append([]string(nil), groups...)
+		probedGroups = append(probedGroups, groups)
 		return true, nil
 	}}
 	s := &authorizeState{
@@ -680,7 +680,9 @@ func TestPerformRBACCheckAttributesSessionGroups(t *testing.T) {
 	}
 	require.True(t, wc.performRBACCheck(nil, s))
 	assert.True(t, s.sessionDerivedRBAC)
-	assert.Equal(t, []string{"session-group"}, probedGroups)
+	assert.Equal(t, [][]string{{"session-group"}}, probedGroups)
+	require.NotNil(t, s.allowedSession)
+	assert.Equal(t, session.Name, s.allowedSession.name)
 }
 
 func TestPerformRBACCheckAttributesWinningSessionForAggregateGroups(t *testing.T) {
@@ -1330,6 +1332,10 @@ func TestDenyPolicyNamespaceLabelFetchFailureFailsClosedForSelectors(t *testing.
 func TestDenyPolicySessionScope(t *testing.T) {
 	controller := SetupController(nil)
 	controller.canDoFn = alwaysCanDo // would normally allow
+	controller.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
+		t.Fatal("pattern-only policy should not contact the spoke for labels")
+		return nil, nil
+	})
 	// Create an active session for the target user/cluster so session-scoped policy can match
 	sessionName := "sess-deny-1"
 	now := time.Now()
@@ -1384,6 +1390,38 @@ func TestDenyPolicySessionScope(t *testing.T) {
 	expReason := controller.finalizeReason("Denied by policy deny-pods-get-session; No breakglass flow available for your user", false, testGroupData.Clustername)
 	if out.Status.Reason != expReason {
 		t.Fatalf("expected reason %q got %q", expReason, out.Status.Reason)
+	}
+
+	// A global non-match and a session selector share a read, not a decision.
+	global := pol.DeepCopy()
+	global.Name = "global-selector"
+	global.ResourceVersion, global.UID = "", ""
+	global.Spec.AppliesTo = nil
+	global.Spec.Rules[0].Namespaces = &breakglassv1alpha1.NamespaceFilter{
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "other"}}},
+	}
+	require.NoError(t, controller.escalManager.Create(t.Context(), global))
+	pol.Spec.Rules[0].Namespaces = &breakglassv1alpha1.NamespaceFilter{
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "prod"}}},
+	}
+	require.NoError(t, controller.escalManager.Update(t.Context(), pol))
+	reads := 0
+	controller.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
+		reads++
+		if reads > 1 {
+			return nil, errors.New("labels unavailable")
+		}
+		return map[string]string{"env": "prod"}, nil
+	})
+	for i, reason := range []string{expReason, "DenyPolicy evaluation failed"} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/authorize/"+testGroupData.Clustername, bytes.NewReader(inBytes)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var result SubjectAccessReviewResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.False(t, result.Status.Allowed)
+		require.Contains(t, result.Status.Reason, reason)
+		require.Equal(t, i+1, reads)
 	}
 }
 

@@ -124,9 +124,9 @@ and a session with a Keycloak group-based override approval at one and four
 workers. Two further passes send one allow request per cluster each with
 up to 16 concurrent workers, exercising initial RBAC capability detection
 and then reuse. A 1,800-request no-session burst targets one cluster with
-16 workers. Three more fleet passes measure no session, an approved
-session without the requested permission and a namespaced DenyPolicy
-rejection. Default: 6,800 decisions per trial, 40,800 per comparison.
+16 workers. Four more fleet passes measure no session, an approved
+session without the requested permission and two namespaced DenyPolicy
+rejections. Default: 7,700 decisions per trial, 46,200 per comparison.
 Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
 fleet pass and the burst. They exclude warmup and the inter-batch wait.
 All targets have individual ClusterConfigs and Secrets but point to the same
@@ -134,24 +134,42 @@ disposable loopback API server, not 900 independent network endpoints.
 The handler performs real Kubernetes RBAC probes and live session and cluster
 checks. A loopback TLS fixture serves Keycloak; membership is warmed before
 timing, but resolver locking and credential reads are included. Most requests
-get the `default` namespace. The RBAC denial requests `kube-system` instead;
-the policy denial requests a ConfigMap in `default`. None measures pod exec.
+get the `default` namespace. The RBAC denial requests `kube-system` instead
+and verifies a negative session SAR, not a skipped or failed probe. The
+policy denials request a ConfigMap (namespace name pattern) and a Service
+(`kubernetes.io/metadata.name` selector) in `default`. None measures pod exec.
+
+RBAC and capability probes build only the client-go authorization client.
+For a single granted group the same successful probe also identifies the
+session; combined grants still require individual checks for attribution.
+The webhook still probes RBAC with no granted groups. It skips the second
+REST configuration lookup when there are no session SARs to perform.
+DenyPolicy evaluation reads namespace labels once per decision only if
+a matching rule needs a selector. Lookup errors still fail closed. Audit
+enrichment and the final live cluster and session checks are independent.
 
 CI rejects unexpected HTTP or authorization outcomes. It times the handler
 from dispatch through response generation, excluding request setup, response
 validation, cache eviction and inbound network/TLS. Each trial records
-nearest-rank p50 and p95 latency, elapsed batch time, hub Secret GET attempts
+nearest-rank p50 and p95 latency, elapsed batch time, process CPU and
+allocated bytes during the batch, hub Secret GET attempts
 and live session LIST attempts (excluding watches) in
 the final wave's `authorization` object in `samples.json`. The summary and
 PR comment compare medians across three trials, not pooled percentiles. Batch
 throughput includes request setup, eviction, validation and client throttling.
+These are **burst rates**, not sustained capacity: the per-IP webhook
+limit is 1,000/s with a 5,000-request burst. At 200 hub QPS with a fresh
+400-token burst, 900 live LISTs alone take at least 2.5 seconds. The
+process counters include profiling, background goroutines and the HTTP
+fixture, not the API server or etcd.
 Real network latency, API throttling and external identity-provider misses
 can change the result.
 
 The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
-32 MiB allocations, 0.25 seconds of CPU or lookup time, 0.5 ms of SAR
+32 MiB manager allocations, 8 KiB allocated per SAR, 0.25 seconds of
+CPU or lookup time, 0.5 ms of SAR
 latency, 10 requests/s throughput, 50 Secret GETs or 50 session LISTs.
 Thresholds use raw integer samples before display conversion or rounding.
 For a zero request-count baseline only the absolute threshold applies. Only a run

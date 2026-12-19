@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -424,30 +425,12 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 		PodSecurityOverrideApproved: podSecurityOverrideApproved,
 	}
 
-	// Fetch namespace labels for DenyPolicy SelectorTerms evaluation
+	// Share one live lookup across global and session selectors, never across requests.
+	var loadLabels func() (map[string]string, error)
 	if act.Namespace != "" {
-		nsLabels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, act.Namespace)
-		if err != nil {
-			s.reqLog.Debugw("Failed to fetch namespace labels for DenyPolicy evaluation",
-				"error", err.Error(), "namespace", act.Namespace)
-			actions := make([]policy.Action, 0, len(s.sessions)+1)
-			actions = append(actions, act)
-			for _, sess := range s.sessions {
-				sessionAct := act
-				sessionAct.Session = sess.Name
-				actions = append(actions, sessionAct)
-			}
-			needsLabels, checkErr := wc.denyEval.RequiresNamespaceLabels(s.ctx, actions...)
-			if checkErr != nil {
-				return wc.denyPolicyEvaluationFailure(c, s, act, "namespace-label-check", checkErr)
-			}
-			if needsLabels {
-				return wc.denyPolicyEvaluationFailure(c, s, act, "namespace-labels", err)
-			}
-			// NamespaceLabels will be nil; pattern-only namespace rules remain evaluable.
-		} else {
-			act.NamespaceLabels = nsLabels
-		}
+		loadLabels = sync.OnceValues(func() (map[string]string, error) {
+			return wc.fetchNamespaceLabels(s.ctx, s.clusterName, ra.Namespace)
+		})
 	}
 
 	// Fetch pod spec for exec/attach/portforward requests to enable security evaluation
@@ -465,7 +448,7 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 	}
 
 	// Global deny-policy evaluation
-	if denied, pol, podSecResult, derr := wc.denyEval.MatchWithDetails(s.ctx, act); derr != nil {
+	if denied, pol, podSecResult, derr := wc.denyEval.MatchWithNamespaceLabels(s.ctx, act, loadLabels); derr != nil {
 		s.reqLog.With("error", derr.Error(), "action", act).Error("deny evaluation error")
 		return wc.denyPolicyEvaluationFailure(c, s, act, "global", derr)
 	} else {
@@ -514,7 +497,7 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 	// Session-scoped deny-policy evaluation
 	for _, sess := range s.sessions {
 		act.Session = sess.Name
-		if denied, pol, podSecResult, derr := wc.denyEval.MatchWithDetails(s.ctx, act); derr != nil {
+		if denied, pol, podSecResult, derr := wc.denyEval.MatchWithNamespaceLabels(s.ctx, act, loadLabels); derr != nil {
 			s.reqLog.With("error", derr.Error(), "session", sess.Name, "action", act).
 				Error("deny evaluation error for session")
 			return wc.denyPolicyEvaluationFailure(c, s, act, "session", derr)
@@ -692,15 +675,18 @@ func (wc *WebhookController) performRBACCheck(c *gin.Context, s *authorizeState)
 				if session.Spec.GrantedGroup == "" {
 					continue
 				}
-				individual, individualErr := wc.canDoFn(s.ctx, rbacConfig, []string{session.Spec.GrantedGroup}, s.sar, s.clusterName)
-				if individualErr == nil && individual {
-					candidate := sessionAuthorizationCandidate{
-						namespace: session.Namespace, name: session.Name, uid: string(session.UID),
-						user: session.Spec.User, cluster: session.Spec.Cluster, grantedGroup: session.Spec.GrantedGroup,
-						identityProviderName: session.Spec.IdentityProviderName,
+				// A successful probe with exactly this group already proves attribution.
+				if len(s.groups) != 1 || s.groups[0] != session.Spec.GrantedGroup {
+					individual, individualErr := wc.canDoFn(s.ctx, rbacConfig, []string{session.Spec.GrantedGroup}, s.sar, s.clusterName)
+					if individualErr != nil || !individual {
+						continue
 					}
-					s.allowedSessions = append(s.allowedSessions, candidate)
 				}
+				s.allowedSessions = append(s.allowedSessions, sessionAuthorizationCandidate{
+					namespace: session.Namespace, name: session.Name, uid: string(session.UID),
+					user: session.Spec.User, cluster: session.Spec.Cluster, grantedGroup: session.Spec.GrantedGroup,
+					identityProviderName: session.Spec.IdentityProviderName,
+				})
 			}
 			if len(s.allowedSessions) > 0 {
 				s.allowedSession = &s.allowedSessions[0]
@@ -723,7 +709,7 @@ func (wc *WebhookController) resolveSessionAuthorization(c *gin.Context, s *auth
 	// Session SAR checks: attempt authorization impersonating each granted group via admin kubeconfig.
 	// This handles both resource and non-resource attributes.
 	s.phases.StartPhase() // Start session_sars phase
-	if wc.ccProvider != nil && (s.sar.Spec.ResourceAttributes != nil || s.sar.Spec.NonResourceAttributes != nil) {
+	if len(s.sessions) > 0 && wc.ccProvider != nil && (s.sar.Spec.ResourceAttributes != nil || s.sar.Spec.NonResourceAttributes != nil) {
 		if rc, err := wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName); err != nil {
 			s.reqLog.With("error", err.Error()).Warn(
 				"Unable to load target cluster rest.Config for SAR; skipping session SAR checks")

@@ -25,6 +25,7 @@ const scenarios = [
   ['absent', 'Fleet no-session deny', 16],
   ['rbac', 'Fleet session RBAC deny', 16],
   ['policy', 'Fleet namespace policy deny', 16],
+  ['selector', 'Fleet label selector deny', 16],
 ];
 
 // The privileged reporter must never interpolate PR-supplied strings.
@@ -89,6 +90,8 @@ function compare(base, head) {
           !Number.isSafeInteger(s.p50Usec) || s.p50Usec <= 0 ||
           !Number.isSafeInteger(s.p95Usec) || s.p95Usec < s.p50Usec ||
           !Number.isSafeInteger(s.wallUsec) || s.wallUsec < s.p95Usec ||
+          !Number.isSafeInteger(s.allocated) || s.allocated <= 0 ||
+          !Number.isSafeInteger(s.cpuUsec) || s.cpuUsec <= 0 ||
           !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0 ||
           !Number.isSafeInteger(s.sessionLists) || s.sessionLists < 0) throw Error('Invalid authorization sample');
     }
@@ -96,10 +99,12 @@ function compare(base, head) {
     row(`${prefix} p50`, 1000, 'ms', 0.5, trial => sample(trial).p50Usec);
     row(`${prefix} p95`, 1000, 'ms', 0.5, trial => sample(trial).p95Usec);
     row(`${prefix} throughput`, 1, 'req/s', 10, trial => sample(trial).wallUsec, requests);
+    row(`${prefix} allocated`, 1024 * requests, 'KiB/req', 8, trial => sample(trial).allocated);
+    row(`${prefix} CPU`, 1e6, 's', 0.25, trial => sample(trial).cpuUsec);
     row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
     row(`${prefix} session LISTs`, 1, 'requests', 50, trial => sample(trial).sessionLists);
   }
-  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB allocated, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
+  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB manager or ≥8 KiB/req SAR allocations, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
   return { significant, body: lines.join('\n') };
 }
 

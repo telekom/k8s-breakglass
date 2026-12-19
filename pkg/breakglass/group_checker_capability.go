@@ -13,7 +13,6 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
@@ -200,12 +199,12 @@ func runCapabilityProbe(ctx context.Context, rc *rest.Config) (bool, error) {
 		UID:      AuthCheckerProbeUID,
 	}
 
-	client, err := kubernetes.NewForConfig(cfg)
+	client, err := NewAuthorizationClient(cfg)
 	if err != nil {
 		return false, fmt.Errorf("failed to create capability probe client: %w", err)
 	}
 
-	resp, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(
+	resp, err := client.SelfSubjectAccessReviews().Create(
 		ctx,
 		&authorizationv1.SelfSubjectAccessReview{Spec: capabilityDetectionSpec()},
 		metav1.CreateOptions{})

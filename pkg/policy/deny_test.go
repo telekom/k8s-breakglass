@@ -3478,12 +3478,14 @@ func TestEvaluatorRequiresNamespaceLabels(t *testing.T) {
 	eval := NewEvaluator(c, zap.NewNop().Sugar())
 
 	tests := []struct {
-		name string
-		act  Action
-		want bool
+		name       string
+		act        Action
+		want       bool
+		wantDenied bool
 	}{
 		{
-			name: "pattern only does not require labels",
+			name:       "pattern only does not require labels",
+			wantDenied: true,
 			act: Action{
 				Verb:      "delete",
 				APIGroup:  "",
@@ -3494,7 +3496,8 @@ func TestEvaluatorRequiresNamespaceLabels(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "selector only requires labels",
+			name:       "selector only requires labels",
+			wantDenied: true,
 			act: Action{
 				Verb:      "delete",
 				APIGroup:  "",
@@ -3505,7 +3508,8 @@ func TestEvaluatorRequiresNamespaceLabels(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "mixed policy pattern match does not require labels",
+			name:       "mixed policy pattern match does not require labels",
+			wantDenied: true,
 			act: Action{
 				Verb:      "get",
 				APIGroup:  "",
@@ -3516,7 +3520,8 @@ func TestEvaluatorRequiresNamespaceLabels(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "mixed policy pattern miss requires labels",
+			name:       "mixed policy pattern miss requires labels",
+			wantDenied: true,
 			act: Action{
 				Verb:      "get",
 				APIGroup:  "",
@@ -3547,6 +3552,14 @@ func TestEvaluatorRequiresNamespaceLabels(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("RequiresNamespaceLabels() = %v, want %v", got, tt.want)
+			}
+			loaded := false
+			denied, _, _, err := eval.MatchWithNamespaceLabels(t.Context(), tt.act, func() (map[string]string, error) {
+				loaded = true
+				return map[string]string{"env": "production", "restricted": "true"}, nil
+			})
+			if err != nil || loaded != tt.want || denied != tt.wantDenied {
+				t.Fatalf("denied=%v labels loaded=%v error=%v", denied, loaded, err)
 			}
 		})
 	}
