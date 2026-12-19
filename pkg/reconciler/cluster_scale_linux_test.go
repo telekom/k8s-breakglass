@@ -171,10 +171,39 @@ func TestClusterWaves(t *testing.T) {
 	require.NoError(t, cluster.RegisterInvalidationHandlers(ctx, waveManager{mgr, watched}, provider, log))
 	require.NotNil(t, watched.secret, "expected the production Secret informer")
 	t.Logf("Waiting for %T after each wave", watched.secret)
+	probeSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "default", Name: "metadata-probe",
+		Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: `{"data":{"value":"YQ=="}}`},
+	}}
+	require.NoError(t, hub.Create(ctx, probeSecret))
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
 	t.Cleanup(func() { require.NoError(t, <-done) })
 	require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
+
+	// Check the actual informer before profiling, both at initial sync and after a watch update.
+	checkMetadata := func(phase string) {
+		t.Helper()
+		require.NotEmpty(t, probeSecret.Annotations)
+		require.NotEmpty(t, probeSecret.ManagedFields)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			cached, ok := watched.secret.DeepCopyObject().(client.Object)
+			require.True(c, ok)
+			require.NoError(c, watched.Get(ctx, client.ObjectKeyFromObject(probeSecret), cached))
+			require.Equal(c, probeSecret.UID, cached.GetUID())
+			require.Equal(c, probeSecret.ResourceVersion, cached.GetResourceVersion())
+			if _, metadataOnly := cached.(*metav1.PartialObjectMetadata); metadataOnly {
+				require.Empty(c, cached.GetAnnotations())
+				require.Empty(c, cached.GetManagedFields())
+			}
+		}, 10*time.Second, 20*time.Millisecond, phase)
+		t.Logf("Verified Secret informer %T at %s", watched.secret, phase)
+	}
+	checkMetadata("initial sync")
+	probeSecret.Annotations[corev1.LastAppliedConfigAnnotation] = `{"data":{"value":"Yg=="}}`
+	require.NoError(t, hub.Update(ctx, probeSecret))
+	checkMetadata("watch update")
+	require.NoError(t, hub.Delete(ctx, probeSecret))
 
 	type sample struct {
 		Clusters      int                            `json:"clusters"`

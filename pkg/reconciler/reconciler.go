@@ -40,6 +40,7 @@ func boolPtr(val bool) *bool {
 }
 
 func trimSecretMetadata(obj any) (any, error) {
+	// controller-runtime restores the requested GVK on metadata lists and watch events.
 	if secret, ok := obj.(*metav1.PartialObjectMetadata); ok && secret.GroupVersionKind() == corev1.SchemeGroupVersion.WithKind("Secret") {
 		// kubectl's last-applied annotation can contain the entire Secret.
 		secret.Annotations = nil

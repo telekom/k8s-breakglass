@@ -84,7 +84,11 @@ build errors still fail CI.
 Three waves add 300 ClusterConfigs each (1-500 per wave
 on manual dispatch), each with a synthetic kubeconfig and an unrelated 256 KiB
 Secret. The real reconciler manager cache and client provider resolve all
-targets after each wave against a disposable envtest hub. Each revision
+targets after each wave against a disposable envtest hub. Before profiling,
+CI checks a Secret with a last-applied annotation and managed fields at
+initial informer sync and after a watch update. The metadata cache must
+drop both fields while preserving the live UID and resource version.
+Each revision
 waits for its registered ClusterConfig and Secret informers to observe the
 last objects in the wave before starting lookups. The lookup loop makes no
 spoke requests. The fixture generator, API server and etcd run in separate
