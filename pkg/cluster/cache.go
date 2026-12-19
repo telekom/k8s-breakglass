@@ -174,6 +174,7 @@ type cachedClusterName struct {
 type kubeconfigRead struct {
 	secret types.NamespacedName
 	done   chan struct{}
+	err    error
 }
 
 type ClientProvider struct {
@@ -883,7 +884,7 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 		if read == nil {
 			break
 		}
-		// Wait only for this cluster, then re-resolve the name and breaker.
+		// Only callers already waiting on this read share its failure.
 		p.mu.Unlock()
 		select {
 		case <-read.done:
@@ -892,6 +893,11 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 		p.mu.Lock()
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
+		}
+		if read.err != nil && p.canonicalKeyLocked(name) == finalCacheKey {
+			if current := p.data[finalCacheKey]; current != nil && (current == cc || sameClientInputs(cc, current)) {
+				return nil, nil, read.err
+			}
 		}
 	}
 
@@ -922,7 +928,7 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 		cfg, err = p.getRESTConfigFromOIDC(ctx, cc)
 		ttl = RESTConfigCacheTTL
 	case breakglassv1alpha1.ClusterAuthTypeKubeconfig:
-		cfg, err = p.getRESTConfigFromKubeconfig(ctx, cc, name)
+		cfg, err = p.getRESTConfigFromKubeconfig(ctx, cc, name, finalCacheKey)
 		ttl = KubeconfigCacheTTL
 	default:
 		return nil, nil, fmt.Errorf("unsupported auth type: %s", authType)
@@ -1190,7 +1196,7 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 
 // getRESTConfigFromKubeconfig builds a rest.Config from a kubeconfig stored in a secret.
 // Caller MUST hold p.mu as a write lock before mutating the registry.
-func (p *ClientProvider) getRESTConfigFromKubeconfig(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig, name string) (*rest.Config, error) {
+func (p *ClientProvider) getRESTConfigFromKubeconfig(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig, name, clusterKey string) (config *rest.Config, err error) {
 	ref := cc.Spec.KubeconfigSecretRef
 	if ref == nil {
 		return nil, fmt.Errorf("kubeconfigSecretRef is required for kubeconfig auth")
@@ -1202,10 +1208,24 @@ func (p *ClientProvider) getRESTConfigFromKubeconfig(ctx context.Context, cc *br
 		// default to 'value' for Cluster API compatibility
 		secretDataKey = "value"
 	}
+	read := &kubeconfigRead{secret: secret, done: make(chan struct{})}
+	p.kubeconfigReads[clusterKey] = read
+	p.kubeconfigRefs[secret]++
+	defer func() {
+		if p.kubeconfigReads[clusterKey] != read {
+			return
+		}
+		// Publish the final result after parsing. A canceled leader or a
+		// superseded lookup must let live waiters resolve their own inputs.
+		if ctx.Err() == nil && !errors.Is(err, remoteclient.ErrSuperseded) {
+			read.err = err
+		}
+		p.finishKubeconfigReadLocked(clusterKey)
+	}()
 	build := &kubeconfigClientBuild{cluster: cc}
 	ctx = context.WithValue(ctx, kubeconfigClientBuildKey{}, build)
-	err := p.remoteClients.RefreshSecret(ctx, ctrlclient.ObjectKeyFromObject(cc),
-		kubeconfigSecretReader{Reader: p.k8s, provider: p, name: name, build: build, dataKey: secretDataKey},
+	err = p.remoteClients.RefreshSecret(ctx, ctrlclient.ObjectKeyFromObject(cc),
+		kubeconfigSecretReader{Reader: p.k8s, provider: p, name: name, clusterKey: clusterKey, build: build, dataKey: secretDataKey},
 		remoteclient.ResolverFunc(func(context.Context, types.NamespacedName) (remoteclient.SecretReference, error) {
 			return remoteclient.SecretReference{Secret: secret, DataKey: secretDataKey}, nil
 		}))
@@ -1244,10 +1264,11 @@ type kubeconfigClientBuild struct {
 
 type kubeconfigSecretReader struct {
 	ctrlclient.Reader
-	provider *ClientProvider
-	name     string
-	build    *kubeconfigClientBuild
-	dataKey  string
+	provider   *ClientProvider
+	name       string
+	clusterKey string
+	build      *kubeconfigClientBuild
+	dataKey    string
 }
 
 func (r kubeconfigSecretReader) Get(ctx context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
@@ -1255,20 +1276,13 @@ func (r kubeconfigSecretReader) Get(ctx context.Context, key ctrlclient.ObjectKe
 	// Keep all registry mutations and callbacks under p.mu; only the live GET
 	// runs unlocked. The flight identity fences removal followed by recreation.
 	p := r.provider
-	clusterKey := cacheKey(r.build.cluster.Namespace, r.build.cluster.Name)
-	read := &kubeconfigRead{secret: key, done: make(chan struct{})}
-	p.kubeconfigReads[clusterKey] = read
-	p.kubeconfigRefs[key]++
+	read := p.kubeconfigReads[r.clusterKey]
 	err := func() error {
 		p.mu.Unlock()
 		defer p.mu.Lock()
 		return r.Reader.Get(ctx, key, obj, opts...)
 	}()
-	if p.kubeconfigReads[clusterKey] != read {
-		return remoteclient.ErrSuperseded
-	}
-	p.finishKubeconfigReadLocked(clusterKey)
-	if p.canonicalKeyLocked(r.name) != clusterKey {
+	if p.kubeconfigReads[r.clusterKey] != read || p.canonicalKeyLocked(r.name) != r.clusterKey {
 		return remoteclient.ErrSuperseded
 	}
 	if err != nil {

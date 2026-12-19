@@ -142,6 +142,11 @@ check the spoke authorizer's timeout and failure policy.
 | Concurrent misses for one user/cluster share work. A negative lookup suppresses repeat fallback LISTs for one second. | Distinct pairs typically need distinct live LISTs. Email addresses and `system:serviceaccount:` subjects match exactly; short human names may require additional alias searches. |
 | Request-local impersonation headers and lazy namespace labels | Each functional RBAC probe is live. A required namespace selector reads labels once per decision, not once per pod lifetime. Matching Keycloak approver checks reread credentials even with warm membership. |
 
+If 64 lookups overlap one cold kubeconfig GET on a replica, one failed GET
+answers the whole group, including both name forms. There is no negative
+credential cache: the next lookup can recover immediately. A stalled GET
+can still occupy all 64 SAR slots until it finishes or callers time out.
+
 For a namespaced policy denial, budget zero Namespace GETs for a name
 pattern or one for a label selector when auditing is explicitly disabled.
 With auditing enabled, add one independent live GET for audit filtering

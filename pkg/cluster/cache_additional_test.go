@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1166,6 +1167,90 @@ func TestGetClientsetRetriesSupersededSecretReadOnce(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, "new.example", cs.CoreV1().RESTClient().Get().URL().Host)
+		})
+	}
+}
+
+func TestWebhookClientsShareKubeconfigFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+		data    map[string][]byte
+		want    string
+	}{
+		{name: "hub timeout", readErr: context.DeadlineExceeded, want: "fetch kubeconfig secret"},
+		{name: "missing key", want: "missing key value"},
+		{name: "malformed", data: map[string][]byte{"value": []byte("invalid kubeconfig")}, want: "parse kubeconfig"},
+		{name: "canceled leader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				secret := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "target-kubeconfig"},
+					Data:       map[string][]byte{"value": mustBuildKubeconfigYAML("https://recovered.example")},
+				}
+				release := make(chan struct{})
+				var reads atomic.Int32
+				hub := fake.NewClientBuilder().WithScheme(newTestClientProviderScheme()).
+					WithObjects(clusterConfig("hub", "target"), secret).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+							s, ok := obj.(*corev1.Secret)
+							if !ok || reads.Add(1) != 1 {
+								return c.Get(ctx, key, obj, opts...)
+							}
+							<-release
+							if err := ctx.Err(); err != nil {
+								return err
+							}
+							s.Data = tc.data
+							return tc.readErr
+						},
+					}).Build()
+				p := NewClientProvider(hub, zap.NewNop().Sugar())
+				leader, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				first := make(chan error, 1)
+				go func() {
+					_, err := p.GetWebhookClients(leader, "hub/target")
+					first <- err
+				}()
+				synctest.Wait()
+				const waiters = 63
+				results := make(chan error, waiters)
+				for i := range waiters {
+					go func() {
+						_, err := p.GetWebhookClients(t.Context(), []string{"target", "hub/target"}[i%2])
+						results <- err
+					}()
+				}
+				synctest.Wait()
+				if tc.want == "" {
+					cancel()
+				}
+				close(release)
+				err := <-first
+				if tc.want == "" {
+					require.ErrorIs(t, err, context.Canceled)
+				} else {
+					require.ErrorContains(t, err, tc.want)
+				}
+				for range waiters {
+					if tc.want == "" {
+						require.NoError(t, <-results)
+					} else {
+						require.EqualError(t, <-results, err.Error())
+					}
+				}
+				if tc.want != "" {
+					require.Equal(t, int32(1), reads.Load())
+					require.False(t, p.IsSecretTracked(secret.Namespace, secret.Name))
+				}
+				clients, err := p.GetWebhookClients(t.Context(), "target")
+				require.NoError(t, err)
+				require.Equal(t, "https://recovered.example", clients.Config.Host)
+				require.Equal(t, int32(2), reads.Load())
+			})
 		})
 	}
 }

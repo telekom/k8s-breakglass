@@ -52,8 +52,11 @@ rebuild waits for another read of the same target instead of treating it
 as a credential rotation. Secret and ClusterConfig changes still interrupt
 in-flight reads.
 
-Concurrent kubeconfig misses for one target share a pending read. The
-provider releases its lock for the Secret GET so unrelated warm lookups
+Concurrent kubeconfig misses for one target share a pending read, including
+GET, missing-key and parse failures. Only callers already waiting see the
+same error. A new request retries immediately. Canceling the reader does
+not cancel other callers; they can start a fresh read. The provider
+releases its lock for the Secret GET so unrelated warm lookups
 can proceed. It tracks one count per referenced Secret, not its payload.
 Unrelated updates need one map lookup for kubeconfig tracking; relevant
 updates still scan registry dependencies. An invalidated in-flight read
