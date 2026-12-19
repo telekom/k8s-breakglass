@@ -14,6 +14,7 @@ on:
       - 'api/**'
       - 'internal/**'
       - 'charts/**'
+      - '.github/workflows/e2e-smoke.yml'
   workflow_dispatch: {}
 
 permissions:
@@ -76,6 +77,27 @@ jobs:
         env:
           KUBECONFIG: ${{ github.workspace }}/e2e/kind-setup-single-hub-kubeconfig.yaml
           IMAGE: breakglass:e2e
+
+      - name: Verify CPU autoscaling and authorization on every ready API replica
+        env:
+          KUBECONFIG: ${{ github.workspace }}/e2e/kind-setup-single-hub-kubeconfig.yaml
+          E2E_TEST: "true"
+          E2E_NAMESPACE: breakglass-system
+        run: |
+          set -euo pipefail
+          test "$(kubectl config current-context)" = kind-breakglass-hub
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --max-time 60 https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.2/components.yaml -o metrics.yaml
+          echo '2c8b89d78dadd8e0b73c8d00a684d5e5e067f622616ef0f6af9b0278638cf504  metrics.yaml' | sha256sum --check
+          # The disposable kind kubelet uses a self-signed serving certificate.
+          sed -i -e '/--metric-resolution=15s/a\        - --kubelet-insecure-tls' \
+            -e 's|metrics-server:v0.9.2|metrics-server:v0.9.2@sha256:4d9d1c00911c693b5c17f5306c76955822a9c4b822ae6e8d37ff6829b5eadbd1|' metrics.yaml
+          kubectl apply -f metrics.yaml
+          kubectl wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=180s
+          cd "$GITHUB_WORKSPACE"
+          go test -tags=e2e_scale -v ./e2e/api -run '^TestAuthorizationAutoscaling$' -count=1 -timeout 15m | tee "$RUNNER_TEMP/hpa.log"
+          grep -F -- '--- PASS: TestAuthorizationAutoscaling ' "$RUNNER_TEMP/hpa.log"
+          grep 'Authorization HPA:' "$RUNNER_TEMP/hpa.log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dump controller logs on failure
         if: failure()

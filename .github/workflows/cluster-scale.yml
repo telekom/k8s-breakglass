@@ -87,7 +87,9 @@ jobs:
               mkdir -p "$out"
               (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" \
                 "$RUNNER_TEMP/$rev.test" -test.run '^TestClusterWaves$' -test.v \
-                -test.timeout 5m)
+                -test.timeout 5m) | tee "$RUNNER_TEMP/trial.log"
+              echo "### Overload checks: $rev trial $trial" >> "$GITHUB_STEP_SUMMARY"
+              grep 'Overload .*HTTP 429' "$RUNNER_TEMP/trial.log" >> "$GITHUB_STEP_SUMMARY"
               test -s "$out/samples.json"
               go tool pprof -top -nodecount=12 "$out/cpu.pprof" | tee "$out/cpu.txt"
               for profile in "$out"/sar-*.pprof; do

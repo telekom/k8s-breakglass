@@ -138,7 +138,12 @@ and then reuse. A 1,800-request no-session burst targets one cluster with
 session LIST and a negative result suppresses live retries for one second.
 Four more fleet passes measure no session across distinct targets, an approved
 session without the requested permission and two namespaced DenyPolicy
-rejections. Default: 7,700 decisions per trial, 46,200 per comparison.
+rejections. A final mixed pass uses the main HTTP server middleware with
+32 workers and one simulated API server address per active cluster. On up to
+400 targets, each sees five users (one approved), five Kubernetes service
+account identities and one operator approved only on another target. These
+are SAR subjects, not accounts provisioned in an external identity service.
+Default: 12,100 decisions per trial, 72,600 per comparison.
 Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
 fleet pass and the burst. They exclude warmup and the inter-batch wait.
 All targets have individual ClusterConfigs and Secrets but point to the same
@@ -177,7 +182,8 @@ the final wave's `authorization` object in `samples.json`. The summary and
 PR comment compare medians across three trials, not pooled percentiles. Batch
 throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
-limit is 1,000/s with a 5,000-request burst. At 200 hub QPS with a fresh
+limit is 1,000/s with a 5,000-request burst. The main listener additionally
+applies 20/s with a burst of 50 per IP. At 200 hub QPS with a fresh
 400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
 passes with at least 256 requests, CI also reports throughput and p50/p95
 for the first 256 completions, inside that initial budget for session LISTs.
@@ -189,6 +195,13 @@ process counters include profiling, background goroutines and the HTTP
 fixture, not the API server or etcd.
 Real network latency, API throttling and external identity-provider misses
 can change the result.
+
+Each trial also sends three fixed, in-process bursts (1,024 public configuration
+reads, 256 approved SARs on the main listener and 8,000 malformed SARs through
+the webhook controller). CI checks each status, the token budgets,
+HTTP 429 responses, service to a second client and recovery for the original
+client. These are not timed authorization decisions. The second RSS peak
+includes all phases through these bursts, not just onboarding.
 
 The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment

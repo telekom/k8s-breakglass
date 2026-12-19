@@ -23,6 +23,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[CLI Flags Reference](./cli-flags-reference.md)** - All controller flags and environment variables
 - **[Ingress Configuration](./ingress-configuration.md)** - CORS, security headers, and reverse proxy setup
 - **[Scaling and Leader Election](./scaling-and-leader-election.md)** - Multi-replica deployments with leader election
+- **[Performance and autoscaling](./performance.md)** - Capacity planning, authorization load tests, overload and CPU-based scaling
 - **[Webhook Setup](./webhook-setup.md)** - Configure authorization webhooks
 - **[Auth-Operator Integration](./auth-operator-integration.md)** - Integration with auth-operator for complete RBAC management
 - **[Metrics](./metrics.md)** - Prometheus metrics and monitoring

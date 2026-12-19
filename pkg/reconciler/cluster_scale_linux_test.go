@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/api"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
@@ -38,6 +39,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/indexer"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/policy"
+	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
 	"github.com/telekom/k8s-breakglass/pkg/webhook"
 	"go.uber.org/zap"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -45,6 +47,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
@@ -214,6 +217,7 @@ func TestClusterWaves(t *testing.T) {
 		SecretGETs    int64                          `json:"secretGETs"`
 		LookupUsec    int64                          `json:"lookupUsec"`
 		Authorization map[string]authorizationSample `json:"authorization,omitempty"`
+		AfterSARKiB   int64                          `json:"afterSARKiB,omitempty"`
 	}
 	var samples []sample
 	var lookupGETs int64
@@ -334,6 +338,9 @@ func TestClusterWaves(t *testing.T) {
 	t.Logf("Keycloak approver config: 100 warm loads, %d Secret GETs, %s elapsed", secretGETs.Load()-before, time.Since(start))
 
 	samples[3].Authorization = measureAuthorization(t, ctx, mgr, provider, &secretGETs, &sessionLists, size*3, dir)
+	var usage syscall.Rusage
+	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
+	samples[3].AfterSARKiB = usage.Maxrss
 	require.EqualValues(t, 1, memberships.Load(), "the real approver resolver must load and reuse group membership")
 	data, err := json.Marshal(samples)
 	require.NoError(t, err)
@@ -430,6 +437,10 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 	router := gin.New()
 	base := "/api/" + controller.BasePath()
 	require.NoError(t, controller.Register(router.Group(base, controller.Handlers()...)))
+	server := api.NewServer(log.Desugar(), cfg, false, nil)
+	defer server.Close()
+	require.NoError(t, server.RegisterAll([]api.APIController{controller}))
+	active := min(fleet, 400)
 	results := make(map[string]authorizationSample)
 	for _, scenario := range []struct {
 		name, user        string
@@ -449,9 +460,15 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		// Require labels first so both revisions warm the same namespace clients.
 		{"selector", "none", min(16, fleet), fleet, true, true},
 		{"policy", "none", min(16, fleet), fleet, true, true},
+		{"mixed", "operator-0", 32, active * 11, false, true},
 	} {
 		attrs := &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: "default"}
 		switch scenario.name {
+		case "mixed":
+			for i := range active {
+				name := fmt.Sprintf("operator-%d", i)
+				seedSession(name, fmt.Sprintf("spoke-%d", i), name)
+			}
 		case "rbac":
 			attrs.Name = "kube-system"
 		case "policy", "selector":
@@ -470,31 +487,60 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 				}}},
 			}))
 		}
-		payload, err := json.Marshal(authorizationv1.SubjectAccessReview{
+		sar := authorizationv1.SubjectAccessReview{
 			TypeMeta: metav1.TypeMeta{APIVersion: authorizationv1.SchemeGroupVersion.String(), Kind: "SubjectAccessReview"},
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User: scenario.user + "@example.org", Groups: []string{"requesters"},
 				ResourceAttributes: attrs,
 			},
-		})
+		}
+		payload, err := json.Marshal(sar)
 		require.NoError(t, err)
-		request := func(clusterName string) (int64, error) {
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, base+"/authorize/"+clusterName, bytes.NewReader(payload))
+		request := func(clusterName string, i int) (int64, error) {
+			body, deny := payload, scenario.deny
+			var handler http.Handler = router
+			if scenario.name == "mixed" {
+				handler = server.Handler()
+				review := sar
+				clusterID := i % active
+				// Interleave five humans, five service accounts and a grant from a different cluster.
+				slot := (i/active + clusterID) % 11
+				deny = slot != 0
+				switch {
+				case slot < 5:
+					review.Spec.User = fmt.Sprintf("operator-%d@example.org", slot*active+clusterID)
+				case slot < 10:
+					ns := fmt.Sprintf("team-%d", clusterID)
+					review.Spec.User = serviceaccount.MakeUsername(ns, fmt.Sprintf("worker-%d", slot-5))
+					review.Spec.Groups = append(serviceaccount.MakeGroupNames(ns), "system:authenticated")
+				default:
+					review.Spec.User = fmt.Sprintf("operator-%d@example.org", (clusterID+1)%active)
+				}
+				var marshalErr error
+				body, marshalErr = json.Marshal(review)
+				if marshalErr != nil {
+					return 0, fmt.Errorf("marshal mixed SAR: %w", marshalErr)
+				}
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, base+"/authorize/"+clusterName, bytes.NewReader(body))
+			if scenario.name == "mixed" {
+				req.RemoteAddr = fmt.Sprintf("[2001:db8::%x]:443", i%active+1)
+			}
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			start := time.Now()
-			router.ServeHTTP(w, req)
+			handler.ServeHTTP(w, req)
 			elapsed := time.Since(start).Microseconds()
 			var response webhook.SubjectAccessReviewResponse
 			wantReason := "Allowed by RBAC"
-			if scenario.deny {
+			if deny {
 				wantReason = "Access denied."
 			}
 			if scenario.name == "policy" || scenario.name == "selector" {
 				wantReason = "Denied by policy scale-" + scenario.name + ";"
 			}
 			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil ||
-				response.Kind != "SubjectAccessReview" || response.Status.Allowed == scenario.deny ||
+				response.Kind != "SubjectAccessReview" || response.Status.Allowed == deny ||
 				!strings.HasPrefix(response.Status.Reason, wantReason) ||
 				!strings.Contains(response.Status.Reason, "?search="+clusterName) ||
 				strings.Contains(response.Status.Reason, "checks were skipped") {
@@ -503,7 +549,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 			return elapsed, nil
 		}
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			_, err := request(target)
+			_, err := request(target, 0)
 			require.NoError(c, err)
 		}, 10*time.Second, 50*time.Millisecond)
 		// Refill the hub client's 400-token burst at 200 QPS between batches.
@@ -539,10 +585,12 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 					name := target
 					if scenario.name == "cold" {
 						provider.Invalidate(meta.Namespace, target)
+					} else if scenario.name == "mixed" {
+						name = fmt.Sprintf("spoke-%d", i%active)
 					} else if scenario.acrossFleet {
 						name = fmt.Sprintf("spoke-%d", i)
 					}
-					timings[i], errs[i] = request(name)
+					timings[i], errs[i] = request(name, i)
 					// Record the initial fleet burst before exhausting the hub's 400 tokens.
 					if scenario.acrossFleet && count >= 256 {
 						if n := completed.Add(1); n <= 256 {
@@ -587,5 +635,81 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		results[scenario.name] = sample
 		t.Logf("SAR %s: %+v", scenario.name, sample)
 	}
+	checkScaleOverload(t, ctx, server.Handler(), router, base+"/authorize/"+target)
 	return results
+}
+
+func checkScaleOverload(t *testing.T, ctx context.Context, main, sar http.Handler, path string) {
+	t.Helper()
+	control, err := json.Marshal(authorizationv1.SubjectAccessReview{
+		TypeMeta: metav1.TypeMeta{APIVersion: authorizationv1.SchemeGroupVersion.String(), Kind: "SubjectAccessReview"},
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: "session@example.org", Groups: []string{"requesters"},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: "default"},
+		},
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, method, path, body string
+		handler                  http.Handler
+		count, admitted          int
+		limit                    ratelimit.Config
+	}{
+		{"public", http.MethodGet, "/api/config", "", main, 1024, http.StatusOK, ratelimit.DefaultAuthenticatedAPIConfig().Unauthenticated},
+		{"main SAR", http.MethodPost, path, string(control), main, 256, http.StatusOK, ratelimit.DefaultAPIConfig()},
+		{"webhook", http.MethodPost, path, `{"spec":`, sar, 8000, http.StatusUnprocessableEntity, ratelimit.DefaultSARConfig()},
+	} {
+		send := func(addr string, valid bool) int {
+			body := tc.body
+			if valid && tc.method == http.MethodPost {
+				body = string(control)
+			}
+			req := httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(body))
+			req.RemoteAddr = addr
+			rec := httptest.NewRecorder()
+			tc.handler.ServeHTTP(rec, req)
+			if (valid || tc.admitted == http.StatusOK) && tc.method == http.MethodPost && rec.Code == http.StatusOK {
+				var response webhook.SubjectAccessReviewResponse
+				if json.Unmarshal(rec.Body.Bytes(), &response) != nil || response.Kind != "SubjectAccessReview" || !response.Status.Allowed {
+					return 0
+				}
+			}
+			return rec.Code
+		}
+		source := "192.0.2.15:443"
+		if tc.name == "main SAR" {
+			source = "192.0.2.17:443"
+		}
+		codes := make([]int, tc.count)
+		var wg sync.WaitGroup
+		var probe sync.Once
+		var independent int
+		start := time.Now()
+		for worker := range 32 {
+			wg.Go(func() {
+				for i := worker; i < tc.count; i += 32 {
+					codes[i] = send(source, false)
+					if codes[i] == http.StatusTooManyRequests {
+						probe.Do(func() { independent = send("192.0.2.16:443", true) })
+					}
+				}
+			})
+		}
+		wg.Wait()
+		elapsed := time.Since(start)
+		limited := 0
+		for _, code := range codes {
+			if code == http.StatusTooManyRequests {
+				limited++
+			} else {
+				require.Equal(t, tc.admitted, code, tc.name)
+			}
+		}
+		require.Positive(t, limited, tc.name)
+		require.GreaterOrEqual(t, tc.count-limited, tc.limit.Burst, tc.name)
+		require.LessOrEqual(t, tc.count-limited, tc.limit.Burst+int(elapsed.Seconds()*tc.limit.Rate), tc.name)
+		require.Equal(t, http.StatusOK, independent, "unrelated client must still be served")
+		require.Eventually(t, func() bool { return send(source, true) == http.StatusOK }, 2*time.Second, 10*time.Millisecond)
+		t.Logf("Overload %s: %d requests in %s, %d HTTP %d, %d HTTP 429, isolated and recovered", tc.name, tc.count, elapsed, tc.count-limited, tc.admitted, limited)
+	}
 }

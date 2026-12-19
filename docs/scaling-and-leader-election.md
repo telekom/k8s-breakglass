@@ -4,6 +4,9 @@
 
 This document explains how breakglass controller scales horizontally with multiple replicas using Kubernetes-native leader election to prevent duplicate work in background loops.
 
+For the API-only pool, see the [performance and autoscaling guide](./performance.md)
+for sizing, limits, the HPA example and the live replica test.
+
 **Status**: ✅ Leader election is now **fully implemented** (as of v1.x)
 
 ## Background Components
@@ -25,7 +28,7 @@ The breakglass controller runs several background loops in goroutines that requi
 - **Purpose**: Periodically resolves approver groups from Keycloak and updates BreakglassEscalation.Status.ApproverGroupMembers
 - **Location**: `pkg/breakglass/escalation/escalation_status_updater.go:Start()`
 - **Interval**: 10 minutes (configurable via `--escalation-status-update-interval`)
-- **Startup**: Always launched
+- **Startup**: With `--enable-controllers=true`
 - **Shared State**: Updates BreakglassEscalation.Status with resolved group members
 - **Concurrency Handling**: ✅ **SAFE** - Only runs on leader replica (waits for `LeaderElected` signal)
 - **Uses Keycloak Cache**: Internal `kcCache` with `sync.RWMutex` (thread-safe)
@@ -36,22 +39,22 @@ The breakglass controller runs several background loops in goroutines that requi
 - **Purpose**: Validates ClusterConfig resources, verifies kubeconfig secrets exist and are readable
 - **Location**: `pkg/breakglass/clusterconfig/checker.go:Start()`
 - **Interval**: 10 minutes (configurable via `--cluster-config-check-interval`)
-- **Startup**: Always launched
+- **Startup**: With `--enable-controllers=true`
 - **Shared State**: Updates ClusterConfig.Status with validation results, emits Kubernetes events
 - **Concurrency Handling**: ✅ **SAFE** - Only runs on leader replica (waits for `LeaderElected` signal)
 - **Status**: Leader election properly implemented
 
-### 4. **IdentityProvider Reconciler** (Config Watcher) ✅ ALWAYS RUNNING
+### 4. **IdentityProvider Reconciler** (Config Watcher)
 
 - **Purpose**: Watches for changes to IdentityProvider CR and reloads configuration
 - **Location**: `pkg/config/identity_provider_reconciler.go:SetupWithManager()`
 - **Pattern**: Kubernetes controller-runtime reconciler (event-driven, not polling)
-- **Concurrency Handling**: ✅ **SAFE** - Runs on all replicas
+- **Concurrency Handling**: ✅ **SAFE** - Runs on controller-enabled replicas
   - controller-runtime handles work queue deduplication
   - Event-driven (doesn't poll)
   - No shared state modified
 
-### 5. **Validating Webhooks** ✅ ALWAYS RUNNING
+### 5. **Validating Webhooks** (when enabled)
 
 - **Purpose**: Validates breakglass CRDs on create/update
 - **Paths**: Fixed in v1.x to match controller-runtime generated paths:
@@ -157,7 +160,13 @@ These defaults provide a good balance between responsiveness and stability. The 
 ✅ **Session/Escalation REST API** - Stateless, scales horizontally
 ✅ **Frontend/UI** - Stateless, served by HTTP server
 ✅ **SAR Webhook** - Stateless request handler
-✅ **Validating Webhooks** - Stateless validation logic  --enable-api=true \
+✅ **Validating Webhooks** - Stateless validation logic
+
+### Pattern 1: Single replica
+
+```bash
+breakglass-controller \
+  --enable-api=true \
   --enable-cleanup=true \
   --enable-webhooks=true
 ```
@@ -167,27 +176,24 @@ These defaults provide a good balance between responsiveness and stability. The 
 ### Pattern 2: Multiple Replicas - API Only (Currently Safe)
 
 ```bash
-# Replica 1
+# All replicas in this separate API Deployment
 breakglass-controller \
-  --enable-frontend=true \
+  --enable-frontend=false \
   --enable-api=true \
+  --enable-controllers=false \
   --enable-cleanup=false \
-  --enable-webhooks=false
-
-# Replica 2, 3, ...
-breakglass-controller \
-  --enable-frontend=true \
-  --enable-api=true \
-  --enable-cleanup=false \
+  --enable-validating-webhooks=false \
+  --enable-leader-election=false \
   --enable-webhooks=false
 ```
 
 ✅ Stateless endpoints scale horizontally
 
-### Pattern 3: Multiple Replicas - All Components (UNSAFE - NEEDS FIX)
+### Pattern 3: Multiple Replicas - All Components Without Leader Election (unsafe)
 
 ```bash
 breakglass-controller \
+  --enable-leader-election=false \
   --enable-frontend=true \
   --enable-api=true \
   --enable-cleanup=true \
