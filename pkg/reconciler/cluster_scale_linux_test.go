@@ -317,6 +317,7 @@ type authorizationSample struct {
 	P50Usec      int64  `json:"p50Usec"`
 	P95Usec      int64  `json:"p95Usec"`
 	WallUsec     int64  `json:"wallUsec"`
+	First256Usec int64  `json:"first256Usec"`
 	Allocated    uint64 `json:"allocated"`
 	CPUUsec      int64  `json:"cpuUsec"`
 	SecretGETs   int64  `json:"secretGETs"`
@@ -414,8 +415,9 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		{"burst", "none", 16, 1800, true, false},
 		{"absent", "none", min(16, fleet), fleet, true, true},
 		{"rbac", "session", min(16, fleet), fleet, true, true},
-		{"policy", "none", min(16, fleet), fleet, true, true},
+		// Require labels first so both revisions warm the same namespace clients.
 		{"selector", "none", min(16, fleet), fleet, true, true},
+		{"policy", "none", min(16, fleet), fleet, true, true},
 	} {
 		attrs := &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: "default"}
 		switch scenario.name {
@@ -495,8 +497,10 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
 		cpuStart := usage.Utime.Nano() + usage.Stime.Nano()
 		before, beforeLists := gets.Load(), lists.Load()
-		start := time.Now()
 		var wg sync.WaitGroup
+		var completed atomic.Int64
+		var first256 time.Duration
+		start := time.Now()
 		for worker := range scenario.workers {
 			wg.Go(func() {
 				for i := worker; i < count; i += scenario.workers {
@@ -507,6 +511,10 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 						name = fmt.Sprintf("spoke-%d", i)
 					}
 					timings[i], errs[i] = request(name)
+					// Record the initial fleet burst before exhausting the hub's 400 tokens.
+					if scenario.acrossFleet && completed.Add(1) == 256 {
+						first256 = time.Since(start)
+					}
 				}
 			})
 		}
@@ -530,7 +538,8 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		slices.Sort(timings)
 		results[scenario.name] = authorizationSample{
 			Requests: count, Workers: scenario.workers, WallUsec: wall.Microseconds(), SecretGETs: secretGETs, SessionLists: sessionLists,
-			Allocated: mem.TotalAlloc - allocated, CPUUsec: (usage.Utime.Nano() + usage.Stime.Nano() - cpuStart) / 1000,
+			First256Usec: first256.Microseconds(),
+			Allocated:    mem.TotalAlloc - allocated, CPUUsec: (usage.Utime.Nano() + usage.Stime.Nano() - cpuStart) / 1000,
 			P50Usec: timings[(count*50-1)/100], P95Usec: timings[(count*95-1)/100],
 		}
 		t.Logf("SAR %s: %+v", scenario.name, results[scenario.name])

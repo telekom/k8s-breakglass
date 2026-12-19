@@ -18,7 +18,7 @@ function trials(...peaks) {
       const fleet = ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector'].includes(name);
       return [name, { requests: fleet ? clusters : name === 'burst' ? 1800 : 100, workers: fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
         wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0,
-        cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
+        first256Usec: fleet ? 256000 : 0, cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
     })) : undefined,
   })));
 }
@@ -59,6 +59,15 @@ test('report fleet throughput only for the same request count and concurrency', 
   assert.equal(result.significant, true);
   assert.match(result.body, /Fleet allow, repeat .*throughput .*300\.00 \| 150\.00 \| \*\*-50\.0%\*\*/);
   head[1][3].authorization.fleet.requests = 100;
+  assert.throws(() => compare(base, head), /Invalid authorization sample/);
+});
+test('distinguish initial fleet throughput from a batch waiting on client throttling', () => {
+  const head = trials(100, 100, 100);
+  for (const samples of head) samples[3].authorization.policy.first256Usec /= 2;
+  const result = compare(base, head);
+  assert.match(result.comment, /Fleet namespace policy deny .*first 256 .*1000\.00 \| 2000\.00 \| \*\*\+100\.0%\*\*/);
+  assert.doesNotMatch(result.comment, /Fleet namespace policy deny .*throughput/);
+  head[0][3].authorization.policy.first256Usec = 1000001;
   assert.throws(() => compare(base, head), /Invalid authorization sample/);
 });
 test('apply both throughput thresholds before rounding reciprocal durations', () => {
@@ -199,6 +208,7 @@ test('post only for the current PR, update the bot comment and clear it after re
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 2), ['create', 5]);
   assert.match(calls[0][2], /\+30\.0%/);
+  assert.doesNotMatch(calls[0][2], /Live heap|Warm allow/);
   assert.ok(calls[0][2].includes(`Base \`${baseSha}\` vs. its test merge with PR head \`${head.sha}\``));
   comments.push({ id: 2, user: { login: 'github-actions[bot]' }, body: calls[0][2] });
   await publish(github, context, { ...quiet, baseSha: 'b'.repeat(40) });

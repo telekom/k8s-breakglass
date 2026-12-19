@@ -1706,7 +1706,7 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 	authClient, err := breakglass.NewAuthorizationClient(rc)
 	if err != nil {
 		if log != nil {
-			log.With("error", err).Error("failed creating authorization client for session SAR")
+			log.With("error", err).Error("failed creating clientset for session SAR")
 		}
 		return false, "", "", "", nil
 	}

@@ -429,7 +429,12 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 	var loadLabels func() (map[string]string, error)
 	if act.Namespace != "" {
 		loadLabels = sync.OnceValues(func() (map[string]string, error) {
-			return wc.fetchNamespaceLabels(s.ctx, s.clusterName, ra.Namespace)
+			labels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, ra.Namespace)
+			if err != nil {
+				s.reqLog.Debugw("Failed to fetch namespace labels for DenyPolicy evaluation",
+					"error", err.Error(), "namespace", ra.Namespace)
+			}
+			return labels, err
 		})
 	}
 

@@ -138,6 +138,8 @@ get the `default` namespace. The RBAC denial requests `kube-system` instead
 and verifies a negative session SAR, not a skipped or failed probe. The
 policy denials request a ConfigMap (namespace name pattern) and a Service
 (`kubernetes.io/metadata.name` selector) in `default`. None measures pod exec.
+CI runs the selector first so both revisions build namespace clients before
+the pattern pass, rather than moving that cost into the selector measurement.
 
 RBAC and capability probes build only the client-go authorization client.
 For a single granted group the same successful probe also identifies the
@@ -159,7 +161,9 @@ PR comment compare medians across three trials, not pooled percentiles. Batch
 throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
 limit is 1,000/s with a 5,000-request burst. At 200 hub QPS with a fresh
-400-token burst, 900 live LISTs alone take at least 2.5 seconds. The
+400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
+passes with at least 256 requests, CI also reports the rate through the
+first 256 completions, inside that initial budget for session LISTs. The
 process counters include profiling, background goroutines and the HTTP
 fixture, not the API server or etcd.
 Real network latency, API throttling and external identity-provider misses
@@ -175,7 +179,9 @@ Thresholds use raw integer samples before display conversion or rounding.
 For a zero request-count baseline only the absolute threshold applies. Only a run
 matching both the current PR head and the measured base SHA can change
 the comment. It removes the
-comment when a new successful comparison is within those thresholds. These are noise filters,
+comment when a new successful comparison is within those thresholds. Only
+flagged rows appear in the comment; the job summary includes all metrics.
+These are noise filters,
 not a statistical significance test or a merge gate.
 
 ## Lifecycle and Cleanup

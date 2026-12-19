@@ -52,7 +52,7 @@ function compare(base, head) {
     '| Resource | Base | Head | Change |',
     '| --- | ---: | ---: | ---: |',
   ];
-  let significant = false;
+  const deviations = [];
   function row(label, divisor, unit, floor, value, requests = 0) {
     const median = runs => runs.map(value).sort((a, b) => a - b)[1];
     const a = median(base);
@@ -67,10 +67,11 @@ function compare(base, head) {
     const before = requests ? requests * 1e6 / a : a;
     const after = requests ? requests * 1e6 / b : b;
     const delta = after - before;
-    significant ||= flag;
     const change = before === 0 ? (after ? `+${after}` : '0') : `${delta > 0 ? '+' : ''}${(100 * delta / before).toFixed(1)}%`;
     const places = unit === 'requests' ? 0 : 2;
-    lines.push(`| ${label} (${unit}) | ${(before / divisor).toFixed(places)} | ${(after / divisor).toFixed(places)} | ${flag ? `**${change}**` : change} |`);
+    const line = `| ${label} (${unit}) | ${(before / divisor).toFixed(places)} | ${(after / divisor).toFixed(places)} | ${flag ? `**${change}**` : change} |`;
+    lines.push(line);
+    if (flag) deviations.push(line);
   }
   for (const [key, label, divisor, unit, floor] of metrics) {
     row(label, divisor, unit, floor, samples => {
@@ -81,7 +82,9 @@ function compare(base, head) {
   lines.push('', `Manager process only; ${size * 6} serial lookups, not full pod usage.`,
     '', `### Authorization webhook (${size * 3} requests per fleet pass, 1,800 per burst, 100 per other scenario)`,
     '', '| SAR handler | Base | Head | Change |', '| --- | ---: | ---: | ---: |');
-  for (const [name, label, concurrency, requests = size * 3] of scenarios) {
+  for (const [name, label, concurrency, fixedCount] of scenarios) {
+    const requests = fixedCount ?? size * 3;
+    const initialBurst = !fixedCount && requests >= 256;
     const workers = Math.min(concurrency, requests);
     const sample = samples => samples[3].authorization?.[name];
     for (const trial of [...base, ...head]) {
@@ -90,6 +93,8 @@ function compare(base, head) {
           !Number.isSafeInteger(s.p50Usec) || s.p50Usec <= 0 ||
           !Number.isSafeInteger(s.p95Usec) || s.p95Usec < s.p50Usec ||
           !Number.isSafeInteger(s.wallUsec) || s.wallUsec < s.p95Usec ||
+          !Number.isSafeInteger(s.first256Usec) || s.first256Usec > s.wallUsec ||
+          (initialBurst ? s.first256Usec <= 0 : s.first256Usec !== 0) ||
           !Number.isSafeInteger(s.allocated) || s.allocated <= 0 ||
           !Number.isSafeInteger(s.cpuUsec) || s.cpuUsec <= 0 ||
           !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0 ||
@@ -99,13 +104,16 @@ function compare(base, head) {
     row(`${prefix} p50`, 1000, 'ms', 0.5, trial => sample(trial).p50Usec);
     row(`${prefix} p95`, 1000, 'ms', 0.5, trial => sample(trial).p95Usec);
     row(`${prefix} throughput`, 1, 'req/s', 10, trial => sample(trial).wallUsec, requests);
+    if (initialBurst) row(`${prefix} first 256`, 1, 'req/s', 10, trial => sample(trial).first256Usec, 256);
     row(`${prefix} allocated`, 1024 * requests, 'KiB/req', 8, trial => sample(trial).allocated);
     row(`${prefix} CPU`, 1e6, 's', 0.25, trial => sample(trial).cpuUsec);
     row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
     row(`${prefix} session LISTs`, 1, 'requests', 50, trial => sample(trial).sessionLists);
   }
   lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB manager or ≥8 KiB/req SAR allocations, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
-  return { significant, body: lines.join('\n') };
+  const comment = [`### Cluster scale deviations: 3 × ${size} clusters`, '',
+    '| Metric | Base | Head | Change |', '| --- | ---: | ---: | ---: |', ...deviations, '', lines.at(-1)];
+  return { significant: deviations.length > 0, body: lines.join('\n'), comment: comment.join('\n') };
 }
 
 function report(dir) {
@@ -143,7 +151,7 @@ async function publish(github, context, result) {
       if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
       continue;
     }
-    const body = `${marker}\n${result.body}\n\n[Profiles and CI logs](${run.html_url}) · Base \`${result.baseSha}\` vs. its test merge with PR head \`${run.head_sha}\``;
+    const body = `${marker}\n${result.comment}\n\n[Full comparison, profiles and CI logs](${run.html_url}) · Base \`${result.baseSha}\` vs. its test merge with PR head \`${run.head_sha}\``;
     if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
     else await github.rest.issues.createComment({ ...issue, body });
   }
