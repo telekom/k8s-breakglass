@@ -820,6 +820,51 @@ func TestRESTConfigCacheTTL_Expiry(t *testing.T) {
 // Race Condition Prevention Tests
 // ============================================================================
 
+func TestGetClientsetRetriesSupersededSecretReadOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rotations int
+	}{
+		{"rotated once", 1},
+		{"both reads invalidated", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "target-kubeconfig"},
+				Data:       map[string][]byte{"value": mustBuildKubeconfigYAML("https://old.example")},
+			}
+			var provider *ClientProvider
+			reads := 0
+			hub := fake.NewClientBuilder().WithScheme(newTestClientProviderScheme()).
+				WithObjects(clusterConfig("hub", "target"), secret).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						err := c.Get(ctx, key, obj, opts...)
+						if err == nil && key.Name == secret.Name {
+							reads++
+							if reads <= tc.rotations {
+								secret.Data["value"] = mustBuildKubeconfigYAML("https://new.example")
+								require.NoError(t, c.Update(ctx, secret))
+								provider.InvalidateSecret(key.Namespace, key.Name)
+							}
+						}
+						return err
+					},
+				}).Build()
+			provider = NewClientProvider(hub, zap.NewNop().Sugar())
+			cs, err := provider.GetClientset(t.Context(), "target")
+			require.Equal(t, 2, reads)
+			if tc.rotations == 2 {
+				require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+				require.Nil(t, cs)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "new.example", cs.CoreV1().RESTClient().Get().URL().Host)
+		})
+	}
+}
+
 func TestKubeconfigReadFencing(t *testing.T) {
 	for _, change := range []string{"rotation", "duplicate name", "cluster deletion", "privileged refresh"} {
 		t.Run(change, func(t *testing.T) {

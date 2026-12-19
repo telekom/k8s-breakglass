@@ -881,8 +881,6 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 	return cfg, entry.clusterConfig, nil
 }
 
-var errClientsetSuperseded = errors.New("REST config changed while creating clientset")
-
 // GetClientset returns a cached kubernetes.Clientset for the named cluster.
 // Clientsets are created from the cached REST config and share its TTL-based eviction.
 // This avoids creating a new Clientset on every SubjectAccessReview, pod fetch, or
@@ -900,9 +898,9 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 	}
 	p.mu.RUnlock()
 
-	// A privileged refresh can replace even an unchanged config during construction.
+	// Share one retry across invalidation during the Secret read and client construction.
 	cs, err := p.buildClientset(ctx, name)
-	if errors.Is(err, errClientsetSuperseded) && ctx.Err() == nil {
+	if errors.Is(err, remoteclient.ErrSuperseded) && ctx.Err() == nil {
 		return p.buildClientset(ctx, name)
 	}
 	return cs, err
@@ -933,7 +931,7 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string) (*kube
 	// Rotation or a new namesake can invalidate the input during construction.
 	current := p.rest[key]
 	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") {
-		return nil, fmt.Errorf("cluster %s: %w", name, errClientsetSuperseded)
+		return nil, fmt.Errorf("cluster %s: REST config changed while creating clientset: %w", name, remoteclient.ErrSuperseded)
 	}
 	if entry := p.clientsets[key]; entry != nil && time.Now().Before(entry.expiresAt) {
 		return entry.clientset, nil

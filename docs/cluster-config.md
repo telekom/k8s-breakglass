@@ -58,9 +58,11 @@ construction still take the provider lock.
 Bare cluster names use the `metadata.name` index across namespaces. A
 namespaced cache hit alone does not prove uniqueness. A duplicate name
 invalidates the bare alias when the informer observes it; explicit
-`namespace/name` lookups remain available. If invalidation races with
-clientset construction, the provider discards the stale result and resolves
-the current config once more. A second race fails the request.
+`namespace/name` lookups remain available. Clientset lookups have one
+retry in total if invalidation races with the Secret read or client
+construction. They discard the stale result and resolve the current config
+again. A second race fails the request. Direct REST config reads and
+privileged operations do not use this retry.
 
 The **Cluster scale** GitHub Actions workflow runs for backend (including
 `internal/` provider validation), CRD, build and profiling changes.
