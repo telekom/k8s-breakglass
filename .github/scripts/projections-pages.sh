@@ -126,14 +126,20 @@ pages() {
   if [[ "${action}" == publish ]]; then
     mkdir -p "${dest}"
     cp -R "${dir}/." "${dest}/"
-    # Leave headroom under the 1 GB Pages limit. Never evict another open PR.
-    if (( $(du -sb --exclude=.git "${site}" | cut -f1) > 950000000 )); then
-      echo "Projections catalogues exceed 950 MB; run the closed-PR sweep" >&2
-      exit 1
-    fi
   fi
   index
   touch "${site}/.nojekyll"
+  if [[ "${action}" == publish ]]; then
+    # Leave headroom under the 1 GB Pages limit. Never evict another open PR.
+    local bytes message
+    bytes="$(du -sb --exclude=.git "${site}" | cut -f1)"
+    if ((bytes > 950000000)); then
+      message="Skipping Pages update: the combined site is ${bytes} bytes (limit 950 MB). Use the projections-html artifact from this run."
+      echo "::warning::${message}"
+      echo "${message}" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+      return
+    fi
+  fi
   push gh-pages "Projections: ${action} ${target}"
   if [[ "${action}" == publish && "${lost}" == 0 && -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "path=${target}" >> "${GITHUB_OUTPUT}"

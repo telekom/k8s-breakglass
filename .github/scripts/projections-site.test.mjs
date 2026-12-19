@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -126,13 +126,14 @@ test('reject an unrelated run, a changed document or a substituted path before r
   assert.throws(() => renderSite(files, expected), /Invalid projection ID/);
 });
 
-test('publishing and removing one preview preserves the live main and other preview links', t => {
+test('publish, capacity fallback and removal preserve the live main and other previews', t => {
   const dir = mkdtempSync(join(tmpdir(), 'pages-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const origin = join(dir, 'origin.git');
   execFileSync('git', ['init', '-q', '--bare', origin]);
   const env = {
     PATH: process.env.PATH, HOME: dir, GITHUB_REPOSITORY: 'example/project', GIT_ALLOW_PROTOCOL: 'file',
+    GITHUB_OUTPUT: join(dir, 'output'), GITHUB_STEP_SUMMARY: join(dir, 'summary'),
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${pathToFileURL(origin)}.insteadOf`,
     GIT_CONFIG_VALUE_0: 'https://github.com/example/project.git',
   };
@@ -143,7 +144,7 @@ test('publishing and removing one preview preserves the live main and other prev
   function publish(target, id) {
     const subject = target === 'main' ? { kind: 'push', ref: 'refs/heads/main' } : { kind: 'pull-request', number: Number(target) };
     writeFileSync(join(staging, artifactManifest), JSON.stringify({ ...manifest, subject, run: { id, attempt: 1 } }));
-    pages('publish', target, staging);
+    return pages('publish', target, staging).toString();
   }
   for (const target of ['main', '7', '23']) publish(target, 42);
   publish('7', 43);
@@ -155,6 +156,17 @@ test('publishing and removing one preview preserves the live main and other prev
     const data = execFileSync('git', ['-C', origin, 'show', `gh-pages:pr/7/${path}`], { maxBuffer: 64 * 1024 * 1024 });
     assert.equal(sha256(data), sha256(readFileSync(join(site, path))), path);
   }
+  // A sparse file keeps the replacement under budget alone but over it with the other previews.
+  const bytes = parseInt(execFileSync('du', ['-sb', staging], { encoding: 'utf8' }), 10);
+  truncateSync(join(staging, 'index.html'), 950_000_000 - bytes);
+  const tip = () => execFileSync('git', ['-C', origin, 'rev-parse', 'gh-pages'], { encoding: 'utf8' });
+  const before = tip();
+  const output = readFileSync(env.GITHUB_OUTPUT, 'utf8');
+  assert.match(output, /path=pr\/7/);
+  assert.match(publish('7', 44), /::warning::.*projections-html/);
+  assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /projections-html/);
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), output);
+  assert.equal(tip(), before);
   pages('remove', '7');
   assert.deepEqual(links(read('index.html')), ['main/', 'pr/23/']);
   assert.equal(read('main/index.html'), read('pr/23/index.html'));

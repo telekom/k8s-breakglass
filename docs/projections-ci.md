@@ -85,10 +85,10 @@ default-branch comparison described below.
    show --from ... --html` outside the checkout without `--trust`. No HTML
    from the extractor is published.
 2. CI opens each viewer's compressed payload, compares it with the original
-   document and exercises updates, stale replays and removal against a
-   disposable Git remote. Download `projections-html` from the run for seven
-   days, unzip it and open `index.html` offline. Fork and Dependabot PRs also
-   get this artifact but cannot publish on the shared Pages origin.
+   document and exercises updates, stale replays, storage limits and removal
+   against a disposable Git remote. Download `projections-html` within seven
+   days of the run, unzip it and open `index.html` offline. Fork and Dependabot
+   PRs also get this artifact but cannot publish on the shared Pages origin.
 3. Only public, non-fork repositories publish on `main` pushes and eligible
    same-repository PRs. The separate writer trusts internal branches' workflow
    and publication script, not extractors or project build steps. It downloads
@@ -98,14 +98,14 @@ default-branch comparison described below.
    CI polls for the actual manifest and index to match for four minutes and
    checks every file over HTTPS before linking the deployment from the run
    summary. A delayed or disabled Pages build produces a warning and points
-   to the offline artifact. Extraction, enforcement, rendering, branch
-   publication and broken links on a confirmed deployment still fail CI.
+   to the offline artifact. Extraction, enforcement, rendering and Git push
+   failures still block CI, as do broken links on a confirmed deployment.
 
 The viewers are self-contained, so each includes its own copy of the
-Inspector. The writer refuses a combined tree over 950 MB rather than
-truncating a catalogue or removing another open preview. Run the closed-PR
-sweep if needed. A failed deployment is not a successful publication: check
-the run's offline artifact and the revision shown on the site.
+Inspector. If the combined tree would exceed 950 MB, the writer warns and
+skips publication without blocking the PR or evicting any preview. The site
+still shows the last published revisions. Use `projections-html` for this
+run's views and diffs. Once space is available, rerun the publication job.
 
 ## Pull request comparisons and PR comment
 
