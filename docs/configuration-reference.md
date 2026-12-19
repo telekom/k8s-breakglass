@@ -18,7 +18,7 @@ The breakglass configuration file controls:
 
 - **OIDC/IDP authentication** - Configured via **IdentityProvider CRDs**. See [Identity Provider documentation](identity-provider.md).
 - **Email notifications** - Configured via **MailProvider CRDs**. See [Mail Provider documentation](mail-provider.md).
-- **API-only watches** - [Component flags](cli-flags-reference.md#--enable-controllers) control deployment roles. API replicas still watch ClusterConfigs and Secret metadata for cache invalidation and [AuditConfigs](audit-config.md) for local delivery when controllers are disabled.
+- **Deployment roles** - [Authorization replicas](scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas) still watch ClusterConfigs, Secret metadata and [AuditConfigs](audit-config.md) with controllers disabled. Keep browser and REST traffic on controller-enabled pods for provider discovery and mail reload.
 
 For the ports these settings open and the peers the manager connects to, see
 [Network flows](network-flows.md).

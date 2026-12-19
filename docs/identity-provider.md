@@ -213,9 +213,11 @@ escalation status updater do not run. **API and authorization webhook replicas**
 (`--enable-api=true`) still watch Secret metadata and invalidate affected
 cluster clients and tokens on rotation. Keep `get`, `list` and `watch` on
 hub Secrets for these replicas. No restart is needed for cluster client
-rotation or the webhook's per-check credential reads. Restart replicas using
-the startup resolver for notification group expansion after rotating its
-group-sync secret. With both API and controllers disabled, cluster cache
+rotation or the webhook's per-check credential reads. In a
+[split deployment](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas),
+route login and session requests to controller-enabled pods. The authorization
+pool lacks the multi-provider and escalation mappings and does not refresh
+the startup resolver for notifications. With both API and controllers disabled, cluster cache
 invalidation handlers do not run.
 
 ### Procedure

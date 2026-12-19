@@ -103,10 +103,13 @@ func main() {
 //	  --leader-elect-id=breakglass-admission \
 //	  --webhooks-metrics-bind-address=0.0.0.0:8083
 //
-// 3. API-ONLY INSTANCE (frontend, REST API, SAR webhook):
+// 3. AUTHORIZATION REPLICAS:
 //
-//	Runs API endpoints (Session/Escalation), web UI, and SAR authorization webhook.
+//	Expose only the dedicated mTLS SAR listener. Bind the shared listener to
+//	loopback. Keep login and REST on controller-enabled replicas for provider
+//	discovery and mail reload. See docs/scaling-and-leader-election.md.
 //	breakglass-controller \
+//	  --enable-frontend=false \
 //	  --enable-api=true \
 //	  --enable-controllers=false \
 //	  --enable-leader-election=false \
@@ -116,7 +119,7 @@ func main() {
 //
 // 4. FRONTEND-ONLY INSTANCE:
 //
-//	Runs only the frontend web UI without webhooks, API, or SAR.
+//	Serve static assets here; route /api/ to controller-enabled replicas.
 //	breakglass-controller \
 //	  --enable-api=false \
 //	  --enable-controllers=false \

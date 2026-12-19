@@ -4,7 +4,7 @@
 
 This document explains how breakglass controller scales horizontally with multiple replicas using Kubernetes-native leader election to prevent duplicate work in background loops.
 
-For the API-only pool, see the [performance and autoscaling guide](./performance.md)
+For the authorization pool, see the [performance and autoscaling guide](./performance.md)
 for sizing, limits, the HPA example and the live replica test.
 
 **Status**: ✅ Leader election is now **fully implemented** (as of v1.x)
@@ -174,10 +174,25 @@ breakglass-controller \
 
 ✅ Safe for single instance, doesn't scale
 
-### Pattern 2: Multiple Replicas - API Only (Currently Safe)
+<a id="pattern-2-multiple-replicas---api-only-currently-safe"></a>
+
+### Pattern 2: Dedicated authorization replicas
+
+Scale **SubjectAccessReviews (SARs) only** in this pool. Use separate
+Deployments with disjoint Service selectors:
+
+| Traffic | Destination |
+| --- | --- |
+| Browser, OIDC proxy, CLI and all session and debug REST operations | Main Deployment with `--enable-api=true --enable-controllers=true` (pattern 1 or 4). Keep approval notifications here. |
+| Spoke API servers | Authorization Deployment below. Expose only the [dedicated mTLS listener](./webhook-setup.md#dedicated-mtls-listener) through its Service. |
+
+Without controllers, `/api/config/idps` returns empty provider and escalation
+mappings, the OIDC proxy cannot select secondary authorities, and the mail
+queue does not reload when a MailProvider is added or changed. An authorization
+replica is **not** a replacement for the main application.
 
 ```bash
-# All replicas in this separate API Deployment
+# Authorization Deployment only
 breakglass-controller \
   --breakglass-namespace=breakglass-system \
   --enable-frontend=false \
@@ -189,13 +204,17 @@ breakglass-controller \
   --enable-webhooks=false
 ```
 
-`--enable-api` serves REST and SAR authorization, including the optional
-dedicated SAR listener. `--enable-webhooks` controls CRD admission instead.
-`--enable-frontend=false` does not remove assets from the shared API server.
-Expose only the [dedicated listener](./webhook-setup.md#dedicated-mtls-listener)
-to spokes that need only authorization.
-These pods must not compete for the controller's lease. Keep
-`artifacts.enabled: false` here because artifact collection requires controllers.
+`--enable-api` also starts the shared HTTP server, even with
+`--enable-frontend=false`. In the **authorization Deployment's** `config.yaml`,
+set `server.listenAddress: 127.0.0.1:8080` and configure `server.webhook` with
+`listenAddress: :8443`, `clientAuth: require`, the certificates and
+`disableOnMainListener: true` as in the linked example. Publish only port 8443.
+Keep `artifacts.enabled: false` on authorization replicas.
+
+This does not change the main Deployment: block both SAR route prefixes
+there as well, including at the browser ingress and on direct network paths.
+Leave CRD admission (`--enable-webhooks`),
+cleanup and the controller lease with the main Deployment.
 
 Each API pod loads and watches [AuditConfigs](./audit-config.md) for its
 own requests. Give it cluster-wide `get`, `list` and `watch` on AuditConfigs,
@@ -206,7 +225,7 @@ controllers disabled, the pod is not ready until its audit pipeline is
 configured or it has confirmed that auditing is disabled. Readiness is
 not a delivery receipt. Verify the sink receives events from **each** pod.
 
-Each API replica runs its own informers, cached spoke clients and rate
+Each authorization replica runs its own informers, cached spoke clients and rate
 limiters. Leader election does not divide these costs. Both authorization
 POST routes share one 1,000/s, burst-5,000 budget per source IP on a pod;
 another pod helps only if it receives traffic. Check request distribution,

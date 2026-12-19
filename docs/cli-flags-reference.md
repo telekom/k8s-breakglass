@@ -41,7 +41,7 @@ breakglass-controller \
 ### Webhook-Only Instance
 
 This serves **CRD admission only**. For SubjectAccessReview (SAR) authorization,
-use the [API replica pattern](./scaling-and-leader-election.md#pattern-2-multiple-replicas---api-only-currently-safe).
+use the [authorization replica pattern](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas).
 
 ```bash
 breakglass-controller \
@@ -648,7 +648,7 @@ When **disabled**:
 - With `--enable-api=true`, ClusterConfig and Secret metadata watches still invalidate cached clients for the API and authorization webhook. Registration failure stops startup. With both API and controllers disabled, these handlers do not run.
 - API replicas also watch [AuditConfigs](./audit-config.md#reload-failures) read-only. The manager's `/readyz` fails if local audit configuration is unavailable, not when auditing is intentionally disabled.
 - Shared session-selection field indexes remain registered
-- Useful for API/webhook-only split deployments
+- Multi-provider discovery, secondary OIDC proxy authorities and MailProvider reload are unavailable. Route only SAR traffic to [these replicas](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas); keep browser and REST requests on controller-enabled pods.
 
 ---
 

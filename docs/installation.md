@@ -760,6 +760,7 @@ breakglass-controller \
   --enable-leader-election=true \
   --enable-frontend=true \
   --enable-api=true \
+  --enable-controllers=true \
   --enable-cleanup=true \
   --enable-webhooks=true \
   --breakglass-namespace=breakglass-system \
@@ -778,22 +779,13 @@ breakglass-controller \
   --webhook-bind-address=0.0.0.0:9443
 ```
 
-**API and SAR authorization (shared HTTP server with frontend)**:
-```bash
-breakglass-controller \
-  --enable-frontend=true \
-  --enable-api=true \
-  --enable-controllers=false \
-  --enable-leader-election=false \
-  --enable-cleanup=false \
-  --enable-webhooks=false \
-  --breakglass-namespace=breakglass-system
-```
+**Scale authorization separately**:
 
-Use a separate Deployment for this role. Keep `artifacts.enabled: false` on
-these pods; artifact collection requires controllers. See the
-[scaling guide](./performance.md#size-and-scale-the-authorization-pool) for
-audit, watch permissions and readiness.
+Send only spoke SubjectAccessReviews to the
+[dedicated authorization pool](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas).
+Keep browser, login and REST traffic on the controller-enabled pods in
+**Multi-Replica (Production)**. The authorization pool lacks multi-provider discovery and MailProvider
+reload; routing session requests there can lose approval emails.
 
 **Email Notifications (Optional)**:
 

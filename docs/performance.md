@@ -33,15 +33,17 @@ sum(rate(breakglass_webhook_session_sar_errors_total[5m]))
 
 ## Size and scale the authorization pool
 
-1. Keep a controller deployment for reconciliation, cleanup and admission.
-   Put [API-only replicas](./scaling-and-leader-election.md#pattern-2-multiple-replicas---api-only-currently-safe)
-   behind a separate Service with a selector unique to this pool. Use the
-   same identity trust and hub permissions on each. Keep `get`, `list`
+1. Keep browser, OIDC and all REST requests on controller-enabled pods for
+   provider discovery and mail reload. Send **only SARs** to the
+   [authorization pool](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas).
+   Expose its dedicated mTLS listener through a separate Service with a
+   selector unique to this pool. Give each replica the same identity trust
+   and hub permissions. Keep `get`, `list`
    and `watch` on ClusterConfigs, Secrets and AuditConfigs. Route only to ready
    pods; the manager's `/readyz` checks informer sync and, on API-only pods,
    whether local audit configuration is available. Do not send CRD admission
-   to this Service. Use `--enable-api=true` for SARs, including on a dedicated
-   listener. Leave `artifacts.enabled: false` on API-only pods; it requires
+   to this Service. `--enable-api=true` is required for SARs; bind this pool's
+   shared listener to loopback. Leave `artifacts.enabled: false` here; it requires
    `--enable-controllers=true`.
 2. Measure sustainable per-pod requests/s at your p95 objective with the
    expected identity mix. For example, at **measured** 100/s per pod, 240/s
@@ -50,7 +52,7 @@ sum(rate(breakglass_webhook_session_sar_errors_total[5m]))
    Service connections, HTTP/2 and upstream keep-alives can pin a busy spoke.
 3. Set CPU requests on all containers. Install a trusted resource metrics
    provider (`kubectl top pods` must work). Apply an `autoscaling/v2` HPA
-   to the **API Deployment only**. Example for a Deployment named
+   to the **authorization Deployment only**. Example for a Deployment named
    `breakglass-api` with a total 250m CPU request per pod: 60% means 150m.
    Choose bounds from the measured baseline, failure budget and hub capacity.
    Do not let GitOps continually reset `spec.replicas`.
@@ -205,9 +207,13 @@ delay new approvals.
   The HTTP tests run in-process, not against a deployed endpoint. One loopback API server
   represents the fleet; these are not 400 control planes, external logins or
   independent network paths.
-- **E2E Bootstrap Smoke** uses a separate API-only Deployment on disposable
-  kind, Metrics Server and the Kubernetes CPU HPA. It waits for measured
-  idle CPU, sends approved requests, observes 1 → 2 ready backends,
+- **E2E Bootstrap Smoke** uses a separate authorization Deployment on disposable
+  kind, Metrics Server and the Kubernetes CPU HPA. Session requests, approval
+  and revocation go to the main controller. The fixture sends SARs to port 8080
+  to exercise the main-listener admission limit; `TestServerWebhookMTLS`
+  separately verifies the dedicated listener excludes login and session routes.
+  The HPA test waits for measured idle CPU, sends approved requests,
+  observes 1 → 2 ready backends,
   checks decisions and revocation on both, then verifies 2 → 1 and denial
   on the survivor. The API-only pods load the cluster's AuditConfig. The
   webhook receiver must record a distinct service account denial from each

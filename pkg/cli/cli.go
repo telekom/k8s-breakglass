@@ -175,7 +175,7 @@ func Parse() *Config {
 	flag.BoolVar(&config.EnableCleanup, "enable-cleanup", getEnvBool("ENABLE_CLEANUP", true),
 		"Enable background cleanup of expired sessions. Disable on API-only and admission-only replicas")
 	flag.BoolVar(&config.EnableControllers, "enable-controllers", getEnvBool("ENABLE_CONTROLLERS", true),
-		"Enable Kubernetes controllers, ClusterConfig checks and escalation status updates. When disabled, indexes remain active and API replicas still invalidate clients and watch AuditConfigs read-only")
+		"Enable Kubernetes controllers, cluster checks and status updates. Required for multi-provider login and mail reload. When disabled, API replicas retain indexes, client invalidation and read-only AuditConfig watches for SARs")
 	flag.BoolVar(&config.EnableValidatingWebhooks, "enable-validating-webhooks", getEnvBool("ENABLE_VALIDATING_WEBHOOKS", true),
 		"Enable validating webhooks for breakglass CRDs. Disable when running a frontend/API-only instance")
 

@@ -201,8 +201,8 @@ Breakglass supports multiple deployment patterns via component enable flags. See
 
 - **Monolithic (default)**: frontend + API + SAR webhook + cleanup + validating webhooks
 - **Webhook-only**: validating webhooks only (CRD validation)
-- **API-only**: frontend + API + SAR webhook (no validating webhooks)
-- **Frontend-only**: web UI only
+- **[Authorization pool](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas)**: SARs only; keep login and REST traffic on controller-enabled pods
+- **Frontend-only**: static UI; route `/api/` to controller-enabled pods
 - **Cleanup-only**: background cleanup routine only
 
 - [Kubernetes OIDC identity mapping](oidc-compatibility.md): claim/prefix configuration,
