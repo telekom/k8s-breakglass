@@ -7,7 +7,7 @@ package debug
 import (
 	"context"
 	"fmt"
-	"strings"
+	"time"
 
 	"k8s.io/client-go/rest"
 
@@ -25,34 +25,34 @@ import (
 // workload, and meaningless in a model that authorizes humans via OIDC. The mode is
 // rejected at admission instead; see validateImpersonationConstraints.
 
-// applyImpersonation sets restCfg.Impersonate from an ImpersonationConfig,
-// honouring the spoke's constrained-impersonation capability.
-//
-// Backwards compatibility: when the spoke does not support constrained
-// impersonation, impersonation.Build emits the same blanket identity breakglass has
-// always sent, so an existing DebugSessionTemplate on an old spoke behaves exactly
-// as it does today. Only the mode label and audit metadata differ.
-func (c *DebugSessionController) applyImpersonation(
+// The provider's config is shared with authorization and cleanup. Only the
+// deployment copy can carry the session's identity.
+func (c *DebugSessionController) impersonatedRESTConfig(
 	ctx context.Context,
-	restCfg *rest.Config,
+	base *rest.Config,
 	clusterName string,
+	configured *breakglassv1alpha1.ClusterConfig,
 	impConfig *breakglassv1alpha1.ImpersonationConfig,
-) error {
+) (*rest.Config, error) {
+	if base == nil {
+		return nil, fmt.Errorf("base REST config for cluster %s is nil", clusterName)
+	}
+	restCfg := rest.CopyConfig(base)
 	identity, mode, err := c.buildImpersonationIdentity(impConfig)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if identity.UserName == "" {
-		// Nothing to impersonate: leave the controller's own credentials in place,
-		// which is what an ImpersonationConfig with no target has always meant.
-		return nil
+		return restCfg, nil
 	}
 
-	capability := c.impersonationCapability(ctx, clusterName)
-
+	var capability impersonation.Capability
+	if mode.IsConstrained() && configured != nil {
+		capability = c.impersonationCapability(ctx, base, clusterName, configured)
+	}
 	built, err := impersonation.Build(identity, mode, capability)
 	if err != nil {
-		return fmt.Errorf("failed to build impersonation config for cluster %s: %w", clusterName, err)
+		return nil, fmt.Errorf("failed to build impersonation config for cluster %s: %w", clusterName, err)
 	}
 
 	if built.Downgraded {
@@ -63,15 +63,19 @@ func (c *DebugSessionController) applyImpersonation(
 			"reason", built.DowngradeReason,
 			"impersonatedUser", identity.UserName)
 	} else {
+		modeLabel, constraint := string(built.Mode), built.Constraint
+		if mode.IsConstrained() && capability.Support == impersonation.SupportUnknown {
+			modeLabel, constraint = capability.Support.String(), ""
+		}
 		c.log.Debugw("Impersonating identity for debug session deployment",
 			"cluster", clusterName,
-			"mode", string(built.Mode),
-			"impersonationConstraint", built.Constraint,
+			"mode", modeLabel,
+			"impersonationConstraint", constraint,
 			"impersonatedUser", identity.UserName)
 	}
 
 	restCfg.Impersonate = built.Config
-	return nil
+	return restCfg, nil
 }
 
 // buildImpersonationIdentity turns an ImpersonationConfig into an identity plus the
@@ -114,34 +118,28 @@ func (c *DebugSessionController) buildImpersonationIdentity(
 	return identity, mode, nil
 }
 
-// impersonationCapability resolves the spoke's constrained-impersonation
-// capability, honouring an explicit ClusterConfig setting and otherwise deferring
-// to the shared probe cache.
-//
-// Capability is resolved per spoke, never from the hub's own version: in a
-// hub-and-spoke topology the hub and each spoke may be on different Kubernetes
-// releases, and all of them must work simultaneously.
+// SAR traffic may go exclusively to other pods. Probe on a local miss, but
+// never make an inconclusive diagnostic a prerequisite for deployment.
 func (c *DebugSessionController) impersonationCapability(
 	ctx context.Context,
+	base *rest.Config,
 	clusterName string,
+	cc *breakglassv1alpha1.ClusterConfig,
 ) impersonation.Capability {
-	cc, err := c.lookupClusterConfig(ctx, clusterName)
-	if err != nil || cc == nil {
+	cached := breakglass.ProbeCapabilityFor(clusterName, cc)
+	if cached.Support != impersonation.SupportUnknown || c.ccProvider == nil ||
+		cc.Spec.ConstrainedImpersonation.EffectiveProbeMode() == breakglassv1alpha1.ImpersonationModeLegacy {
+		return cached
+	}
+	clients, err := c.ccProvider.WebhookClientsForConfig(clusterName, base)
+	if err != nil {
 		return impersonation.Capability{}
 	}
-	return breakglass.ProbeCapabilityFor(clusterName, cc)
-}
-
-// lookupClusterConfig fetches a spoke's ClusterConfig, tolerating absence.
-func (c *DebugSessionController) lookupClusterConfig(
-	ctx context.Context,
-	clusterName string,
-) (*breakglassv1alpha1.ClusterConfig, error) {
-	if c.ccProvider == nil {
-		return nil, fmt.Errorf("cluster client provider not configured")
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	capability, err := breakglass.ResolveProbeCapability(probeCtx, clients, clusterName, cc)
+	if err != nil {
+		return impersonation.Capability{}
 	}
-	if namespace, name, qualified := strings.Cut(clusterName, "/"); qualified {
-		return c.ccProvider.GetInNamespace(ctx, namespace, name)
-	}
-	return c.ccProvider.GetAcrossAllNamespaces(ctx, clusterName)
+	return capability
 }

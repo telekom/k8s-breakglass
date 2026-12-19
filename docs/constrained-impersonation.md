@@ -125,6 +125,21 @@ Four rules keep this safe:
   back to `Auto` never reuses a configured override. Status-only writes keep
   both records warm.
 
+The cache is **local to the process**. A controller deploying a DebugSession
+as a ServiceAccount may never receive a SAR when authorization runs in a
+separate pool. On an `Auto` miss it runs the same detection against the
+deployment's validated spoke configuration. It does not resolve new
+credentials or send the probe as the deployment ServiceAccount.
+`support: Enabled` or `Disabled`, a warm detection, explicit `mode: legacy`
+and `probeMode: legacy` need no new probe.
+
+An unsupported verdict counts a downgrade for each constrained deployment
+attempt. An inconclusive UID probe, expired probe deadline or superseded
+client instead leaves the mode `unknown` in the deployment log, with no
+claimed constraint or downgrade. The requested identity and pre-write
+checks are unchanged. A capability verdict is not proof of the mode the
+spoke selected for a particular ServiceAccount; check the API server audit.
+
 ### Known limitation of the probe
 
 The discriminator assumes a spoke's legacy grant does **not** itself cover

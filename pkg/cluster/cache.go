@@ -1084,6 +1084,16 @@ func (p *ClientProvider) GetWebhookClients(ctx context.Context, name string) (*W
 	return entry.webhookFor(name), nil
 }
 
+// WebhookClientsForConfig binds a probe to an already validated REST config.
+// Never resolve replacement credentials in the middle of a privileged operation.
+func (p *ClientProvider) WebhookClientsForConfig(name string, cfg *rest.Config) (*WebhookClients, error) {
+	entry, err := p.clientsetForConfig(name, cfg, true)
+	if err != nil {
+		return nil, err
+	}
+	return entry.webhookFor(name), nil
+}
+
 // GetClientset returns a full clientset sharing the REST config's TTL and invalidation.
 func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubernetes.Clientset, error) {
 	entry, err := p.getClientset(ctx, name, false)
@@ -1127,9 +1137,16 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 	if err != nil {
 		return nil, fmt.Errorf("get REST config for clientset: %w", err)
 	}
+	return p.clientsetForConfig(name, rc, webhook)
+}
 
+func (p *ClientProvider) clientsetForConfig(name string, rc *rest.Config, webhook bool) (*cachedClientset, error) {
 	p.mu.RLock()
 	key := p.canonicalKeyLocked(name)
+	if current := p.rest[name]; current == nil || current != p.rest[key] || current.config != rc {
+		p.mu.RUnlock()
+		return nil, remoteclient.ErrSuperseded
+	}
 	previous := p.clientsets[key]
 	if previous.usable(webhook, name) {
 		p.mu.RUnlock()
@@ -1137,6 +1154,7 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 	}
 	p.mu.RUnlock()
 
+	var err error
 	var transport *webhookTransport
 	var clients *WebhookClients
 	var full *kubernetes.Clientset

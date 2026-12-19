@@ -142,6 +142,14 @@ check the spoke authorizer's timeout and failure policy.
 | Concurrent misses for one user/cluster share work. A negative lookup suppresses repeat fallback LISTs for one second. | Distinct pairs typically need distinct live LISTs. Email addresses and `system:serviceaccount:` subjects match exactly; short human names may require additional alias searches. |
 | Request-local impersonation headers and lazy namespace labels | Each functional RBAC probe is live. A required namespace selector reads labels once per decision, not once per pod lifetime. Matching Keycloak approver checks reread credentials even with warm membership. |
 
+The [capability cache](./constrained-impersonation.md#how-detection-actually-works-and-why-the-obvious-approach-cannot)
+is not shared between authorization and controller pods. On a cold `Auto`
+lookup for a constrained debug deployment, budget one spoke version read
+and, on eligible versions, one UID-bearing `SelfSubjectAccessReview` under
+a shared two-second probe deadline. No fleet scan or extra hub Secret GET
+is needed. A conclusive verdict avoids both calls on subsequent deployments
+for the same name and generation until expiry or invalidation.
+
 If 64 lookups overlap one cold kubeconfig GET on a replica, one failed GET
 answers the whole group, including both name forms. There is no negative
 credential cache: the next lookup can recover immediately. A stalled GET

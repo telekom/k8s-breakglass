@@ -74,6 +74,11 @@ func TestGetClientsetDoesNotRestoreInvalidatedConfig(t *testing.T) {
 			cached, err := p.GetClientset(t.Context(), "registry/target")
 			require.NoError(t, err)
 			require.Same(t, cs, cached)
+			current, err := p.GetWebhookClients(t.Context(), name)
+			require.NoError(t, err)
+			_, err = p.WebhookClientsForConfig(name, inFlight)
+			require.ErrorIs(t, err, remoteclient.ErrSuperseded, "a probe for the old snapshot must not use the warm replacement")
+			require.NoError(t, current.WhileCurrent(name, nil, nil))
 			require.NoError(t, p.k8s.Delete(t.Context(), secret))
 			p.InvalidateSecret(secret.Namespace, secret.Name)
 			for _, key := range []string{"target", "registry/target"} {

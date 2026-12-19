@@ -93,47 +93,9 @@ func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients
 	}
 
 	probeMode := probeModeFor(clusterConstrainedImpersonation(cc))
-	record := func(result impersonation.Capability) {
-		if cc != nil {
-			result.ClusterConfigUID, result.ClusterConfigGeneration = cc.UID, cc.Generation
-		}
-		probeCapabilities.Set(clustername, result)
-	}
-	var capability impersonation.Capability
-	if err := clients.WhileCurrent(clustername, cc, func() {
-		capability = ProbeCapabilityFor(clustername, cc)
-		if capability.DetectedVia == "configured" {
-			record(capability)
-		}
-		setCapabilityMetric(clustername, capability.Support)
-	}); err != nil {
+	capability, err := ResolveProbeCapability(ctx, clients, clustername, cc)
+	if err != nil {
 		return false, err
-	}
-	publish := func(result impersonation.Capability) error {
-		return clients.WhileCurrent(clustername, cc, func() {
-			if result.Support != impersonation.SupportUnknown {
-				record(result)
-			}
-			setCapabilityMetric(clustername, result.Support)
-		})
-	}
-
-	// Capability that is neither configured nor cached is DETECTED here, using a
-	// probe the retained legacy grant provably cannot authorize. Inferring support
-	// from the success of the functional probe below is impossible: KEP-5284 adds no
-	// headers, so a constrained and a legacy request are byte-identical on the wire,
-	// and the legacy fallback authorizes both. See detectProbeCapability.
-	if capability.Support == impersonation.SupportUnknown && probeMode.IsConstrained() {
-		capability, err = detectProbeCapability(ctx, clients.Config, clustername)
-		if err != nil {
-			return false, err
-		}
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if err := publish(capability); err != nil {
-			return false, err
-		}
 	}
 
 	// Try the constrained path when the spoke is known or believed to support it.
@@ -151,7 +113,7 @@ func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients
 			// would work — e.g. the gate was turned off, or the RBAC was removed,
 			// since the capability record was written. Downgrade the spoke and serve
 			// the request over legacy.
-			if err := publish(impersonation.Capability{
+			if err := publishProbeCapability(clients, clustername, cc, impersonation.Capability{
 				Support:       impersonation.SupportNo,
 				Mode:          impersonation.ModeLegacy,
 				DetectedVia:   "probe-denied",
@@ -215,6 +177,46 @@ func runProbe(
 		"impersonationConstraint", built.Constraint)
 
 	return resp.Status.Allowed, nil
+}
+
+// ResolveProbeCapability runs the same cold detection on SAR and controller
+// replicas. A successful ordinary impersonation cannot distinguish the modes.
+func ResolveProbeCapability(ctx context.Context, clients *cluster.WebhookClients, clustername string, cc *breakglassv1alpha1.ClusterConfig) (impersonation.Capability, error) {
+	if clients == nil || clients.Config == nil {
+		return impersonation.Capability{}, errors.New("rest config is nil")
+	}
+	capability := ProbeCapabilityFor(clustername, cc)
+	if err := publishProbeCapability(clients, clustername, cc, capability); err != nil {
+		return impersonation.Capability{}, err
+	}
+	if capability.Support != impersonation.SupportUnknown ||
+		clusterConstrainedImpersonation(cc).EffectiveProbeMode() == breakglassv1alpha1.ImpersonationModeLegacy {
+		return capability, nil
+	}
+	capability, err := detectProbeCapability(ctx, clients.Config, clustername)
+	if err != nil {
+		return impersonation.Capability{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return impersonation.Capability{}, err
+	}
+	if err := publishProbeCapability(clients, clustername, cc, capability); err != nil {
+		return impersonation.Capability{}, err
+	}
+	return capability, nil
+}
+
+func publishProbeCapability(clients *cluster.WebhookClients, clustername string, cc *breakglassv1alpha1.ClusterConfig, result impersonation.Capability) error {
+	return clients.WhileCurrent(clustername, cc, func() {
+		// Never put a cache hit back over a newer verdict or extend its TTL.
+		if result.Support != impersonation.SupportUnknown && result.DeterminedAt.IsZero() {
+			if cc != nil {
+				result.ClusterConfigUID, result.ClusterConfigGeneration = cc.UID, cc.Generation
+			}
+			probeCapabilities.Set(clustername, result)
+		}
+		setCapabilityMetric(clustername, result.Support)
+	})
 }
 
 // ProbeCapabilityFor reads the configured override or a detection for this exact
