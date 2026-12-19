@@ -12,10 +12,10 @@ import (
 	"go.uber.org/zap"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
@@ -160,7 +160,7 @@ func runProbe(
 	cfg := rest.CopyConfig(rc)
 	cfg.Impersonate = built.Config
 
-	client, err := NewAuthorizationClient(cfg)
+	client, err := cluster.NewAuthorizationClient(cfg)
 	if err != nil {
 		return false, fmt.Errorf("failed to create client: %w", err)
 	}
@@ -177,15 +177,6 @@ func runProbe(
 		"impersonationConstraint", built.Constraint)
 
 	return resp.Status.Allowed, nil
-}
-
-// NewAuthorizationClient builds only the API used for spoke authorization.
-func NewAuthorizationClient(cfg *rest.Config) (*authorizationv1client.AuthorizationV1Client, error) {
-	// Unlike the full clientset, the typed client silently defaults a missing burst.
-	if cfg.RateLimiter == nil && cfg.QPS > 0 && cfg.Burst <= 0 {
-		return nil, errors.New("burst is required to be greater than 0 when RateLimiter is not set and QPS is set to greater than 0")
-	}
-	return authorizationv1client.NewForConfig(cfg)
 }
 
 // resolveProbeCapability determines the capability to use for a spoke, letting an

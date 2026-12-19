@@ -150,6 +150,11 @@ CI runs the selector first so both revisions build namespace clients before
 the pattern pass, rather than moving that cost into the selector measurement.
 
 RBAC and capability probes build only the client-go authorization client.
+Namespace and pod reads share a cached core/v1 client instead of building
+every Kubernetes API client on the first read. A caller needing the full
+clientset upgrades that same cache entry. Both use the REST config's expiry,
+invalidation and rate-limit settings. Namespace labels are not cached across
+decisions.
 For a single granted group the same successful probe also identifies the
 session; combined grants still require individual checks for attribution.
 The webhook still probes RBAC with no granted groups. It skips the second

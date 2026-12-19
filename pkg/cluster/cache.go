@@ -24,6 +24,8 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,11 +71,15 @@ type cachedRESTConfig struct {
 	clusterConfig *breakglassv1alpha1.ClusterConfig
 }
 
-// cachedClientset wraps a kubernetes.Clientset with expiry time for TTL-based eviction.
-// Clientsets are tied to their underlying rest.Config and are evicted together.
+// A full clientset can also serve core requests, but not vice versa.
 type cachedClientset struct {
 	clientset *kubernetes.Clientset
+	core      typedcorev1.CoreV1Interface
 	expiresAt time.Time
+}
+
+func (c *cachedClientset) usable(coreOnly bool) bool {
+	return c != nil && (coreOnly || c.clientset != nil) && time.Now().Before(c.expiresAt)
 }
 
 type cachedClusterName struct {
@@ -110,8 +116,7 @@ type ClientProvider struct {
 	// When a spoke becomes unreachable, the circuit opens and requests are rejected immediately
 	// instead of blocking on TCP timeout.
 	circuitBreakers *CircuitBreakerRegistry
-	// clientsets caches kubernetes.Clientset instances per cluster to avoid repeated
-	// creation during SubjectAccessReview, pod fetch, and namespace label lookups.
+	// One core or full client per canonical cluster, evicted with its REST config.
 	clientsets map[string]*cachedClientset
 	// privilegedInputVersions records the resource versions of every hub-side
 	// object used to build a privileged target client. The target mutation fence
@@ -881,32 +886,62 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 	return cfg, entry.clusterConfig, nil
 }
 
-// GetClientset returns a cached kubernetes.Clientset for the named cluster.
-// Clientsets are created from the cached REST config and share its TTL-based eviction.
-// This avoids creating a new Clientset on every SubjectAccessReview, pod fetch, or
-// namespace label lookup — all of which are hot paths in the webhook controller.
+// Typed clients silently default a missing burst, unlike the full clientset.
+func validateClientRateLimit(cfg *rest.Config) error {
+	if cfg.RateLimiter == nil && cfg.QPS > 0 && cfg.Burst <= 0 {
+		return errors.New("burst is required to be greater than 0 when RateLimiter is not set and QPS is set to greater than 0")
+	}
+	return nil
+}
+
+// NewAuthorizationClient builds only the API used for spoke authorization.
+func NewAuthorizationClient(cfg *rest.Config) (*authorizationv1client.AuthorizationV1Client, error) {
+	if err := validateClientRateLimit(cfg); err != nil {
+		return nil, err
+	}
+	return authorizationv1client.NewForConfig(cfg)
+}
+
+// GetCoreV1Client avoids constructing unrelated API clients for namespace and pod reads.
+func (p *ClientProvider) GetCoreV1Client(ctx context.Context, name string) (typedcorev1.CoreV1Interface, error) {
+	entry, err := p.getClientset(ctx, name, true)
+	if err != nil {
+		return nil, err
+	}
+	return entry.core, nil
+}
+
+// GetClientset returns a full clientset sharing the REST config's TTL and invalidation.
 func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubernetes.Clientset, error) {
+	entry, err := p.getClientset(ctx, name, false)
+	if err != nil {
+		return nil, err
+	}
+	return entry.clientset, nil
+}
+
+func (p *ClientProvider) getClientset(ctx context.Context, name string, coreOnly bool) (*cachedClientset, error) {
 	if name == "" {
 		return nil, fmt.Errorf("cluster name must not be empty")
 	}
 
 	// Resolve and read under one lock so an invalidated alias cannot hit its old client.
 	p.mu.RLock()
-	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry != nil && time.Now().Before(entry.expiresAt) {
+	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry.usable(coreOnly) {
 		p.mu.RUnlock()
-		return entry.clientset, nil
+		return entry, nil
 	}
 	p.mu.RUnlock()
 
 	// Share one retry across invalidation during the Secret read and client construction.
-	cs, err := p.buildClientset(ctx, name)
+	cs, err := p.buildClientset(ctx, name, coreOnly)
 	if errors.Is(err, remoteclient.ErrSuperseded) && ctx.Err() == nil {
-		return p.buildClientset(ctx, name)
+		return p.buildClientset(ctx, name, coreOnly)
 	}
 	return cs, err
 }
 
-func (p *ClientProvider) buildClientset(ctx context.Context, name string) (*kubernetes.Clientset, error) {
+func (p *ClientProvider) buildClientset(ctx context.Context, name string, coreOnly bool) (*cachedClientset, error) {
 	// GetRESTConfig handles its own locking; we call it outside our lock.
 	rc, err := p.GetRESTConfig(ctx, name)
 	if err != nil {
@@ -914,13 +949,23 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string) (*kube
 	}
 
 	p.mu.RLock()
-	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry != nil && time.Now().Before(entry.expiresAt) {
+	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry.usable(coreOnly) {
 		p.mu.RUnlock()
-		return entry.clientset, nil
+		return entry, nil
 	}
 	p.mu.RUnlock()
 
-	cs, err := kubernetes.NewForConfig(rc)
+	entry := &cachedClientset{}
+	if coreOnly {
+		if err = validateClientRateLimit(rc); err == nil {
+			entry.core, err = typedcorev1.NewForConfig(rc)
+		}
+	} else {
+		entry.clientset, err = kubernetes.NewForConfig(rc)
+		if err == nil {
+			entry.core = entry.clientset.CoreV1()
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create clientset for cluster %s: %w", name, err)
 	}
@@ -933,11 +978,12 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string) (*kube
 	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") {
 		return nil, fmt.Errorf("cluster %s: REST config changed while creating clientset: %w", name, remoteclient.ErrSuperseded)
 	}
-	if entry := p.clientsets[key]; entry != nil && time.Now().Before(entry.expiresAt) {
-		return entry.clientset, nil
+	if cached := p.clientsets[key]; cached.usable(coreOnly) {
+		return cached, nil
 	}
-	p.clientsets[key] = &cachedClientset{clientset: cs, expiresAt: current.expiresAt}
-	return cs, nil
+	entry.expiresAt = current.expiresAt
+	p.clientsets[key] = entry
+	return entry, nil
 }
 
 // getRESTConfigFromKubeconfig builds a rest.Config from a kubeconfig stored in a secret.

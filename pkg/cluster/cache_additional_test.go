@@ -820,6 +820,29 @@ func TestRESTConfigCacheTTL_Expiry(t *testing.T) {
 // Race Condition Prevention Tests
 // ============================================================================
 
+func TestCoreClientSharesFullClientsetAndRateChecks(t *testing.T) {
+	ctx := t.Context()
+	p, _ := registryTestProvider(t, mustBuildKubeconfigYAML("https://target.example"))
+	cfg, err := p.GetRESTConfig(ctx, "target")
+	require.NoError(t, err)
+	invalid := rest.CopyConfig(cfg)
+	invalid.QPS, invalid.Burst = 10, 0
+	p.rest["target"].config = invalid
+	_, err = p.GetCoreV1Client(ctx, "target")
+	require.ErrorContains(t, err, "burst is required")
+
+	p.rest["target"].config = cfg
+	core, err := p.GetCoreV1Client(ctx, "target")
+	require.NoError(t, err)
+	require.Equal(t, "target.example", core.RESTClient().Get().URL().Host)
+	full, err := p.GetClientset(ctx, "registry/target")
+	require.NoError(t, err)
+	require.Equal(t, "target.example", full.AuthorizationV1().RESTClient().Get().URL().Host)
+	reused, err := p.GetCoreV1Client(ctx, "target")
+	require.NoError(t, err)
+	require.Same(t, full.CoreV1(), reused)
+}
+
 func TestGetClientsetRetriesSupersededSecretReadOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 )
 
@@ -199,7 +200,7 @@ func runCapabilityProbe(ctx context.Context, rc *rest.Config) (bool, error) {
 		UID:      AuthCheckerProbeUID,
 	}
 
-	client, err := NewAuthorizationClient(cfg)
+	client, err := cluster.NewAuthorizationClient(cfg)
 	if err != nil {
 		return false, fmt.Errorf("failed to create capability probe client: %w", err)
 	}

@@ -1703,7 +1703,7 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 	if len(sessions) == 0 || (incoming.Spec.ResourceAttributes == nil && incoming.Spec.NonResourceAttributes == nil) {
 		return false, "", "", "", nil
 	}
-	authClient, err := breakglass.NewAuthorizationClient(rc)
+	authClient, err := cluster.NewAuthorizationClient(rc)
 	if err != nil {
 		if log != nil {
 			log.With("error", err).Error("failed creating clientset for session SAR")
@@ -1915,11 +1915,11 @@ func (wc *WebhookController) fetchPodFromCluster(ctx context.Context, clusterNam
 	if wc.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
 	}
-	clientset, err := wc.ccProvider.GetClientset(ctx, clusterName)
+	core, err := wc.ccProvider.GetCoreV1Client(ctx, clusterName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := core.Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pod %s/%s from cluster %s: %w", namespace, name, clusterName, err)
 	}
@@ -1937,11 +1937,11 @@ func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterNa
 	if wc.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
 	}
-	clientset, err := wc.ccProvider.GetClientset(ctx, clusterName)
+	core, err := wc.ccProvider.GetCoreV1Client(ctx, clusterName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	ns, err := clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	ns, err := core.Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get namespace %s from cluster %s: %w", namespace, clusterName, err)
 	}
