@@ -81,9 +81,8 @@ func TestGetAcrossAllNamespaces_ErrorsOnAmbiguousListResult(t *testing.T) {
 }
 
 // TestGetAcrossAllNamespaces_ErrorsOnAmbiguousCacheContents covers the cache-hit
-// branch, which is the hot path for the webhook: once both namespaces' configs have
-// been pulled into p.data (e.g. by two GetInNamespace calls), the scan over the Go map
-// is order-randomised, so "first match wins" is genuinely non-deterministic here.
+// branch: once both namespaces have been cached explicitly, the name index
+// must reject bare lookups without choosing either namespace.
 func TestGetAcrossAllNamespaces_ErrorsOnAmbiguousCacheContents(t *testing.T) {
 	p := newAmbiguityTestProvider(t,
 		clusterConfig("team-a", "shared-name"),

@@ -60,20 +60,18 @@ jobs:
           collect() {
             local runs dropped
             runs="$(gh api --paginate "${api}/actions/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100" |
-              jq -cs --arg self "${self_path}" '[.[].workflow_runs[] | select(.path != $self)
-                  # Allowed to fail: projections.yml (experimental, non-blocking) and its
-                  # preview cleanup, which the projections run of a reopened PR can cancel.
-                  | select(.path != ".github/workflows/projections.yml")
+              jq -cs --arg self "${self_path}" '[.[].workflow_runs[]
+                  | select(.path != $self)
+                  # Closing and reopening a PR on the same head commit leaves the
+                  # close-time preview cleanup run on that SHA; never let housekeeping
+                  # block a reopened PR (Projections itself remains required).
                   | select(.path != ".github/workflows/projections-preview-cleanup.yml")]
                 | group_by(.workflow_id) | map(sort_by([.conclusion != "cancelled", .run_number]))')" &&
             jq -r '.[] | last | ["workflow " + .name, .status, .conclusion // ""] | @tsv' <<<"${runs}" &&
             dropped="$(jq -c '[.[] | .[:-1][] | select(.conclusion == "cancelled") | .check_suite_id]' <<<"${runs}")" &&
             gh api --paginate "${api}/commits/${HEAD_SHA}/check-runs?per_page=100" |
               jq -rs --argjson dropped "${dropped}" '[.[].check_runs[]
-                  | select(.name != "all-checks-green" and .name != "dependabot-auto-merge")
-                  # Allowed to fail: the projections.yml and projections-preview-cleanup.yml
-                  # jobs (experimental, non-blocking).
-                  | select(.name | startswith("projections (experimental") | not)
+                  | select(.name != "all-checks-green" and .name != "dependabot-auto-merge" and .name != "projections preview cleanup")
                   # The Dependabot config-validation check (".github/dependabot.yml") can stay
                   # queued for hours; only count it once it has completed.
                   | select(.app.slug != "dependabot" or .status == "completed")
@@ -134,7 +132,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Every workflow that runs on push to main, with any dispatch inputs.
+          # Every workflow that runs on push to main and supports workflow_dispatch,
+          # with any dispatch inputs. projections.yml is intentionally omitted:
+          # githubnext/projections@v0.8.0 supports only pull_request and push events
+          # (not workflow_dispatch), and PR comparison resolution queries event=push.
           DISPATCH: |
             audit-delivery.yml
             catalogue-utility-integration.yml -f ref=main

@@ -357,6 +357,19 @@ cannot be listed/evaluated, or namespace labels required for a selector-based
 namespace rule cannot be loaded, the authorization request is denied instead of
 falling through to RBAC or breakglass session authorization.
 
+For `impersonationRules`, `namespaces` matches only the impersonated
+ServiceAccount's namespace, never the target resource's namespace. A rule
+combining `actionVerbs` with a non-empty `namespaces` filter matches neither
+check. To deny an action, use an action rule without `namespaces`. An
+identity rule and an action rule deny independently, not as an intersection.
+
+The webhook reads the identity namespace's labels
+only after scope, mode and identity match and no namespace name pattern
+already denies the request. It shares one live lookup across impersonation,
+resource and session rules for this SAR. A missing namespace or failed
+required lookup denies impersonation; a successful read of an unlabeled
+namespace still evaluates `DoesNotExist`.
+
 ### Collection requests
 
 Collection requests are evaluated conservatively because a SubjectAccessReview

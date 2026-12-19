@@ -2,13 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Removes a closed PR's projections previews (see projections.yml): pr/<number>/
-# on gh-pages, with the root index regenerated, and pull/<number>/ on
-# projections-snapshots. Only same-repository PRs publish previews.
+# Remove the complete Pages preview and comparison snapshots when a PR closes.
 #
-# GitHub skips pull_request workflows for a PR with merge conflicts, closing
-# included, so a weekly (or manual) sweep removes the previews of every PR
-# that is no longer open.
+# Fork PRs receive a read-only token on pull_request: [closed], and GitHub
+# skips pull_request workflows for a PR with merge conflicts, closing included,
+# so a weekly (or manual) sweep removes the previews of every PR that is no
+# longer open (including fork PRs whose comparison images were published via
+# workflow_run).
 name: Projections preview cleanup
 
 on:
@@ -20,20 +20,23 @@ on:
 
 permissions: {}
 
-# The publisher's group: closing the PR cancels an in-flight projections run,
-# so it can't recreate the previews after they are removed.
 concurrency:
-  group: projections-${{ github.event.pull_request.number || 'sweep' }}
-  cancel-in-progress: true
+  # Serialize close-time removal with the trusted publisher for this branch.
+  group: projections-pull-request-${{ github.event.pull_request.head.repo.full_name && format('{0}-{1}', github.event.pull_request.head.repo.full_name, github.event.pull_request.head.ref) || 'sweep' }}
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   cleanup:
-    # ci-gate.yml skips "projections (experimental" checks: a failed or
-    # cancelled cleanup must not block a reopened PR.
-    name: projections (experimental, preview cleanup)
+    name: projections preview cleanup
+    # Fork PR close events receive a read-only GITHUB_TOKEN; the weekly sweep cleans them up.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    concurrency:
+      group: projections-pages-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: read
@@ -59,6 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           # PATH REF: the directories under PATH on REF; none when either is
           # missing (404), and any other API error fails the sweep.
           dirs() {
@@ -70,8 +74,9 @@ jobs:
             fi
             echo "${out}"
           }
-          prs="$(dirs pr gh-pages)"$'\n'"$(dirs pull projections-snapshots)"
-          prs="$(sort -un <<<"${prs}")"
+          pages="$(dirs pr gh-pages)"
+          snapshots="$(dirs pull projections-snapshots)"
+          prs="$(printf '%s\n' "${pages}" "${snapshots}" | sed -nE '/^[1-9][0-9]*$/p' | sort -un)"
           for pr in ${prs}; do
             state="$(gh pr view "${pr}" -R "${GITHUB_REPOSITORY}" --json state --jq .state)"
             if [[ "${state}" != OPEN ]]; then

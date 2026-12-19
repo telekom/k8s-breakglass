@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/audit"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 )
 
@@ -28,11 +30,33 @@ func (f *fakeCacheSyncer) WaitForCacheSync(_ context.Context) bool {
 	return f.synced
 }
 
+func TestTrimSecretMetadataPreservesRotationIdentity(t *testing.T) {
+	meta := &metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "hub", Name: "credentials", UID: "original", ResourceVersion: "42",
+			Annotations:   map[string]string{corev1.LastAppliedConfigAnnotation: `{"data":{"value":"YQ=="}}`},
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubectl"}},
+		},
+	}
+	want := meta.DeepCopy()
+	want.Annotations, want.ManagedFields = nil, nil
+	got, err := trimSecretMetadata(meta)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	meta.Kind = "ConfigMap"
+	meta.Annotations = map[string]string{"owner": "team"}
+	_, err = trimSecretMetadata(meta)
+	require.NoError(t, err)
+	require.Equal(t, "team", meta.Annotations["owner"])
+}
+
 func TestNewManager(t *testing.T) {
 	// Create a minimal scheme
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	// Create a test logger
 	log := zap.NewNop().Sugar()
@@ -106,6 +130,7 @@ func TestNewManager_WithMetricsCertificates(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -133,6 +158,7 @@ func TestNewManager_HTTP2Disabled(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -253,6 +279,7 @@ func TestNewManager_MetricsServerOptions(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -315,6 +342,7 @@ func TestNewManager_LeaderElectionValidation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -390,6 +418,7 @@ func TestNewManager_ProbeAddressConfigurations(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -432,12 +461,13 @@ func TestNewManager_ProbeAddressConfigurations(t *testing.T) {
 func TestNewManager_SchemeVariations(t *testing.T) {
 	log := zap.NewNop().Sugar()
 
-	t.Run("empty scheme", func(t *testing.T) {
-		emptyScheme := runtime.NewScheme()
+	t.Run("core scheme without breakglass types", func(t *testing.T) {
+		coreScheme := runtime.NewScheme()
+		require.NoError(t, corev1.AddToScheme(coreScheme))
 
 		mgr, err := NewManager(
 			&rest.Config{Host: "https://localhost:6443"},
-			emptyScheme,
+			coreScheme,
 			"0",
 			false,
 			"", "", "",
@@ -447,7 +477,7 @@ func TestNewManager_SchemeVariations(t *testing.T) {
 			log,
 		)
 
-		// Manager creation should still succeed with empty scheme
+		// The manager needs core Secret types but not the Breakglass CRDs.
 		assert.NoError(t, err)
 		assert.NotNil(t, mgr)
 	})
@@ -456,6 +486,7 @@ func TestNewManager_SchemeVariations(t *testing.T) {
 		scheme := runtime.NewScheme()
 		err := breakglassv1alpha1.AddToScheme(scheme)
 		require.NoError(t, err)
+		require.NoError(t, corev1.AddToScheme(scheme))
 
 		mgr, err := NewManager(
 			&rest.Config{Host: "https://localhost:6443"},
@@ -478,6 +509,7 @@ func TestNewManager_RestConfigVariations(t *testing.T) {
 	scheme := runtime.NewScheme()
 	err := breakglassv1alpha1.AddToScheme(scheme)
 	require.NoError(t, err)
+	require.NoError(t, corev1.AddToScheme(scheme))
 
 	log := zap.NewNop().Sugar()
 
@@ -548,6 +580,29 @@ func TestNewManager_RestConfigVariations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPIReplicaAuditReadiness(t *testing.T) {
+	ctx := t.Context()
+	svc := audit.NewService(nil, nil, zap.NewNop(), "hub")
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	check := auditConfigCheck(svc)
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	require.Error(t, check(req), "not ready before initial sync")
+	configs := []*breakglassv1alpha1.AuditConfig{{
+		ObjectMeta: metav1.ObjectMeta{Name: "local"},
+		Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
+			Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
+		}}},
+	}}
+	require.NoError(t, svc.ReloadMultiple(ctx, configs))
+	require.NoError(t, check(req))
+	require.ErrorIs(t, svc.ReloadMultipleWithAvailability(ctx, configs, true), audit.ErrKeptPreviousPipeline)
+	require.NoError(t, check(req), "unchanged pipeline still serving")
+	require.Error(t, svc.ReloadMultipleWithAvailability(ctx, nil, true))
+	require.Error(t, check(req), "no valid pipeline left")
+	require.NoError(t, svc.ReloadMultiple(ctx, nil))
+	require.NoError(t, check(req), "intentionally disabled")
 }
 
 func TestInformerSyncReadyzCheck(t *testing.T) {

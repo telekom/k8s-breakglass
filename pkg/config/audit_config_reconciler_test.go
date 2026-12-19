@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/audit"
 )
 
 func newTestAuditConfigReconciler(t *testing.T, objs ...runtime.Object) (*AuditConfigReconciler, *auditFakeEventRecorder) {
@@ -104,6 +105,49 @@ func TestAuditConfigReconciler_Reconcile_NotFound(t *testing.T) {
 	// When listing all configs and none exist, we still requeue after resync period
 	assert.Equal(t, time.Minute, result.RequeueAfter)
 	assert.Equal(t, AuditConfigurationDisabled, r.GetAuditConfigurationState())
+}
+
+func TestAuditConfigReadOnlyReplica(t *testing.T) {
+	ctx := t.Context()
+	r, recorder := newTestAuditConfigReconciler(t)
+	svc := audit.NewService(r.client, nil, zap.NewNop(), "hub")
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	r.SetReadOnly()
+	r.onReloadMultiple = svc.ReloadMultipleWithAvailability
+
+	cfg := &breakglassv1alpha1.AuditConfig{ObjectMeta: metav1.ObjectMeta{Name: "api-only"}}
+	reload := func(want audit.ConfigurationState) {
+		t.Helper()
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(cfg)})
+		require.NoError(t, err)
+		require.Equal(t, want, svc.ConfigurationState())
+		require.Empty(t, recorder.Events)
+	}
+	reload(audit.ConfigurationDisabled)
+	cfg.Spec.Enabled = true
+	cfg.Spec.Sinks = []breakglassv1alpha1.AuditSinkConfig{{Name: "local", Type: breakglassv1alpha1.AuditSinkTypeLog}}
+	require.NoError(t, r.client.Create(ctx, cfg))
+	reload(audit.ConfigurationReady)
+	require.True(t, svc.IsEnabled())
+	require.NoError(t, r.client.Get(ctx, ctrlclient.ObjectKeyFromObject(cfg), cfg))
+	require.Empty(t, cfg.Status.Conditions)
+	cfg.Spec.Enabled = false
+	require.NoError(t, r.client.Update(ctx, cfg))
+	reload(audit.ConfigurationDisabled)
+	require.False(t, svc.IsEnabled())
+	cfg.Spec.Enabled = true
+	require.NoError(t, r.client.Update(ctx, cfg))
+	reload(audit.ConfigurationReady)
+
+	// A broken replacement must stop delivery, not reuse the old sink or publish status.
+	cfg.Spec.Sinks = nil
+	require.NoError(t, r.client.Update(ctx, cfg))
+	reload(audit.ConfigurationUnavailable)
+	require.False(t, svc.IsEnabled())
+	require.NoError(t, r.client.Get(ctx, ctrlclient.ObjectKeyFromObject(cfg), cfg))
+	require.Empty(t, cfg.Status.Conditions)
+	require.NoError(t, r.client.Delete(ctx, cfg))
+	reload(audit.ConfigurationDisabled)
 }
 
 func TestAuditConfigReconciler_Reconcile_ValidConfig(t *testing.T) {

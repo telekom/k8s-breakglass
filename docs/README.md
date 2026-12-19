@@ -23,6 +23,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[CLI Flags Reference](./cli-flags-reference.md)** - All controller flags and environment variables
 - **[Ingress Configuration](./ingress-configuration.md)** - CORS, security headers, and reverse proxy setup
 - **[Scaling and Leader Election](./scaling-and-leader-election.md)** - Multi-replica deployments with leader election
+- **[Performance and autoscaling](./performance.md)** - Capacity planning, authorization load tests, overload and CPU-based scaling
 - **[Webhook Setup](./webhook-setup.md)** - Configure authorization webhooks
 - **[Auth-Operator Integration](./auth-operator-integration.md)** - Integration with auth-operator for complete RBAC management
 - **[Metrics](./metrics.md)** - Prometheus metrics and monitoring
@@ -37,6 +38,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[Node-maintenance runbook](./node-maintenance.md)** - Controller-approved node evidence and bounded repair
 - **[Diagnostic artifact collector](../utils/images/diagnostic-artifact-collector/README.md)** - Crashdump and summary evidence collection
 - **[CI Logs and Artifacts](./ci-logs.md)** - Retrieve CI logs and artifacts with gh CLI
+- **[Projections CI](./projections-ci.md)** - [Browse interactive views, PR diffs and JSON](https://telekom.github.io/k8s-breakglass/), structural checks and trusted reporting
 
 ## Identity & Authentication
 

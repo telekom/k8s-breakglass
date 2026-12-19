@@ -6,7 +6,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"go.uber.org/zap"
-	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientcache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -14,7 +14,7 @@ import (
 // RegisterInvalidationHandlers wires controller-runtime cache event handlers to keep the ClientProvider caches fresh.
 // It watches ClusterConfig and Secret events to invalidate cached ClusterConfigs and REST configs whenever
 // a relevant object changes or is deleted.
-func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provider *ClientProvider, log *zap.SugaredLogger) error {
+func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provider *ClientProvider, log *zap.SugaredLogger, onClusterChange ...func(string)) error {
 	if provider == nil {
 		return fmt.Errorf("client provider is nil")
 	}
@@ -30,7 +30,26 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 	if err != nil {
 		return fmt.Errorf("get ClusterConfig informer: %w", err)
 	}
+	notify := func(name string) {
+		for _, changed := range onClusterChange {
+			changed(name)
+		}
+	}
 	if _, err := ccInformer.AddEventHandler(clientcache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			cfg := extractClusterConfig(obj)
+			if cfg == nil {
+				return
+			}
+			// A new namesake invalidates a previously unique bare-name lookup,
+			// not the original namespace's explicit client.
+			provider.mu.Lock()
+			if cached := provider.data[provider.byName[cfg.Name].key]; cached != nil && cached.Namespace != cfg.Namespace {
+				provider.forgetBareNameLocked(cfg.Name)
+			}
+			provider.mu.Unlock()
+			notify(cfg.Name)
+		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldCfg := extractClusterConfig(oldObj)
 			newCfg := extractClusterConfig(newObj)
@@ -40,7 +59,19 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 			if oldCfg != nil && oldCfg.ResourceVersion == newCfg.ResourceVersion {
 				return
 			}
+			// A readiness write must refresh the object without resetting client
+			// budgets or invalidating already queued requests.
+			if oldCfg != nil && sameClientInputs(oldCfg, newCfg) {
+				key := cacheKey(newCfg.Namespace, newCfg.Name)
+				provider.mu.Lock()
+				if cached := provider.data[key]; cached != nil && cached.ResourceVersion == oldCfg.ResourceVersion {
+					provider.data[key] = newCfg.DeepCopy()
+				}
+				provider.mu.Unlock()
+				return
+			}
 			provider.Invalidate(newCfg.Namespace, newCfg.Name)
+			notify(newCfg.Name)
 			if log != nil {
 				log.Debugw("ClusterConfig cache invalidated", "cluster", fmt.Sprintf("%s/%s", newCfg.Namespace, newCfg.Name))
 			}
@@ -51,6 +82,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				return
 			}
 			provider.Invalidate(cfg.Namespace, cfg.Name)
+			notify(cfg.Name)
 			if log != nil {
 				log.Debugw("ClusterConfig cache invalidated due to delete", "cluster", fmt.Sprintf("%s/%s", cfg.Namespace, cfg.Name))
 			}
@@ -59,11 +91,24 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 		return fmt.Errorf("register ClusterConfig invalidation handler: %w", err)
 	}
 
-	secretInformer, err := cache.GetInformer(ctx, &corev1.Secret{})
+	secretInformer, err := cache.GetInformer(ctx, &metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+	})
 	if err != nil {
 		return fmt.Errorf("get Secret informer: %w", err)
 	}
-	if _, err := secretInformer.AddEventHandler(clientcache.ResourceEventHandlerFuncs{
+	if _, err := secretInformer.AddEventHandler(secretInvalidationHandler(provider, log)); err != nil {
+		return fmt.Errorf("register Secret invalidation handler: %w", err)
+	}
+
+	if log != nil {
+		log.Infow("Registered ClusterConfig/Secret invalidation handlers")
+	}
+	return nil
+}
+
+func secretInvalidationHandler(provider *ClientProvider, log *zap.SugaredLogger) clientcache.ResourceEventHandlerFuncs {
+	handler := clientcache.ResourceEventHandlerFuncs{
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldSec := extractSecret(oldObj)
 			sec := extractSecret(newObj)
@@ -108,14 +153,11 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				}
 			}
 		},
-	}); err != nil {
-		return fmt.Errorf("register Secret invalidation handler: %w", err)
 	}
-
-	if log != nil {
-		log.Infow("Registered ClusterConfig/Secret invalidation handlers")
-	}
-	return nil
+	// A live read can predate the informer's first observation after a relist.
+	update := handler.UpdateFunc
+	handler.AddFunc = func(obj any) { update(nil, obj) }
+	return handler
 }
 
 func extractClusterConfig(obj interface{}) *breakglassv1alpha1.ClusterConfig {
@@ -130,14 +172,10 @@ func extractClusterConfig(obj interface{}) *breakglassv1alpha1.ClusterConfig {
 	return nil
 }
 
-func extractSecret(obj interface{}) *corev1.Secret {
-	switch t := obj.(type) {
-	case *corev1.Secret:
-		return t
-	case clientcache.DeletedFinalStateUnknown:
-		if sec, ok := t.Obj.(*corev1.Secret); ok {
-			return sec
-		}
+func extractSecret(obj interface{}) *metav1.PartialObjectMetadata {
+	if tombstone, ok := obj.(clientcache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
 	}
-	return nil
+	secret, _ := obj.(*metav1.PartialObjectMetadata)
+	return secret
 }

@@ -2,34 +2,58 @@
 # SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
 # SPDX-License-Identifier: Apache-2.0
 
-# Per-PR projections previews on GitHub Pages (served from gh-pages).
+# Publish one complete extraction without disturbing the other previews.
 #
-#   projections-pages.sh publish PR DIR   replace pr/PR/ on gh-pages with DIR/*.html
-#   projections-pages.sh remove PR        drop pr/PR/ from gh-pages and pull/PR/
-#                                         from projections-snapshots
+#   projections-pages.sh publish main|PR DIR   replace main/ or pr/PR/ on gh-pages
+#   projections-pages.sh remove PR        drop pr/PR/ from gh-pages (if present)
+#                                         and pull/PR/ from projections-snapshots
 #
 # gh-pages is kept as one orphan commit, so it never grows with history; every
-# path outside pr/PR/ is kept, and the root index.html lists the open previews.
-# projections-snapshots keeps its history, so the images that PR comments pin
-# to older commits keep resolving. Lost races (another PR pushing first) are
+# other catalogue is kept, and the root index.html lists main and any open
+# previews. projections-snapshots keeps its history, so images that PR comments
+# pin to older commits keep resolving. Lost races (another PR pushing first) are
 # retried. Needs GH_TOKEN (contents: write) and GITHUB_REPOSITORY.
 set -euo pipefail
 
-action="$1"
-pr="$2"
+action="${1:-}"
+pr="${2:-}"
 dir="${3:-}"
-[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || { echo "invalid PR number: ${pr}" >&2; exit 1; }
-remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+case "${action}:$#" in
+  publish:3) [[ -s "${dir}/index.html" && -s "${dir}/projections.artifact.json" ]] || exit 1 ;;
+  remove:2) ;;
+  *) echo "usage: $0 publish main|PR DIR | remove PR" >&2; exit 1 ;;
+esac
+if [[ "${action}" == publish && "${pr}" == main ]]; then
+  target=main
+elif [[ "${pr}" =~ ^[1-9][0-9]*$ ]]; then
+  target="pr/${pr}"
+else
+  echo "invalid Pages target" >&2
+  exit 1
+fi
+remote="https://github.com/${GITHUB_REPOSITORY}.git"
 git_() { git -C "${site}" -c user.name='github-actions[bot]' \
+  -c 'credential.https://github.com.helper=!gh auth git-credential' \
   -c user.email='41898282+github-actions[bot]@users.noreply.github.com' "$@"; }
 
-# FILE TITLE: an HTML list of the links read from stdin.
-page() {
+index() {
   {
-    printf '<!doctype html>\n<meta charset="utf-8">\n<title>%s</title>\n<h1>%s</h1>\n<ul>\n' "$2" "$2"
-    while read -r link; do printf '<li><a href="%s">%s</a></li>\n' "${link}" "${link}"; done
-    printf '</ul>\n'
-  } >"$1"
+    printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">' \
+      '<title>Breakglass projections</title><style>html{color-scheme:light dark}body{font:1rem/1.6 system-ui;max-width:52rem;margin:3rem auto;padding:0 1rem}</style>' \
+      '<h1>Breakglass projections</h1>'
+    if [[ -f "${site}/main/index.html" ]]; then
+      printf '%s\n' '<p><a href="main/">Browse main</a></p>'
+    fi
+    printf '%s\n' '<h2>Pull request previews</h2><ul>'
+    for preview in "${site}"/pr/*/index.html; do
+      [[ -f "${preview}" ]] || continue
+      number="$(basename "$(dirname "${preview}")")"
+      if [[ "${number}" =~ ^[1-9][0-9]*$ ]]; then
+        printf '<li><a href="pr/%s/">PR #%s</a></li>\n' "${number}" "${number}"
+      fi
+    done
+    printf '%s\n' '</ul></html>'
+  } >"${site}/index.html"
 }
 
 site=""
@@ -44,14 +68,18 @@ checkout() {
   git init --quiet -b "$1" "${site}"
   git -C "${site}" remote add origin "${remote}"
   old=""
-  if git -C "${site}" ls-remote --exit-code --heads origin "$1" >/dev/null; then
-    git -C "${site}" fetch --quiet --depth 1 origin "$1"
+  if git_ ls-remote --exit-code --heads origin "$1" >/dev/null; then
+    git_ fetch --quiet --depth 1 origin "$1"
     old="$(git -C "${site}" rev-parse FETCH_HEAD)"
     if [[ "$2" == orphan ]]; then
       git -C "${site}" read-tree --reset -u "${old}"
     else
       git -C "${site}" reset --quiet --hard "${old}"
     fi
+  else
+    # Only exit status 2 means the branch is absent.
+    local status=$?
+    if ((status != 2)); then return "${status}"; fi
   fi
 }
 
@@ -71,18 +99,45 @@ push() {
 
 pages() {
   checkout gh-pages orphan
-  rm -rf "${site}/pr/${pr}"
-  if [[ "${action}" == publish ]]; then
-    mkdir -p "${site}/pr/${pr}"
-    # No pages when the PR changes no projection: the index then lists none.
-    find "${dir}" -maxdepth 1 -name '*.html' -exec cp {} "${site}/pr/${pr}/" \;
-    (cd "${site}/pr/${pr}" && find . -maxdepth 1 -name '*.html' ! -name index.html | sed 's|^\./||' | sort) |
-      page "${site}/pr/${pr}/index.html" "Projections previews of #${pr}"
+  local dest="${site}/${target}"
+  if [[ "${action}" == remove && ! -e "${dest}" ]]; then
+    echo "gh-pages: nothing to remove"
+    return
   fi
-  (cd "${site}" && if [[ -d pr ]]; then find pr -mindepth 1 -maxdepth 1 -type d; fi | sort -t/ -k2 -n | sed 's|$|/|') |
-    page "${site}/index.html" "Projections previews"
+  [[ ! -L "${site}/pr" && ! -L "${dest}" && ! -L "${site}/index.html" && ! -L "${site}/.nojekyll" ]] || exit 1
+  if [[ "${action}" == publish ]]; then
+    local manifest=projections.artifact.json
+    jq -e --arg target "${pr}" '
+      .format == "projections.artifact" and (.run.id | type == "number") and
+      (if $target == "main" then .subject.kind == "push" and .subject.ref == "refs/heads/main"
+       else .subject.kind == "pull-request" and (.subject.number | tostring) == $target end)
+    ' "${dir}/${manifest}" >/dev/null
+    # A re-run of an old merge can still match today's PR head.
+    if [[ -f "${dest}/${manifest}" ]] && jq -se '
+      .[0].run.id > .[1].run.id or
+      (.[0].run.id == .[1].run.id and .[0].run.attempt > .[1].run.attempt)
+    ' "${dest}/${manifest}" "${dir}/${manifest}" >/dev/null; then
+      echo "gh-pages: keeping newer catalogue"
+      return
+    fi
+  fi
+  # On the orphan branch the fetched tree is staged, not committed.
+  git_ rm -rfq --ignore-unmatch -- "${target}"
+  if [[ "${action}" == publish ]]; then
+    mkdir -p "${dest}"
+    cp -R "${dir}/." "${dest}/"
+    # Leave headroom under the 1 GB Pages limit. Never evict another open PR.
+    if (( $(du -sb --exclude=.git "${site}" | cut -f1) > 950000000 )); then
+      echo "Projections catalogues exceed 950 MB; run the closed-PR sweep" >&2
+      exit 1
+    fi
+  fi
+  index
   touch "${site}/.nojekyll"
-  push gh-pages "Projections previews: ${action} #${pr}"
+  push gh-pages "Projections: ${action} ${target}"
+  if [[ "${action}" == publish && "${lost}" == 0 && -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "path=${target}" >> "${GITHUB_OUTPUT}"
+  fi
 }
 
 snapshots() {
@@ -108,11 +163,5 @@ retry() {
   exit 1
 }
 
-case "${action}" in
-publish) retry pages ;;
-remove)
-  retry pages
-  retry snapshots
-  ;;
-*) echo "usage: $0 publish PR DIR | remove PR" >&2; exit 1 ;;
-esac
+retry pages
+if [[ "${action}" == remove ]]; then retry snapshots; fi

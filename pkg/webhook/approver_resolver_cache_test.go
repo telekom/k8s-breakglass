@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -60,7 +61,16 @@ func TestApproverResolverReusesProductionMembershipCache(t *testing.T) {
 	idp, secret := approverResolverProvider("provider")
 	idp.Spec.Keycloak.BaseURL = server.URL
 	idp.Spec.Keycloak.CertificateAuthority = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
-	kube := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(idp, secret).Build()
+	var secretReads atomic.Int32
+	kube := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(idp, secret).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					secretReads.Add(1)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
 	core, observed := observer.New(zap.DebugLevel)
 	controller := &WebhookController{log: zap.New(core).Sugar(), escalManager: &escalation.EscalationManager{Client: kube}}
 	first, err := controller.resolveApproverProvider(context.Background(), idp.Name)
@@ -77,6 +87,7 @@ func TestApproverResolverReusesProductionMembershipCache(t *testing.T) {
 	require.EqualValues(t, 1, searches.Load())
 	require.EqualValues(t, 1, members.Load())
 	require.EqualValues(t, 1, details.Load())
+	require.EqualValues(t, 3, secretReads.Load(), "initial and both cached resolver lookups check for rotation")
 	require.NotEmpty(t, observed.FilterMessage("Loading specific IdentityProvider resource").All())
 	require.Len(t, observed.FilterMessage("Keycloak group sync enabled").All(), 1)
 	require.NotEmpty(t, observed.FilterMessage("Keycloak cache hit for group").All())
@@ -125,6 +136,96 @@ func TestApproverResolverReloadsIdentityAndCredentials(t *testing.T) {
 	missing, err = controller.resolveApproverProvider(ctx, idp.Name)
 	require.Error(t, err)
 	require.Nil(t, missing)
+}
+
+func TestWarmApproverReadCannotBlockOrUndoRotation(t *testing.T) {
+	t.Run("rotation", func(t *testing.T) {
+		testWarmApproverRead(t, "initial", "rotated", nil)
+	})
+	t.Run("rollback", func(t *testing.T) {
+		testWarmApproverRead(t, "rotated", "initial", nil)
+	})
+	t.Run("delayed failure after revalidation", func(t *testing.T) {
+		testWarmApproverRead(t, "initial", "initial", context.DeadlineExceeded)
+	})
+	t.Run("delayed cancellation after rotation", func(t *testing.T) {
+		testWarmApproverRead(t, "initial", "rotated", context.Canceled)
+	})
+}
+
+func testWarmApproverRead(t *testing.T, delayedValue, currentValue string, delayedErr error) {
+	t.Helper()
+	idp, secret := approverResolverProvider("provider")
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	var reads atomic.Int32
+	kube := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(idp, secret).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if _, ok := obj.(*corev1.Secret); ok && reads.Add(1) == 2 {
+				close(paused)
+				select {
+				case <-release:
+					if delayedErr != nil {
+						return delayedErr
+					}
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return err
+		},
+	}).Build()
+	controller := &WebhookController{escalManager: &escalation.EscalationManager{Client: kube}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first, err := controller.resolveApproverProvider(ctx, idp.Name)
+	require.NoError(t, err)
+	if delayedValue != "initial" {
+		secret.Data["secret"] = []byte(delayedValue)
+		require.NoError(t, kube.Update(ctx, secret))
+	}
+	type result struct {
+		resolver breakglass.GroupMemberResolver
+		err      error
+	}
+	slow := make(chan result, 1)
+	go func() {
+		resolver, err := controller.resolveApproverProvider(ctx, idp.Name)
+		slow <- result{resolver, err}
+	}()
+	select {
+	case <-paused:
+	case <-ctx.Done():
+		t.Fatal("warm read did not start")
+	}
+	secret.Data["secret"] = []byte(currentValue)
+	require.NoError(t, kube.Update(ctx, secret))
+	current, err := controller.resolveApproverProvider(ctx, idp.Name)
+	require.NoError(t, err)
+	if currentValue == "initial" {
+		require.Same(t, first, current)
+	} else {
+		require.NotSame(t, first, current)
+	}
+	select {
+	case release <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal("rotation blocked on earlier read")
+	}
+	got := <-slow
+	if delayedErr != nil {
+		require.ErrorIs(t, got.err, delayedErr)
+		require.Nil(t, got.resolver)
+		next, err := controller.resolveApproverProvider(ctx, idp.Name)
+		require.NoError(t, err)
+		require.Same(t, current, next)
+	} else {
+		require.NoError(t, got.err)
+		require.Same(t, current, got.resolver)
+	}
+	require.Equal(t, currentValue, controller.approverResolvers[idp.Name].config.keycloak.ClientSecret)
 }
 
 func TestApproverResolverConcurrentRotationPublishesLatest(t *testing.T) {

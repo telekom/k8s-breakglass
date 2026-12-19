@@ -11,13 +11,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap/zaptest"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -48,6 +51,7 @@ func TestClientProviderRealAPI(t *testing.T) {
 	require.NoError(t, err)
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}},
 	})
 	require.NoError(t, err)
 	provider := NewClientProvider(mgr.GetClient(), zaptest.NewLogger(t).Sugar()).WithLiveReader(mgr.GetAPIReader())
@@ -143,24 +147,81 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.Nil(t, snapshot)
 	})
 
+	t.Run("first bare lookup sees a status write before the watcher", func(t *testing.T) {
+		ns := newNamespace(t, "remote-alias")
+		cc := newCluster(t, ns, "alias-target", newSecret(t, ns, "credentials", config.Host).Name)
+		// A live index without event handlers makes the order deterministic.
+		p := NewClientProvider(live, zaptest.NewLogger(t).Sugar())
+		explicit, err := p.GetWebhookClients(ctx, cacheKey(ns, cc.Name))
+		require.NoError(t, err)
+		cc.Status.ObservedGeneration = cc.Generation
+		require.NoError(t, live.Status().Update(ctx, cc))
+		bare, err := p.GetWebhookClients(ctx, cc.Name)
+		require.NoError(t, err)
+		require.Same(t, explicit.Config.RateLimiter, bare.Config.RateLimiter, "proving uniqueness must not reset the budget")
+		current, err := p.GetAcrossAllNamespaces(ctx, cc.Name)
+		require.NoError(t, err)
+		require.Equal(t, cc.ResourceVersion, current.ResourceVersion)
+		require.Equal(t, cc.Generation, current.Status.ObservedGeneration)
+		_, err = explicit.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.NoError(t, err)
+
+		p = NewClientProvider(live, zaptest.NewLogger(t).Sugar())
+		explicit, err = p.GetWebhookClients(ctx, cacheKey(ns, cc.Name))
+		require.NoError(t, err)
+		cc.Spec.Tenant = "changed"
+		require.NoError(t, live.Update(ctx, cc))
+		bare, err = p.GetWebhookClients(ctx, cc.Name)
+		require.NoError(t, err)
+		require.NotSame(t, explicit.Config.RateLimiter, bare.Config.RateLimiter)
+		_, err = explicit.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+	})
+
 	t.Run("Secret rotation fans out and removes bare aliases and clientsets", func(t *testing.T) {
 		ns := newNamespace(t, "remote-fanout")
 		secret := newSecret(t, ns, "shared", config.Host)
 		a := newCluster(t, ns, "fanout-a", secret.Name)
 		b := newCluster(t, ns, "fanout-b", secret.Name)
-		keys := []string{a.Name, cacheKey(ns, a.Name), cacheKey(ns, b.Name)}
+		keys := []string{a.Name, b.Name, cacheKey(ns, a.Name), cacheKey(ns, b.Name)}
 		before, err := provider.GetClientset(ctx, a.Name)
 		require.NoError(t, err)
 		namespaces, err := before.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
 		require.NoError(t, err)
 		require.NotEmpty(t, namespaces.Items, "Secret-derived client must actually reach the API server")
-		_, err = provider.GetClientset(ctx, cacheKey(ns, b.Name))
+		clients, err := provider.GetWebhookClients(ctx, cacheKey(ns, b.Name))
 		require.NoError(t, err)
+		actual, err := clients.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, ns, actual.Name)
+		review, err := clients.Authorization.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: ns},
+			},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		require.True(t, review.Status.Allowed)
+		bare, err := provider.GetWebhookClients(ctx, b.Name)
+		require.NoError(t, err)
+		require.Same(t, clients.Config.RateLimiter, bare.Config.RateLimiter)
+		b.Status.Conditions = []metav1.Condition{{
+			Type: "Ready", Status: metav1.ConditionTrue, Reason: "ValidationSucceeded", LastTransitionTime: metav1.Now(),
+		}}
+		require.NoError(t, live.Status().Update(ctx, b))
+		require.Eventually(t, func() bool {
+			current, err := provider.GetAcrossAllNamespaces(ctx, b.Name)
+			return err == nil && current.ResourceVersion == b.ResourceVersion && len(current.Status.Conditions) == 1
+		}, 10*time.Second, 10*time.Millisecond)
+		afterStatus, err := provider.GetWebhookClients(ctx, b.Name)
+		require.NoError(t, err)
+		require.Same(t, bare, afterStatus, "a status write must not reset the shared budget")
 		require.True(t, provider.IsSecretTracked(ns, secret.Name))
 		secret.Data["value"] = kubeconfig(t, config.Host+"/rotated")
 		require.NoError(t, live.Update(ctx, secret))
 		waitEvicted(t, keys...)
 		require.False(t, provider.IsSecretTracked(ns, secret.Name))
+		_, err = clients.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
 		for _, key := range keys {
 			cfg, err := provider.GetRESTConfig(ctx, key)
 			require.NoError(t, err)
@@ -169,10 +230,58 @@ func TestClientProviderRealAPI(t *testing.T) {
 		after, err := provider.GetClientset(ctx, a.Name)
 		require.NoError(t, err)
 		require.NotSame(t, before, after)
+		rotated, err := provider.GetWebhookClients(ctx, b.Name)
+		require.NoError(t, err)
+		require.Contains(t, rotated.Core.RESTClient().Get().URL().Path, "/rotated")
+		require.Contains(t, rotated.Authorization.RESTClient().Post().URL().Path, "/rotated")
 		require.NoError(t, live.Delete(ctx, secret))
 		waitEvicted(t, keys...)
 		_, err = provider.GetRESTConfig(ctx, a.Name)
 		require.ErrorContains(t, err, "fetch kubeconfig secret")
+		_, err = provider.GetWebhookClients(ctx, b.Name)
+		require.ErrorContains(t, err, "fetch kubeconfig secret")
+	})
+
+	t.Run("new duplicate invalidates warm bare names but not explicit clients", func(t *testing.T) {
+		left := newNamespace(t, "remote-warm-left")
+		right := newNamespace(t, "remote-warm-right")
+		const name = "warm-target"
+		newCluster(t, left, name, newSecret(t, left, "credentials", config.Host).Name)
+		first, err := provider.GetClientset(ctx, name)
+		require.NoError(t, err)
+		webhook, err := provider.GetWebhookClients(ctx, name)
+		require.NoError(t, err)
+		duplicate := newCluster(t, right, name, newSecret(t, right, "credentials", config.Host).Name)
+		require.Eventually(t, func() bool {
+			_, err := provider.GetClientset(ctx, name)
+			return err != nil && strings.Contains(err.Error(), "multiple ClusterConfigs")
+		}, 10*time.Second, 10*time.Millisecond)
+		_, err = provider.GetAcrossAllNamespaces(ctx, name)
+		require.ErrorContains(t, err, "multiple ClusterConfigs")
+		_, err = provider.GetWebhookClients(ctx, name)
+		require.ErrorContains(t, err, "multiple ClusterConfigs")
+		namespaced, err := provider.GetWebhookClients(ctx, cacheKey(left, name))
+		require.NoError(t, err)
+		require.Same(t, webhook.Config.RateLimiter, namespaced.Config.RateLimiter)
+		_, err = webhook.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+		_, err = namespaced.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.NoError(t, err)
+		explicit, err := provider.GetClientset(ctx, cacheKey(left, name))
+		require.NoError(t, err)
+		require.Same(t, first, explicit)
+		require.NoError(t, live.Delete(ctx, duplicate))
+		require.Eventually(t, func() bool {
+			cc, err := provider.GetAcrossAllNamespaces(ctx, name)
+			return err == nil && cc.Namespace == left
+		}, 10*time.Second, 10*time.Millisecond)
+		recovered, err := provider.GetWebhookClients(ctx, name)
+		require.NoError(t, err)
+		require.Same(t, namespaced.Config.RateLimiter, recovered.Config.RateLimiter)
+		_, err = recovered.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.NoError(t, err)
+		_, err = webhook.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded, "restoring uniqueness must not revive the old bare client")
 	})
 
 	t.Run("ClusterConfig reference changes and deletion invalidate all layers", func(t *testing.T) {
@@ -262,8 +371,8 @@ func TestClientProviderRealAPI(t *testing.T) {
 				err := c.Get(ctx, key, obj, opts...)
 				if _, ok := obj.(*corev1.Secret); ok && err == nil {
 					reads++
-					// Initial resolution, cached input snapshot, then fenced rebuild.
-					if reads == 3 {
+					// Only the input snapshot and fenced build read through this client.
+					if reads == 2 {
 						secret.Annotations = map[string]string{"rotated-during-build": "true"}
 						return live.Update(ctx, secret)
 					}
@@ -276,10 +385,10 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.ErrorContains(t, err, "privileged client inputs changed while building target config")
 		require.Nil(t, cfg)
 		require.Nil(t, snapshot)
-		require.Equal(t, 3, reads)
+		require.Equal(t, 2, reads)
 	})
 
-	t.Run("invalidation waits for in-flight refresh and removes its stale completion", func(t *testing.T) {
+	t.Run("invalidation fences the first in-flight read before it completes", func(t *testing.T) {
 		ns := newNamespace(t, "remote-ordering")
 		secret := newSecret(t, ns, "credentials", config.Host)
 		cc := newCluster(t, ns, "ordering-target", secret.Name)
@@ -314,18 +423,15 @@ func TestClientProviderRealAPI(t *testing.T) {
 		}
 		invalidated := make(chan struct{})
 		go func() { p.InvalidateSecret(ns, secret.Name); close(invalidated) }()
-		close(release)
-		require.NoError(t, <-result)
 		select {
 		case <-invalidated:
 		case <-time.After(10 * time.Second):
+			close(release)
 			t.Fatal("invalidation did not complete")
 		}
-		p.mu.RLock()
-		staleAlias, staleCanonical := p.rest[cc.Name], p.rest[cacheKey(ns, cc.Name)]
-		p.mu.RUnlock()
-		require.Nil(t, staleAlias)
-		require.Nil(t, staleCanonical)
+		close(release)
+		require.ErrorIs(t, <-result, remoteclient.ErrSuperseded)
+		require.False(t, p.IsSecretTracked(ns, secret.Name))
 		fresh, err := p.GetRESTConfig(ctx, cc.Name)
 		require.NoError(t, err)
 		require.Equal(t, config.Host+"/new-generation", fresh.Host)
@@ -374,6 +480,11 @@ func TestClientProviderRealAPI(t *testing.T) {
 			t.Helper()
 			cfg, err := provider.GetRESTConfig(ctx, cc.Name)
 			require.NoError(t, err)
+			clients, err := provider.GetWebhookClients(ctx, cc.Name)
+			require.NoError(t, err)
+			injected, err := clients.Authorization.RESTClient().Get().AbsPath("/spoke").DoRaw(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "Bearer "+expected, string(injected))
 			httpClient, err := rest.HTTPClientFor(cfg)
 			require.NoError(t, err)
 			response, err := httpClient.Get(server.URL + "/spoke")

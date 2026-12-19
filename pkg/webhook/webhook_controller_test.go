@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/client-go/transport"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -515,6 +517,38 @@ func TestSendAuthorizationResponseSkipsAuditEnrichmentWhenDisabled(t *testing.T)
 	assert.False(t, called, "disabled auditing must not perform spoke enrichment work")
 }
 
+func TestPolicyAuditEnrichmentFollowsReload(t *testing.T) {
+	ctx := t.Context()
+	svc := audit.NewService(nil, nil, zap.NewNop(), "breakglass")
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	reads := 0
+	wc := &WebhookController{auditService: svc, namespaceLabelsFetchFn: func(context.Context, string, string) (map[string]string, error) {
+		reads++
+		return map[string]string{"environment": "production"}, nil
+	}}
+	emit := func() {
+		wc.emitPolicyDenialAudit(ctx, sar.Spec.User, sar.Spec.Groups, "cluster", &sar, "protected", "global")
+		wc.emitPodSecurityAudit(ctx, sar.Spec.User, sar.Spec.Groups, "cluster", &sar, "protected", &policy.PodSecurityResult{Denied: true, Action: "deny"})
+		wc.emitAccessDecisionAudit(ctx, sar.Spec.User, sar.Spec.Groups, "cluster", &sar, false, "rbac", "denied")
+	}
+	// Startup is unavailable, not an instruction to skip auditing.
+	emit()
+	require.Equal(t, 3, reads)
+	require.NoError(t, svc.ReloadMultiple(ctx, nil))
+	reads = 0
+	emit()
+	require.Zero(t, reads)
+
+	require.NoError(t, svc.ReloadMultiple(ctx, []*breakglassv1alpha1.AuditConfig{{
+		Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
+			Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
+		}}},
+	}}))
+	emit()
+	require.Equal(t, 3, reads)
+	require.EqualValues(t, 3, svc.GetStats().QueuedEvents)
+}
+
 func TestClusterConfigFinalFenceIncludesMutableSecurityIdentity(t *testing.T) {
 	logger := zap.NewNop()
 	configured := &breakglassv1alpha1.ClusterConfig{
@@ -660,6 +694,145 @@ func TestSendAuthorizationResponseDoesNotFenceIndependentRBAC(t *testing.T) {
 	assert.True(t, response.Status.Allowed)
 }
 
+func newChangingSpoke(t *testing.T, name, server string) (*cluster.ClientProvider, client.Client, *breakglassv1alpha1.ClusterConfig) {
+	t.Helper()
+	raw, err := clientcmd.Write(clientcmdapi.Config{
+		Clusters:       map[string]*clientcmdapi.Cluster{"spoke": {Server: server}},
+		AuthInfos:      map[string]*clientcmdapi.AuthInfo{"test": {}},
+		Contexts:       map[string]*clientcmdapi.Context{"test": {Cluster: "spoke", AuthInfo: "test"}},
+		CurrentContext: "test",
+	})
+	require.NoError(t, err)
+	cc := &breakglassv1alpha1.ClusterConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "hub", UID: "original", Generation: 1},
+		Spec: breakglassv1alpha1.ClusterConfigSpec{
+			KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Name: name, Namespace: "hub"},
+		},
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "hub"}, Data: map[string][]byte{"value": raw}}
+	hub := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(cc, secret).Build()
+	return cluster.NewClientProvider(hub, zap.NewNop().Sugar()).WithLiveReader(hub), hub, cc
+}
+
+func TestSessionSARAfterClientRefresh(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	ctx := t.Context()
+	var requests atomic.Int32
+	spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/apis/authorization.k8s.io/v1/subjectaccessreviews" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`)
+	}))
+	defer spoke.Close()
+	p, hub, cc := newChangingSpoke(t, "session-refresh", spoke.URL)
+	wc := &WebhookController{ccProvider: p}
+	sess := NewBreakglassSession(sar.Spec.User, cc.Name, "approved-group")
+	sess.Name = "approved"
+	sess.Status.State = breakglassv1alpha1.SessionStateApproved
+	sess.Status.ExpiresAt = metav1.NewTime(time.Now().Add(time.Hour))
+	check := func(clients *cluster.WebhookClients, wantAllowed bool) {
+		t.Helper()
+		ok, _, _, _, candidates := wc.authorizeViaSessionsWithCandidates(ctx, clients, cc, []breakglassv1alpha1.BreakglassSession{sess}, sar, cc.Name)
+		require.Equal(t, wantAllowed, ok)
+		if wantAllowed {
+			require.Len(t, candidates, 1)
+			require.Equal(t, sess.Spec.GrantedGroup, candidates[0].grantedGroup)
+		} else {
+			require.Empty(t, candidates)
+		}
+		require.Equal(t, int32(1), requests.Load())
+	}
+	before, err := p.GetWebhookClients(ctx, cc.Name)
+	require.NoError(t, err)
+	_, snapshot, err := p.GetRESTConfigForPrivilegedOperation(ctx, cc.Name)
+	require.NoError(t, err)
+	defer p.ReleasePrivilegedOperationClusterConfig(snapshot)
+	check(before, true)
+
+	current, err := p.GetWebhookClients(ctx, cc.Name)
+	require.NoError(t, err)
+	next := cc.DeepCopy()
+	next.Generation++
+	next.Spec.Tenant = "replacement"
+	require.NoError(t, hub.Update(ctx, next))
+	p.Invalidate(cc.Namespace, cc.Name)
+	check(current, false)
+	replaced, err := p.GetWebhookClients(ctx, cc.Name)
+	require.NoError(t, err)
+	check(replaced, false)
+}
+
+func TestPerformRBACCheckDuringCapabilityDetection(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	for _, change := range []string{"privileged refresh", "new generation"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			started, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			blockFirst := sync.OnceFunc(func() { close(started); <-release })
+			spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/version":
+					fmt.Fprint(w, `{"major":"1","minor":"36","gitVersion":"v1.36.0"}`)
+				case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+					if r.Header.Get(transport.ImpersonateUIDHeader) == breakglass.AuthCheckerProbeUID {
+						blockFirst()
+					}
+					fmt.Fprint(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer spoke.Close()
+			defer resume()
+			const name = "changing-spoke"
+			t.Cleanup(func() { breakglass.ForgetProbeCapability(name) })
+			p, hub, cc := newChangingSpoke(t, name, spoke.URL)
+			wc := &WebhookController{ccProvider: p}
+			s := newTestState(t)
+			s.ctx, s.clusterName, s.clusterCfg = ctx, name, cc
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			done := make(chan bool, 1)
+			go func() { done <- wc.performRBACCheck(c, s) }()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("capability probe did not start")
+			}
+			if change == "privileged refresh" {
+				_, snapshot, err := p.GetRESTConfigForPrivilegedOperation(ctx, name)
+				require.NoError(t, err)
+				defer p.ReleasePrivilegedOperationClusterConfig(snapshot)
+			} else {
+				next := cc.DeepCopy()
+				next.Generation++
+				next.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
+					Support: breakglassv1alpha1.ConstrainedImpersonationDisabled,
+				}
+				require.NoError(t, hub.Update(ctx, next))
+				p.Invalidate(next.Namespace, name)
+				breakglass.ForgetProbeCapability(name)
+				fresh := newTestState(t)
+				fresh.ctx, fresh.clusterName, fresh.clusterCfg = ctx, name, next
+				require.True(t, wc.performRBACCheck(c, fresh))
+				require.True(t, fresh.allowed)
+			}
+			resume()
+			require.Equal(t, change == "privileged refresh", <-done)
+			require.Equal(t, change == "privileged refresh", s.allowed)
+			if change == "new generation" {
+				require.Equal(t, impersonation.SupportNo, breakglass.ProbeCapabilityCache().Get(name).Support)
+			}
+		})
+	}
+}
+
 func TestPerformRBACCheckAttributesSessionGroups(t *testing.T) {
 	session := breakglassv1alpha1.BreakglassSession{
 		ObjectMeta: metav1.ObjectMeta{Name: "attribution-session"},
@@ -668,9 +841,9 @@ func TestPerformRBACCheckAttributesSessionGroups(t *testing.T) {
 			State: breakglassv1alpha1.SessionStateApproved, ExpiresAt: metav1.NewTime(time.Now().Add(time.Hour)),
 		},
 	}
-	var probedGroups []string
+	var probedGroups [][]string
 	wc := &WebhookController{canDoFn: func(_ context.Context, _ *rest.Config, groups []string, _ authorization.SubjectAccessReview, _ string) (bool, error) {
-		probedGroups = append([]string(nil), groups...)
+		probedGroups = append(probedGroups, groups)
 		return true, nil
 	}}
 	s := &authorizeState{
@@ -680,7 +853,9 @@ func TestPerformRBACCheckAttributesSessionGroups(t *testing.T) {
 	}
 	require.True(t, wc.performRBACCheck(nil, s))
 	assert.True(t, s.sessionDerivedRBAC)
-	assert.Equal(t, []string{"session-group"}, probedGroups)
+	assert.Equal(t, [][]string{{"session-group"}}, probedGroups)
+	require.NotNil(t, s.allowedSession)
+	assert.Equal(t, session.Name, s.allowedSession.name)
 }
 
 func TestPerformRBACCheckAttributesWinningSessionForAggregateGroups(t *testing.T) {
@@ -1326,10 +1501,84 @@ func TestDenyPolicyNamespaceLabelFetchFailureFailsClosedForSelectors(t *testing.
 	}
 }
 
+func TestImpersonationNamespaceSelectorsBeforeRBAC(t *testing.T) {
+	for _, tc := range []struct {
+		name, verb, identity, namespace, env string
+		wantReads                            int
+		denyReason                           string
+	}{
+		{"required labels unavailable", "impersonate:serviceaccount", "worker", "team", "", 1, "Impersonation DenyPolicy evaluation failed"},
+		{"legacy selector unavailable", "impersonate", "worker", "team", "", 1, "Impersonation DenyPolicy evaluation failed"},
+		{"missing identity namespace", "impersonate:serviceaccount", "worker", "", "", 0, "Impersonation DenyPolicy evaluation failed"},
+		{"name already matches", "impersonate:serviceaccount", "worker", "kube-system", "", 0, "protected identity"},
+		{"different identity", "impersonate:serviceaccount", "other", "team", "", 0, ""},
+		{"selector matches", "impersonate:serviceaccount", "worker", "team", "prod", 1, "protected identity"},
+		{"resource rule reuses labels", "impersonate:serviceaccount", "worker", "team", "staging", 1, "Denied by policy protected"},
+		{"both selectors miss", "impersonate:serviceaccount", "worker", "team", "dev", 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wc := SetupController(nil) // RBAC would allow.
+			pol := &breakglassv1alpha1.DenyPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "protected"},
+				Spec: breakglassv1alpha1.DenyPolicySpec{
+					ImpersonationRules: []breakglassv1alpha1.ImpersonationDenyRule{{
+						IdentityResources: []string{"serviceaccounts"}, Identities: []string{"worker"}, Reason: "protected identity",
+						Namespaces: &breakglassv1alpha1.NamespaceFilter{
+							Patterns: []string{"kube-*"}, SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "prod"}}},
+						},
+					}},
+					Rules: []breakglassv1alpha1.DenyRule{{
+						Verbs: []string{tc.verb}, APIGroups: []string{"*"}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{"worker"},
+						Namespaces: &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "staging"}}}},
+					}},
+				},
+			}
+			if tc.verb == "impersonate" {
+				pol.Spec.ImpersonationRules[0].Namespaces.Patterns = nil
+			}
+			require.NoError(t, wc.escalManager.Create(t.Context(), pol))
+			reads := 0
+			wc.SetNamespaceLabelsFetchFn(func(_ context.Context, clusterName, namespace string) (map[string]string, error) {
+				reads++
+				require.Equal(t, testGroupData.Clustername, clusterName)
+				require.Equal(t, tc.namespace, namespace)
+				if tc.env == "" {
+					return nil, errors.New("namespace unavailable")
+				}
+				return map[string]string{"env": tc.env}, nil
+			})
+			review := sar.DeepCopy()
+			ra := review.Spec.ResourceAttributes
+			ra.Verb, ra.Resource, ra.Name, ra.Namespace = tc.verb, "serviceaccounts", tc.identity, tc.namespace
+			if tc.verb != "impersonate" {
+				ra.Group = "authentication.k8s.io"
+			}
+			body, err := json.Marshal(review)
+			require.NoError(t, err)
+			engine := gin.New()
+			require.NoError(t, wc.Register(engine.Group("")))
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/authorize/"+testGroupData.Clustername, bytes.NewReader(body)))
+			require.Equal(t, http.StatusOK, w.Code)
+			var out SubjectAccessReviewResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+			require.Equal(t, tc.denyReason == "", out.Status.Allowed, "reason: %s", out.Status.Reason)
+			if tc.denyReason != "" {
+				require.Contains(t, out.Status.Reason, tc.denyReason)
+			}
+			require.Equal(t, tc.wantReads, reads)
+		})
+	}
+}
+
 // Tests that a session-scoped deny policy (AppliesTo.Sessions) triggers only during session evaluation phase.
 func TestDenyPolicySessionScope(t *testing.T) {
 	controller := SetupController(nil)
 	controller.canDoFn = alwaysCanDo // would normally allow
+	controller.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
+		t.Fatal("pattern-only policy should not contact the spoke for labels")
+		return nil, nil
+	})
 	// Create an active session for the target user/cluster so session-scoped policy can match
 	sessionName := "sess-deny-1"
 	now := time.Now()
@@ -1384,6 +1633,38 @@ func TestDenyPolicySessionScope(t *testing.T) {
 	expReason := controller.finalizeReason("Denied by policy deny-pods-get-session; No breakglass flow available for your user", false, testGroupData.Clustername)
 	if out.Status.Reason != expReason {
 		t.Fatalf("expected reason %q got %q", expReason, out.Status.Reason)
+	}
+
+	// A global non-match and a session selector share a read, not a decision.
+	global := pol.DeepCopy()
+	global.Name = "global-selector"
+	global.ResourceVersion, global.UID = "", ""
+	global.Spec.AppliesTo = nil
+	global.Spec.Rules[0].Namespaces = &breakglassv1alpha1.NamespaceFilter{
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "other"}}},
+	}
+	require.NoError(t, controller.escalManager.Create(t.Context(), global))
+	pol.Spec.Rules[0].Namespaces = &breakglassv1alpha1.NamespaceFilter{
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "prod"}}},
+	}
+	require.NoError(t, controller.escalManager.Update(t.Context(), pol))
+	reads := 0
+	controller.SetNamespaceLabelsFetchFn(func(context.Context, string, string) (map[string]string, error) {
+		reads++
+		if reads > 1 {
+			return nil, errors.New("labels unavailable")
+		}
+		return map[string]string{"env": "prod"}, nil
+	})
+	for i, reason := range []string{expReason, "DenyPolicy evaluation failed"} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/authorize/"+testGroupData.Clustername, bytes.NewReader(inBytes)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var result SubjectAccessReviewResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.False(t, result.Status.Allowed)
+		require.Contains(t, result.Status.Reason, reason)
+		require.Equal(t, i+1, reads)
 	}
 }
 
@@ -1512,7 +1793,9 @@ func TestAuthorizeViaSessions_DefersAllowMetricUntilFinalFence(t *testing.T) {
 	// the allow-labelled IDP metric be emitted.
 	ses.Namespace = "default"
 	require.NoError(t, controller.sesManager.Client.Create(context.Background(), &ses))
-	_, _, _, _, candidates := controller.authorizeViaSessionsWithCandidates(context.Background(), rc, []breakglassv1alpha1.BreakglassSession{ses}, sar, "test-cluster")
+	authClient, err := cluster.NewAuthorizationClient(rc)
+	require.NoError(t, err)
+	_, _, _, _, candidates := controller.authorizeViaSessionsWithCandidates(context.Background(), &cluster.WebhookClients{Authorization: authClient}, nil, []breakglassv1alpha1.BreakglassSession{ses}, sar, "test-cluster")
 	state := &authorizeState{
 		ctx: context.Background(), clusterName: "test-cluster", allowed: true, allowSource: "session",
 		allowedSessions: candidates, sessions: []breakglassv1alpha1.BreakglassSession{ses}, reqLog: zap.NewNop().Sugar(),
@@ -2085,9 +2368,6 @@ func TestNewWebhookController_DefaultOptions(t *testing.T) {
 		nil, nil, nil, nil,
 	)
 
-	if wc.canDoFn == nil {
-		t.Fatal("expected canDoFn to have a default (CanGroupsDo)")
-	}
 	if wc.rateLimiter == nil {
 		t.Fatal("expected rateLimiter to be initialized")
 	}

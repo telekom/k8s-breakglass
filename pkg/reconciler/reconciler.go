@@ -23,10 +23,12 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -35,6 +37,16 @@ import (
 
 func boolPtr(val bool) *bool {
 	return &val
+}
+
+func trimSecretMetadata(obj any) (any, error) {
+	// controller-runtime restores the requested GVK on metadata lists and watch events.
+	if secret, ok := obj.(*metav1.PartialObjectMetadata); ok && secret.GroupVersionKind() == corev1.SchemeGroupVersion.WithKind("Secret") {
+		// kubectl's last-applied annotation can contain the entire Secret.
+		secret.Annotations = nil
+		secret.ManagedFields = nil
+	}
+	return obj, nil
 }
 
 func NewManager(
@@ -84,7 +96,11 @@ func NewManager(
 		LeaderElection:          leaderElection,
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: leaderElectionNamespace,
+		Cache:                   crcache.Options{DefaultTransform: trimSecretMetadata},
 		Client: crclient.Options{
+			// A typed read would otherwise start a second informer retaining every
+			// Secret payload alongside the metadata-only invalidation watch.
+			Cache:           &crclient.CacheOptions{DisableFor: []crclient.Object{&corev1.Secret{}}},
 			FieldOwner:      utils.FieldOwnerController,
 			FieldValidation: metav1.FieldValidationWarn,
 		},
@@ -107,6 +123,16 @@ func InformerSyncCheck(cache CacheSyncer) func(req *http.Request) error {
 	return func(req *http.Request) error {
 		if !cache.WaitForCacheSync(req.Context()) {
 			return fmt.Errorf("informer cache not synced")
+		}
+		return nil
+	}
+}
+
+func auditConfigCheck(svc *audit.Service) healthz.Checker {
+	return func(_ *http.Request) error {
+		// A failed reload can retain a working pipeline. Check the service, not CR status.
+		if svc == nil || svc.ConfigurationState() == audit.ConfigurationUnavailable {
+			return fmt.Errorf("audit configuration unavailable")
 		}
 		return nil
 	}
@@ -159,7 +185,7 @@ func Setup(
 	disableEmail bool,
 	debugSessionOptions DebugSessionOptions,
 	escalationManager *escalation.EscalationManager,
-	enableControllers bool,
+	enableControllers, enableAPI bool,
 	log *zap.SugaredLogger,
 	artifactReconcilers ...*artifactcontroller.Reconciler,
 ) error {
@@ -363,8 +389,12 @@ func Setup(
 			}
 			log.Infow("Successfully registered DebugSessionArtifact reconciler")
 		}
+	} else {
+		log.Infow("Reconcilers disabled via --enable-controllers=false")
+	}
 
-		// Register AuditConfig Reconciler with controller-runtime manager
+	// Each serving process owns its audit queues and must follow the hub configuration.
+	if plan.registerReconcilers || enableAPI {
 		log.Debugw("Setting up AuditConfig reconciler")
 		auditConfigReconciler := config.NewAuditConfigReconciler(
 			mgr.GetClient(),
@@ -403,8 +433,12 @@ func Setup(
 			auditConfigReconciler.SetControllerNamespace(auditService.ControllerNamespace())
 		}
 
-		// Set up sink health provider to report circuit breaker status
-		if auditService != nil {
+		if !plan.registerReconcilers {
+			auditConfigReconciler.SetReadOnly()
+			if err := mgr.AddReadyzCheck("audit-config", auditConfigCheck(auditService)); err != nil {
+				return fmt.Errorf("register API audit readiness check: %w", err)
+			}
+		} else if auditService != nil {
 			auditConfigReconciler.SetSinkHealthProvider(func() []config.SinkHealthInfo {
 				sinkHealth := auditService.GetSinkHealth()
 				result := make([]config.SinkHealthInfo, len(sinkHealth))
@@ -437,8 +471,6 @@ func Setup(
 			return fmt.Errorf("failed to setup AuditConfig reconciler with manager: %w", err)
 		}
 		log.Infow("Successfully registered AuditConfig reconciler", "resyncPeriod", "10m")
-	} else {
-		log.Infow("Reconcilers disabled via --enable-controllers=false")
 	}
 
 	// Note: Leadership election is NOT handled by the manager at this level.

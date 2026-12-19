@@ -12,6 +12,263 @@ The `ClusterConfig` custom resource enables the breakglass hub cluster to manage
 - Perform authorization checks (Subject Access Reviews)
 - Validate breakglass session permissions
 
+## Cluster scale and memory
+
+The base Deployment requests 256 MiB and limits each controller container to
+512 MiB. The development overlay uses 512 MiB and 1 GiB respectively. These
+are scheduling and enforcement settings, not a guarantee of fleet capacity.
+
+Controller and API replicas watch ClusterConfigs and Secret metadata, even
+on API/SAR replicas with `--enable-controllers=false`. Keep hub `list` and
+`watch` permissions for both resources and `get` for credential reads.
+Handler registration errors stop startup rather than serving stale aliases.
+Secret updates invalidate clients on rotation and deletion. First
+observations also invalidate tracked clients: a direct read may have loaded
+an earlier revision while the watch was disconnected. It drops
+annotations (which may contain last-applied data) and managed fields from
+the watch cache, not from the Secret stored by Kubernetes. It reads
+Secret contents directly from the hub API when needed rather than keeping
+all hub payloads in memory. This trades more API reads on cache misses and
+readiness checks for less memory. A kubeconfig readiness sweep issues one
+Secret GET per valid reference. For 900 kubeconfig clusters at the default
+10-minute interval that is 900 GETs per sweep (1.5/s averaged over the
+interval, not a rate limit) per active checker, separate from provider reads.
+Leader election limits this to one checker; without it each controller
+replica runs the sweep.
+
+With `--webhook-cert-generation=true`, the certificate rotator runs a
+separate typed Secret watch. Its namespace and `metadata.name` selector
+limit that cache to the serving certificate Secret. This does not narrow
+the reconciler's metadata watch or change the hub permissions it needs.
+
+OIDC costs depend on the flow. For example, validating a client Secret
+and a pinned CA Secret and reading both again for a successful OIDC
+preflight takes four GETs per cluster (3,600 per 900-cluster sweep, or
+6/s on average). Token refresh, fallback and rotation can add more.
+Privileged kubeconfig operations build one client after input validation,
+not a disposable client before it. They still compare provider and live
+input versions and check the inputs again after construction. A forced
+rebuild waits for another read of the same target instead of treating it
+as a credential rotation. Secret and ClusterConfig changes still interrupt
+in-flight reads.
+
+Concurrent kubeconfig misses for one target share a pending read. The
+provider releases its lock for the Secret GET so unrelated warm lookups
+can proceed. It tracks one count per referenced Secret, not its payload.
+Unrelated updates need one map lookup for kubeconfig tracking; relevant
+updates still scan registry dependencies. An invalidated in-flight read
+fails rather than publishing stale credentials. OIDC preflight and client
+construction still take the provider lock.
+
+Bare cluster names use the `metadata.name` index across namespaces. A
+namespaced cache hit alone does not prove uniqueness. A duplicate name
+invalidates the bare alias when the informer observes it; explicit
+`namespace/name` lookups remain available. Clientset lookups have one
+retry in total if invalidation races with the Secret read or client
+construction. They discard the stale result and resolve the current config
+again. A second race fails the request. Direct REST config reads and
+privileged operations do not use this retry.
+
+The **Cluster scale** GitHub Actions workflow runs for backend (including
+`internal/` provider validation), CRD, build and profiling changes.
+On pull requests, the measured head is GitHub's test merge, not the branch
+tip. CI uses its first parent as the baseline and checks its second parent
+against the PR tip. GitHub's PR payload can name an older base. The reporter
+checks the measured baseline against the live `main` ref before commenting.
+This keeps unrelated `main` changes on both sides when the branch is behind.
+Manual runs measure the selected revision against the default branch.
+CI builds the head first and compares both revisions on the same runner
+using the same workload. When the workload differs, CI
+first compiles the original base package and tests so a broken baseline
+cannot be mistaken for an incompatible workload. If the base lacks the
+reconciler package or cannot compile the copied workload, CI still profiles the head
+three times and records the skipped comparison in the summary. It leaves
+any existing PR comment unchanged. Head failures and unrelated baseline
+build errors still fail CI.
+
+Three waves add 300 ClusterConfigs each (1-500 per wave
+on manual dispatch), each with a synthetic kubeconfig and an unrelated 256 KiB
+Secret. The real reconciler manager cache and client provider resolve all
+targets after each wave against a disposable envtest hub. Before profiling,
+CI checks a Secret with a last-applied annotation and managed fields at
+initial informer sync and after a watch update. The metadata cache must
+drop both fields while preserving the live UID and resource version.
+Each revision
+waits for its registered ClusterConfig and Secret informers to observe the
+last objects in the wave before starting lookups. The lookup loop makes no
+spoke requests. Both revisions also start the real certificate manager in
+the same namespace as the wave Secrets. The profile includes certificate
+generation and CA injection, then one leaf renewal after the last wave so
+the independent watch must catch up. The fixture projects the generated
+files in a temporary directory in place of a kubelet. The fixture generator,
+API server and etcd run in separate processes excluded from the measurements.
+Peak process RSS is not container memory or a full deployment sizing test.
+The `cluster-profiles` artifact contains CPU and heap profiles, allocation
+and retained-memory summaries and per-wave measurements for seven days.
+
+CI reports the median of three runs for each revision. Peak RSS and live
+heap are measured at the end of wave three, after GC; allocated bytes and CPU
+time are cumulative since cache sync. The workflow also measures total wall
+time and direct hub Secret GET attempts during the three serial lookup loops
+(300 + 600 + 900 = 1,800 lookups by default). Those two counters exclude
+fixture setup, readiness polls and list/watch traffic. The test uses a
+loopback hub with client QPS 200 and burst 400; remote latency and production
+throttling can make direct reads slower.
+
+After the profiles close, each trial logs the GET count and time for 100
+warm Keycloak approver configuration loads. For pod-security override
+group checks, the webhook reloads credentials even on a membership cache
+hit. Warm reads run in parallel. Cold loads run under the publication lock.
+If a warm read sees different credentials or overlaps a resolver replacement
+or eviction, the webhook reloads under that lock. This prevents a delayed
+read from undoing a rollback even when the cached resolver never changed.
+Failed reads still fail closed, but do not evict a resolver another request
+successfully revalidated or replaced while the failed read was in progress.
+Each distinct Keycloak provider reached
+per decision adds one direct Secret GET; explicit user matches need none
+if they short-circuit before group resolution. At 20 such single-provider
+decisions/s that is 20 GETs/s in steady state. A change or race can add one GET per lookup.
+This preserves rotation and deletion checks. The timing excludes external
+Keycloak calls, mutex queueing and other authorization work.
+
+### Authorization request latency
+
+After the wave profiles and isolated configuration loads, CI sends Kubernetes
+SubjectAccessReviews (SARs) through the registered Gin authorization route.
+It seeds one approved session per target plus one Keycloak-backed session
+on the first target. It measures 100 requests per single-target case:
+a warm approved session, no-session denial,
+an approved session after evicting the target client before each request,
+and a session with a Keycloak group-based override approval at one and four
+workers. Two further passes send one allow request per cluster each with
+up to 16 concurrent workers, exercising initial RBAC capability detection
+and then reuse. A 1,800-request no-session burst targets one cluster with
+16 workers. It reuses one user/cluster pair: concurrent misses share a
+session LIST and a negative result suppresses live retries for one second.
+Six more fleet passes measure no session across distinct targets, an approved
+session without the requested permission and two namespaced DenyPolicy
+rejections, each with auditing disabled and enabled. Two mixed passes use
+the main HTTP server middleware with
+32 workers and one simulated API server address per active cluster. On up to
+400 targets, each sees five users (one approved), five Kubernetes service
+account identities and one operator approved only on another target. These
+are SAR subjects, not accounts provisioned in an external identity service.
+The first pass uses the fixture's 200 QPS / 400 burst hub reader. The second
+reuses the warm spoke clients but starts a fresh session manager with the
+default controller-runtime live hub reader budget (QPS `-1`, no client-side
+throttle). CI requires zero kubeconfig Secret GETs during the repeat fleet,
+same-key burst and both mixed passes. Default: 16 scenarios, 18,300 timed
+decisions per trial, 109,800 per paired comparison.
+Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
+fleet pass and the burst. They exclude warmup and the inter-batch wait.
+All targets have individual ClusterConfigs and Secrets but point to the same
+disposable loopback API server, not 900 independent network endpoints.
+The handler performs real Kubernetes RBAC probes and live session and cluster
+checks. A loopback TLS fixture serves Keycloak; membership is warmed before
+timing, but resolver locking and credential reads are included. Most requests
+get the `default` namespace. The RBAC denial requests `kube-system` instead
+and verifies a negative session SAR, not a skipped or failed probe. The
+policy denials request a ConfigMap (namespace name pattern) and a Service
+(`kubernetes.io/metadata.name` selector) in `default`. None measures pod exec.
+CI runs the selector first so both revisions build namespace clients before
+the pattern pass, rather than moving that cost into the selector measurement.
+
+The production audit service is attached to both handlers throughout. CI
+loads no enabled AuditConfigs except when replaying the two policy passes
+with an asynchronous log sink. That sink accepts only `access.denied.policy`
+events matching the `default` namespace label. CI verifies one JSON log write
+per denial after filtering, discards the bytes and waits for the last writes
+outside the timed window. This measures enrichment and enqueueing, not disk,
+Kafka or webhook delivery latency.
+
+The webhook caches a shared HTTP transport and [rate budget](#client-configuration)
+per canonical target. It builds an authorization/v1 and core/v1 client pair
+on first use of each name form (bare or namespace-qualified), not per caller.
+A general clientset can coexist with those clients. All expire with the
+underlying REST configuration. Readiness updates refresh the ClusterConfig without
+resetting clients, including when first resolving a bare name after a
+qualified lookup. After a token wait, the webhook checks the original name
+as well as the client. An observed duplicate blocks a queued bare-name
+request, but a qualified request for the same target can still proceed.
+A functional probe, session SAR, pod GET or namespace
+GET can retry that operation once with fresh credentials while the request
+is active and the ClusterConfig UID, generation and spec are unchanged.
+Earlier successful session probes are not repeated. Functional probes set
+impersonation headers on individual requests, not on the cached client.
+The UID-bearing capability check stays separate but shares the same budget.
+A superseded version or UID probe cannot publish a verdict for a replacement. Neither
+authorization decisions nor namespace labels are cached across requests.
+For a single granted group the same successful probe also identifies the
+session; combined grants still require individual checks for attribution.
+The webhook still probes RBAC with no granted groups. It skips the second
+REST configuration lookup when there are no session SARs to perform.
+DenyPolicy evaluation reads namespace labels once per decision only if
+a matching rule needs a selector. Lookup errors still fail closed. Explicitly
+disabled auditing skips audit-only label reads. Enabled audit enrichment
+is independent (one more GET with a 500 ms timeout), as are the final
+live cluster and session checks. An unavailable audit configuration is not
+treated as intentionally disabled.
+
+CI rejects unexpected HTTP or authorization outcomes. It times the handler
+from dispatch through response generation, excluding request setup, response
+validation, cache eviction and inbound network/TLS. Each trial records
+nearest-rank p50 and p95 latency, elapsed batch time, process CPU and
+allocated bytes during the batch, hub Secret GET attempts,
+live session LIST attempts (excluding watches), client-go Namespace GETs
+and delivered audit events in the final wave's `authorization` object in
+`samples.json`. The summary and PR comment compare medians across three
+trials, not pooled percentiles. Namespace counts use client-go's request
+latency hook on SAR contexts, counting logical GETs, not transport retries. Batch
+throughput includes request setup, eviction, validation and client throttling.
+These are **burst rates**, not sustained capacity: the per-IP webhook
+limit is 1,000/s with a 5,000-request burst shared across both listeners,
+independent of the ordinary API limit. A separate 64-request concurrency
+limit applies across all sources per pod. When both listeners serve SARs,
+the main listener is capped at 56 to leave eight slots for the dedicated
+listener. The 32-worker tests below exercise the token buckets, not these
+ceilings. At 200 hub QPS with a fresh
+400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
+passes with at least 256 requests, CI also reports throughput and p50/p95
+for the first 256 completions. They can exhaust the initial budget when a
+decision requires multiple live reads.
+This subset excludes requests still in flight at that point. Full-pass
+p50 and p95 include client throttling: faster early completions can exhaust
+the burst earlier, putting more requests into the queue and increasing
+the median even as initial throughput improves. The
+process counters include profiling, background goroutines and the HTTP
+fixture, not the API server or etcd.
+Real network latency, API throttling and external identity-provider misses
+can change the result.
+
+Separately, one simulated API server sends 1,024 valid SARs across the two
+main-listener routes (256 allows, 768 denials). The head must serve all
+of them beyond the former 20/s, burst-50 ceiling; CI reports 429s separately
+on an older base. Three overload cases send 1,024 public configuration
+reads, 8,192 main-listener SARs (256 valid, 7,936 malformed) and 8,000
+malformed requests through the isolated webhook controller. Each must
+throttle within its token budget, serve a second source during throttling
+and recover for the original source within two seconds. These 18,240
+requests per trial, plus control probes, are outside the timed scenarios.
+The second RSS peak includes all phases through these bursts. CI also
+records the live heap after GC with the provider still reachable
+(`afterSARHeapBytes` and `heap-after-sar.pprof`). The increase over
+onboarding includes session, routing and metric state as well as clients.
+
+The separate **Cluster scale comment**
+workflow uses the default branch's reporting code to update one PR comment
+for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
+32 MiB manager allocations, 8 KiB allocated per SAR, 0.25 seconds of
+CPU or lookup time, 0.5 ms of SAR
+latency, 10 requests/s throughput, 50 Secret or Namespace GETs or 50 session LISTs.
+Thresholds use raw integer samples before display conversion or rounding.
+For a zero request-count baseline only the absolute threshold applies. Only a run
+matching both the current PR head and the measured base SHA can change
+the comment. It removes the
+comment when a new successful comparison is within those thresholds. Only
+flagged rows appear in the comment; the job summary includes all metrics.
+These are noise filters,
+not a statistical significance test or a merge gate.
+
 ## Lifecycle and Cleanup
 
 ### Finalizer-Based Session Cleanup
@@ -730,9 +987,19 @@ location: "eu-west-1"               # Region/location
 ### Client Configuration
 
 ```yaml
-qps: 100    # Maximum queries per second to target cluster
-burst: 200  # Maximum burst capacity for API calls
+qps: 100    # Example sustained client rate to this spoke
+burst: 200  # Example initial token capacity
 ```
+
+Set both fields together. A positive `qps` without `burst` fails client
+construction; `burst` alone keeps client-go's 5 QPS. With neither field
+set, the webhook uses 1,000 QPS and a burst of 5,000 for the shared
+authorization and core clients. A new probe no longer gets a fresh bucket.
+One decision can spend several tokens. Low explicit limits can therefore
+increase latency or exhaust the request deadline. General-purpose clients
+keep separate limits (client-go defaults of 5 QPS / 10 burst when unset).
+These fields do not configure inbound SARs or hub traffic, and do not
+enforce an aggregate cluster quota across replicas.
 
 ### Identity Provider Restrictions
 
@@ -770,8 +1037,10 @@ issuer-ineligible exact matches do not suppress a valid alias, and aliases from
 multiple issuers are rejected when the SAR does not provide an issuer.
 
 Webhook local-part compatibility accepts only a nonempty local part and domain
-separated by one `@`. Requesters already expressed as email addresses use exact
-identity matching and do not trigger the local-part alias lookup.
+separated by one `@`. Email addresses and Kubernetes service account identities
+(`system:serviceaccount:` prefix) use exact identity matching and do not
+trigger the local-part alias lookup. Service accounts still go through the
+normal session, issuer, RBAC and policy checks.
 
 Use `userIdentifierClaim` to specify any string-valued OIDC claim the spoke cluster uses. Common examples are:
 
@@ -1057,7 +1326,7 @@ current-context: webhook
 
 ### Cache invalidation and secret tracking
 
-- Breakglass registers controller-runtime informers for `ClusterConfig` objects and referenced kubeconfig Secrets. Any update/delete automatically invalidates cached metadata and REST configs, so you no longer need to restart the controller after editing kubeconfigs.
+- Breakglass registers controller-runtime informers for `ClusterConfig` objects and Secret metadata. Updates or deletions of referenced Secrets invalidate cached clients and REST configs, so you do not need to restart the controller after editing kubeconfigs.
 - Secrets referenced by one or more ClusterConfigs are tracked. When a Secret changes, all dependent clusters are refreshed immediately.
 - REST config secrets default to the `value` key; customize with `spec.kubeconfigSecretRef.key` when you store multiple kubeconfigs in one Secret.
 
@@ -1493,11 +1762,11 @@ If you notice slow API calls:
    kubectl get clusterconfig <name> -o jsonpath='{.spec.qps}'
    ```
 
-2. **Increase burst capacity if needed:**
+2. **Set both values based on measured outbound demand and spoke capacity:**
    ```yaml
    spec:
-     qps: 200    # Increase from default
-     burst: 400  # Increase from default
+     qps: 200
+     burst: 400
    ```
 
 3. **Monitor actual usage:**

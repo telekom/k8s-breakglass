@@ -48,7 +48,7 @@ func TestImpersonationRuleMatches_EmptyRuleDeniesEverything(t *testing.T) {
 
 	for _, act := range actions {
 		t.Run(act.Verb.Raw, func(t *testing.T) {
-			if !impersonationRuleMatches(empty, act) {
+			if got, err := impersonationRuleMatches(empty, act); err != nil || !got {
 				t.Errorf("empty rule did not match %q", act.Verb.Raw)
 			}
 		})
@@ -81,7 +81,7 @@ func TestImpersonationRuleMatches_ModeScoping(t *testing.T) {
 			rule := breakglassv1alpha1.ImpersonationDenyRule{Modes: tc.modes}
 			act := identityAction(tc.verb, "users", "jane")
 
-			if got := impersonationRuleMatches(rule, act); got != tc.wantMatch {
+			if got, err := impersonationRuleMatches(rule, act); err != nil || got != tc.wantMatch {
 				t.Errorf("match = %v, want %v", got, tc.wantMatch)
 			}
 		})
@@ -98,7 +98,7 @@ func TestImpersonationRuleMatches_LegacyFallbackEscapeHatch(t *testing.T) {
 	}
 	legacyCheck := identityAction("impersonate", "users", "jane")
 
-	if impersonationRuleMatches(constrainedOnly, legacyCheck) {
+	if got, err := impersonationRuleMatches(constrainedOnly, legacyCheck); err != nil || got {
 		t.Fatal("a constrained-only rule matched the legacy check; the test's premise is wrong")
 	}
 
@@ -106,7 +106,7 @@ func TestImpersonationRuleMatches_LegacyFallbackEscapeHatch(t *testing.T) {
 	withLegacy := constrainedOnly
 	withLegacy.Modes = append(append([]breakglassv1alpha1.ImpersonationMode{}, constrainedOnly.Modes...), "legacy")
 
-	if !impersonationRuleMatches(withLegacy, legacyCheck) {
+	if got, err := impersonationRuleMatches(withLegacy, legacyCheck); err != nil || !got {
 		t.Error("adding legacy to modes did not catch the legacy fallback check")
 	}
 }
@@ -133,7 +133,7 @@ func TestImpersonationRuleMatches_IdentityResourceScoping(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.resource, func(t *testing.T) {
 			act := identityAction("impersonate:user-info", tc.resource, "x")
-			if got := impersonationRuleMatches(rule, act); got != tc.wantMatch {
+			if got, err := impersonationRuleMatches(rule, act); err != nil || got != tc.wantMatch {
 				t.Errorf("match for resource %q = %v, want %v", tc.resource, got, tc.wantMatch)
 			}
 		})
@@ -161,7 +161,7 @@ func TestImpersonationRuleMatches_IdentityGlobs(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.identity, func(t *testing.T) {
 			act := identityAction("impersonate:user-info", "users", tc.identity)
-			if got := impersonationRuleMatches(rule, act); got != tc.wantMatch {
+			if got, err := impersonationRuleMatches(rule, act); err != nil || got != tc.wantMatch {
 				t.Errorf("match for identity %q = %v, want %v", tc.identity, got, tc.wantMatch)
 			}
 		})
@@ -182,14 +182,14 @@ func TestImpersonationRuleMatches_WildcardCollapseCannotBypass(t *testing.T) {
 	// The apiserver sends name="*" once the request names 4+ groups.
 	collapsed := identityAction("impersonate:user-info", "groups", "*")
 
-	if !impersonationRuleMatches(rule, collapsed) {
+	if got, err := impersonationRuleMatches(rule, collapsed); err != nil || !got {
 		t.Fatal("a wildcard-collapsed check bypassed a rule naming specific identities: " +
 			"requesting 4+ groups at once would evade the policy entirely")
 	}
 
 	// A concrete non-matching identity must still not match.
 	other := identityAction("impersonate:user-info", "groups", "devs")
-	if impersonationRuleMatches(rule, other) {
+	if got, err := impersonationRuleMatches(rule, other); err != nil || got {
 		t.Error("rule matched an identity it does not name")
 	}
 }
@@ -214,7 +214,7 @@ func TestImpersonationRuleMatches_ActionVerbScoping(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := impersonationRuleMatches(rule, tc.act); got != tc.wantMatch {
+			if got, err := impersonationRuleMatches(rule, tc.act); err != nil || got != tc.wantMatch {
 				t.Errorf("match = %v, want %v", got, tc.wantMatch)
 			}
 		})
@@ -226,7 +226,7 @@ func TestImpersonationRuleMatches_ActionVerbWildcard(t *testing.T) {
 
 	for _, verb := range []string{"get", "list", "create", "delete", "patch"} {
 		act := actionCheck("impersonate-on:user-info:"+verb, "pods", "")
-		if !impersonationRuleMatches(rule, act) {
+		if got, err := impersonationRuleMatches(rule, act); err != nil || !got {
 			t.Errorf("wildcard actionVerbs did not match %q", verb)
 		}
 	}
@@ -253,7 +253,7 @@ func TestImpersonationRuleMatches_TargetScoping(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := impersonationRuleMatches(rule, tc.act); got != tc.wantMatch {
+			if got, err := impersonationRuleMatches(rule, tc.act); err != nil || got != tc.wantMatch {
 				t.Errorf("match = %v, want %v", got, tc.wantMatch)
 			}
 		})
@@ -280,7 +280,7 @@ func TestImpersonationRuleMatches_ExtraKeys(t *testing.T) {
 		t.Run(tc.extraKey, func(t *testing.T) {
 			act := identityAction("impersonate:user-info", "userextras", "value")
 			act.ExtraKey = tc.extraKey
-			if got := impersonationRuleMatches(rule, act); got != tc.wantMatch {
+			if got, err := impersonationRuleMatches(rule, act); err != nil || got != tc.wantMatch {
 				t.Errorf("match for extraKey %q = %v, want %v", tc.extraKey, got, tc.wantMatch)
 			}
 		})
@@ -309,10 +309,54 @@ func TestImpersonationRuleMatches_ServiceAccountNamespaces(t *testing.T) {
 		t.Run(tc.namespace, func(t *testing.T) {
 			act := identityAction("impersonate:serviceaccount", "serviceaccounts", "sa")
 			act.IdentityNamespace = tc.namespace
-			if got := impersonationRuleMatches(rule, act); got != tc.wantMatch {
-				t.Errorf("match for namespace %q = %v, want %v", tc.namespace, got, tc.wantMatch)
+			if got, err := impersonationRuleMatches(rule, act); err != nil || got != tc.wantMatch {
+				t.Errorf("match for namespace %q = %v, %v; want %v, nil", tc.namespace, got, err, tc.wantMatch)
 			}
 		})
+	}
+}
+
+func TestImpersonationSelectorDistinguishesUnavailableAndUnlabeled(t *testing.T) {
+	rule := breakglassv1alpha1.ImpersonationDenyRule{
+		Namespaces: &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{
+			MatchExpressions: []breakglassv1alpha1.NamespaceSelectorRequirement{{
+				Key: "trusted", Operator: breakglassv1alpha1.NamespaceSelectorOpDoesNotExist,
+			}},
+		}}},
+	}
+	act := identityAction("impersonate:serviceaccount", "serviceaccounts", "worker")
+	act.IdentityNamespace = "team"
+	if _, err := impersonationRuleMatches(rule, act); err == nil {
+		t.Fatal("missing labels and no loader must fail evaluation")
+	}
+	act.LoadNamespaceLabels = func() (map[string]string, error) { return nil, nil }
+	if matched, err := impersonationRuleMatches(rule, act); err != nil || !matched {
+		t.Fatalf("unlabeled namespace must match DoesNotExist: %v, %v", matched, err)
+	}
+	act.NamespaceLabels = map[string]string{"trusted": "true"}
+	if matched, err := impersonationRuleMatches(rule, act); err != nil || matched {
+		t.Fatalf("existing labels must take precedence: %v, %v", matched, err)
+	}
+}
+
+func TestImpersonationNamespaceWildcardOnlyMatchesServiceAccountIdentities(t *testing.T) {
+	rule := breakglassv1alpha1.ImpersonationDenyRule{
+		Namespaces: &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"*"}},
+	}
+	user := identityAction("impersonate:user-info", "users", "target")
+	if matched, err := impersonationRuleMatches(rule, user); err != nil || matched {
+		t.Fatalf("wildcard matched a non-namespaced identity: %v, %v", matched, err)
+	}
+	sa := identityAction("impersonate", "serviceaccounts", "worker")
+	sa.IdentityNamespace = "prod"
+	if matched, err := impersonationRuleMatches(rule, sa); err != nil || !matched {
+		t.Fatalf("legacy service account did not match: %v, %v", matched, err)
+	}
+	rule.ActionVerbs = []string{"get"}
+	for _, act := range []ImpersonationAction{sa, actionCheck("impersonate-on:serviceaccount:get", "pods", "")} {
+		if matched, err := impersonationRuleMatches(rule, act); err != nil || matched {
+			t.Errorf("mixed rule matched %q: %v, %v", act.Verb.Raw, matched, err)
+		}
 	}
 }
 
@@ -321,7 +365,7 @@ func TestImpersonationRuleMatches_ServiceAccountNamespaces(t *testing.T) {
 func TestImpersonationRuleMatches_MalformedVerbOnlyMatchesBroadRules(t *testing.T) {
 	malformed := identityAction("impersonate:some-future-mode", "users", "jane")
 
-	if !impersonationRuleMatches(breakglassv1alpha1.ImpersonationDenyRule{}, malformed) {
+	if got, err := impersonationRuleMatches(breakglassv1alpha1.ImpersonationDenyRule{}, malformed); err != nil || !got {
 		t.Error("empty rule did not match a malformed verb")
 	}
 
@@ -332,7 +376,7 @@ func TestImpersonationRuleMatches_MalformedVerbOnlyMatchesBroadRules(t *testing.
 		{ActionVerbs: []string{"list"}},
 	}
 	for i, rule := range narrow {
-		if impersonationRuleMatches(rule, malformed) {
+		if got, err := impersonationRuleMatches(rule, malformed); err != nil || got {
 			t.Errorf("narrow rule %d matched a malformed verb; its attributes are not trustworthy", i)
 		}
 	}
@@ -414,7 +458,7 @@ func TestImpersonationRuleMatches_ExactFieldsAndIdentityWildcard(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := impersonationRuleMatches(tc.rule, tc.act); got != tc.want {
+			if got, err := impersonationRuleMatches(tc.rule, tc.act); err != nil || got != tc.want {
 				t.Errorf("impersonationRuleMatches() = %v, want %v", got, tc.want)
 			}
 		})

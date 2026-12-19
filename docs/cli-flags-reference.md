@@ -639,8 +639,10 @@ API and authorization webhook continue to use the shared cache.
 | **Example** | `--enable-controllers=false` |
 
 When **disabled**:
-- Kubernetes reconcilers do not run
-- Cache invalidation handlers, the ClusterConfig checker, and escalation status updater do not run
+- Controllers that write resource status do not run
+- The ClusterConfig checker and escalation status updater do not run
+- With `--enable-api=true`, ClusterConfig and Secret metadata watches still invalidate cached clients for the API and authorization webhook. Registration failure stops startup. With both API and controllers disabled, these handlers do not run.
+- API replicas also watch [AuditConfigs](./audit-config.md#reload-failures) read-only. The manager's `/readyz` fails if local audit configuration is unavailable, not when auditing is intentionally disabled.
 - Shared session-selection field indexes remain registered
 - Useful for API/webhook-only split deployments
 
@@ -788,6 +790,8 @@ When **enabled** (default):
 #### `--disable-session-rate-limit`
 
 Disable per-user rate limiting on session creation (`POST /api/breakglassSessions`).
+This does not change the [authorization webhook limit](./rate-limiting.md#sar-webhook-limiter)
+of 1,000 requests/s per source IP (burst 5,000) or any outbound Kubernetes client rate.
 
 | Property | Value |
 |----------|-------|

@@ -8,51 +8,37 @@ Breakglass implements multi-tier, in-process rate limiting using the [token buck
 
 Rate limiting operates at three tiers:
 
-1. **Global per-IP** — applied to all incoming requests as the first middleware layer
+1. **Global per-IP** — applied before authentication on the main listener except static assets and registered SAR POSTs
 2. **Authenticated per-user** — applied to both authentication-optional public endpoints and authentication-required API routes (e.g., escalation management), with separate limits for authenticated vs unauthenticated callers
 3. **SAR webhook per-IP** — applied to SubjectAccessReview endpoints used by spoke clusters
 
 ## Architecture
 
-```
-                                ┌─────────────────────────┐
-  Incoming Request ─────────►   │  Global Per-IP Limiter  │  20 req/s, burst 50
-                                │  (all non-static)       │
-                                └───────────┬─────────────┘
-                       ┌────────────────────┼──────────────────────┐
-                       │                    │                      │
-               ┌───────▼──────┐     ┌───────▼──────┐       ┌──────▼──────┐
-               │  Auth-Optional│     │  Auth-Required│       │  SAR        │
-               │  Endpoints   │     │  API Routes   │       │  Authorize  │
-               │  /api/config │     │  /api/sessions│       │  Webhook    │
-               └───────┬──────┘     └───────┬──────┘       └──────┬──────┘
-                       │                    │                     │
-               ┌───────▼──────┐     ┌───────▼──────┐       ┌──────▼──────┐
-               │  Authenticated│     │  Authenticated│       │  SAR Limiter│
-               │  Limiter      │     │  Limiter      │       │  1000 req/s │
-               │  10/s or 50/s │     │  50/s         │       │  burst 5000 │
-               └──────────────┘     └──────────────┘       └─────────────┘
-
-  Static Assets (/assets/, /favicon) bypass all rate limiters entirely.
+```text
+Main listener
+  Static assets                         -> no API limiter
+  Other API requests                    -> 20/s per IP -> endpoint-specific limits
+  Registered SAR POSTs                  --+
+Dedicated webhook listener                +-> 1,000 SARs/s per IP -> 64 in flight per pod
+  Registered SAR POSTs                  --+
 ```
 
 ### Dual-Layer Behavior
 
-All non-static requests pass through the **global per-IP limiter** (20 req/s, burst 50) applied at the Gin engine level. Tier-specific limiters are applied on top:
+Ordinary API requests must pass both the **global per-IP limiter** (20 req/s, burst 50) and any endpoint-specific limit:
 
 - **Auth-optional endpoints** (e.g., `/api/config`, `/api/identity-provider`): Global limiter → Authenticated limiter (10 req/s unauthenticated, 50 req/s authenticated)
 - **Auth-required API routes** (e.g., `/api/sessions`): Global limiter → Authenticated limiter (50 req/s per user)
-- **SAR webhook** (`/api/breakglass/webhook/authorize/:cluster_name`): Global limiter → SAR limiter (1000 req/s, burst 5000)
 
-Both layers must allow the request. The global limiter acts as a coarse per-IP filter; the tier-specific limiter provides finer-grained control.
-
-> **Important:** Under the default configuration, SAR webhook traffic is constrained to 20 req/s per source IP by the global limiter, even though the SAR-specific limiter allows 1000 req/s. If your spoke clusters generate higher SAR volumes from a single API server IP, consider increasing the global limiter rate or excluding the webhook paths from the global limiter.
+SAR POSTs use the SAR token bucket and a separate concurrency limit, not the ordinary API budget.
+The exception matches the registered method and Gin route template, not a URL prefix.
+Other methods, lookalike paths and the disabled-on-main 404 routes retain the global limit.
 
 ## Rate Limit Tiers
 
 ### Global Per-IP Limiter
 
-Applied as Gin middleware to **all** incoming requests except static assets.
+Applied as Gin middleware on the main listener.
 
 | Parameter | Value |
 |-----------|-------|
@@ -61,7 +47,7 @@ Applied as Gin middleware to **all** incoming requests except static assets.
 | Tracking Key | `ClientIP()` |
 | Cleanup Interval | 60 seconds |
 | Entry MaxAge | 5 minutes |
-| Excluded Paths | `/assets/`, `/favicon` |
+| Excluded Paths | `/assets/`, `/favicon` prefixes and the two registered SAR POST routes below |
 
 **Source:** `ratelimit.DefaultAPIConfig()`
 
@@ -103,7 +89,12 @@ Applied to the SubjectAccessReview authorization webhook endpoint. This endpoint
 - `/api/breakglass/webhook/authorize/:cluster_name` (canonical)
 - `/breakglass/webhook/authorize/:cluster_name` (legacy)
 
-This endpoint receives high-volume requests from the Kubernetes API server on spoke clusters.
+Both POST routes on both listeners share one bucket per client IP within
+the same process. The cluster name does not partition this bucket. Invalid
+bodies and requests rejected by the dedicated listener's cluster identity
+check also spend tokens. Each replica starts with independent buckets.
+See [Performance and autoscaling](./performance.md#understand-overload)
+for outbound client budgets, shared source IPs and scaling limits.
 
 | Parameter | Value |
 |-----------|-------|
@@ -114,6 +105,22 @@ This endpoint receives high-volume requests from the Kubernetes API server on sp
 | Entry MaxAge | 5 minutes |
 
 **Source:** `ratelimit.DefaultSARConfig()`
+
+Each webhook controller also admits **64 concurrent SARs total** across
+both listeners, both aliases, all clusters and all IPs. A slot covers the
+body read (up to 1 MiB) and the whole authorization call.
+
+When both listeners serve SARs, the two main aliases together can use at
+most **56 slots**, leaving eight reserved for the dedicated listener.
+Main traffic cannot borrow idle reserved slots. The dedicated listener
+can use all 64 when available. If only one listener serves SARs, it gets
+all 64. The reservation does not split the per-IP token bucket.
+
+At either concurrency limit the handler returns `429 Too Many Requests` without queuing or reading
+the body, even for an IP with tokens remaining. This request still spends a
+token. The error message is `Too many concurrent SubjectAccessReviews, please
+try again later`. HTTP/1 connections are closed on this rejection so a slow
+upload cannot delay the response.
 
 ## Response Format
 
@@ -156,13 +163,14 @@ Each rate limiter runs a background goroutine that periodically cleans up stale 
 
 - **Cleanup interval:** Every 60 seconds, the limiter scans all tracked entries
 - **Eviction policy:** Entries not accessed within `MaxAge` (5 or 10 minutes depending on tier) are removed
-- **Shutdown:** `Server.Close()` stops all cleanup goroutines via the `Stop()` method
+- **Shutdown:** `Server.Close()` stops the main server's public and authenticated limiters. The webhook controller owns its SAR limiter for the process lifetime.
 
 Memory usage is proportional to the number of unique IPs/users that have made requests within the MaxAge window. For typical deployments, this is negligible.
 
 ## Client IP Detection
 
-Rate limiting uses Gin's `ClientIP()` function to identify clients:
+Rate limiting uses Gin's `ClientIP()` function to identify clients. The
+dedicated webhook listener always uses the direct peer. On the main listener:
 
 - **Without `trustedProxies`** configured: Uses the direct TCP connection IP. This is secure but may rate-limit your ingress controller/proxy instead of individual clients.
 - **With `trustedProxies`** configured: Parses `X-Forwarded-For` headers from trusted proxies to determine the real client IP.
@@ -225,6 +233,8 @@ See [Security Best Practices](./security-best-practices.md#rate-limiting) for co
 
 3. **Automated tooling:** Scripts or CI/CD pipelines making rapid API calls. Consider adding delays between requests or authenticating for higher limits.
 
+4. **Concurrent SARs:** Slow uploads or a delayed hub or spoke can exhaust the main listener's 56 slots in dual-listener mode or the pod's 64 slots. Compare listener 429s, live-read latency and traffic distribution across replicas. A different IP does not bypass the concurrency limit.
+
 ### Verifying rate limiter behavior
 
 ```bash
@@ -232,7 +242,7 @@ See [Security Best Practices](./security-best-practices.md#rate-limiting) for co
 for i in $(seq 1 60); do
   curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080/api/config
 done | sort | uniq -c
-# Expected: ~50 200s followed by 429s
+# With a full bucket: 20 unauthenticated successes plus up to 10/s of refill, then 429s
 
 # Check logs for rate limiting (if using structured logging)
 kubectl logs -n breakglass-system -l app=breakglass | grep -i "rate"
@@ -240,10 +250,9 @@ kubectl logs -n breakglass-system -l app=breakglass | grep -i "rate"
 
 ### Memory usage concerns
 
-The rate limiter tracks one entry per unique IP (or user). With the default 5-minute MaxAge and 60-second cleanup:
-
-- 1,000 unique IPs → ~50 KB memory overhead
-- 10,000 unique IPs → ~500 KB memory overhead
-- Entries are automatically evicted after 5 minutes of inactivity
+Each active IP or user adds one entry per applicable limiter per pod.
+At 400 source IPs across three replicas, all IPs reaching all replicas
+can create 1,200 SAR buckets. Idle IP entries expire after five minutes
+and are removed on the next minute's cleanup pass.
 
 For extremely high-traffic deployments, prefer ingress-level rate limiting to reduce the number of requests reaching the application.

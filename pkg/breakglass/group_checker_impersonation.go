@@ -11,11 +11,11 @@ import (
 
 	"go.uber.org/zap"
 	authorizationv1 "k8s.io/api/authorization/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
@@ -68,7 +68,14 @@ func CanGroupsDoConstrained(
 	clustername string,
 	cc *breakglassv1alpha1.ClusterConfig,
 ) (bool, error) {
-	if rc == nil {
+	return CanGroupsDoWithClients(ctx, &cluster.WebhookClients{Config: rc}, groups, sar, clustername, cc)
+}
+
+// CanGroupsDoWithClients probes the spoke with a request-local identity on a shared client.
+func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients, groups []string,
+	sar authorizationv1.SubjectAccessReview, clustername string, cc *breakglassv1alpha1.ClusterConfig,
+) (bool, error) {
+	if clients == nil || clients.Config == nil {
 		return false, errors.New("rest config is nil")
 	}
 
@@ -76,10 +83,31 @@ func CanGroupsDoConstrained(
 	if err != nil {
 		return false, err
 	}
+	auth := clients.Authorization
+	if auth == nil {
+		auth, err = cluster.NewAuthorizationClient(clients.Config)
+		if err != nil {
+			return false, fmt.Errorf("failed to create client: %w", err)
+		}
+	}
 
 	impCfg := clusterConstrainedImpersonation(cc)
-	capability := resolveProbeCapability(clustername, impCfg)
 	probeMode := probeModeFor(impCfg)
+	var capability impersonation.Capability
+	if err := clients.WhileCurrent(clustername, cc, func() {
+		capability = resolveProbeCapability(clustername, impCfg)
+		setCapabilityMetric(clustername, capability.Support)
+	}); err != nil {
+		return false, err
+	}
+	publish := func(result impersonation.Capability) error {
+		return clients.WhileCurrent(clustername, cc, func() {
+			if result.Support != impersonation.SupportUnknown {
+				probeCapabilities.Set(clustername, result)
+			}
+			setCapabilityMetric(clustername, result.Support)
+		})
+	}
 
 	// Capability that is neither configured nor cached is DETECTED here, using a
 	// probe the retained legacy grant provably cannot authorize. Inferring support
@@ -87,18 +115,21 @@ func CanGroupsDoConstrained(
 	// headers, so a constrained and a legacy request are byte-identical on the wire,
 	// and the legacy fallback authorizes both. See detectProbeCapability.
 	if capability.Support == impersonation.SupportUnknown && probeMode.IsConstrained() {
-		capability = detectProbeCapability(ctx, rc, clustername)
-	}
-	setCapabilityMetric(clustername, capability.Support)
-
-	identity := impersonation.Identity{
-		UserName: AuthCheckerUsername,
-		Groups:   groups,
+		capability, err = detectProbeCapability(ctx, clients.Config, clustername)
+		if err != nil {
+			return false, err
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := publish(capability); err != nil {
+			return false, err
+		}
 	}
 
 	// Try the constrained path when the spoke is known or believed to support it.
 	if capability.UsesConstrained() && probeMode.IsConstrained() {
-		allowed, attemptErr := runProbe(ctx, rc, identity, probeMode, capability, ssarSpec)
+		allowed, attemptErr := runProbe(ctx, auth.RESTClient(), groups, probeMode, capability, ssarSpec)
 		switch {
 		case attemptErr == nil:
 			// Deliberately does NOT record SupportYes. Success here is not evidence
@@ -111,13 +142,14 @@ func CanGroupsDoConstrained(
 			// would work — e.g. the gate was turned off, or the RBAC was removed,
 			// since the capability record was written. Downgrade the spoke and serve
 			// the request over legacy.
-			probeCapabilities.Set(clustername, impersonation.Capability{
+			if err := publish(impersonation.Capability{
 				Support:       impersonation.SupportNo,
 				Mode:          impersonation.ModeLegacy,
 				DetectedVia:   "probe-denied",
 				ServerVersion: capability.ServerVersion,
-			})
-			setCapabilityMetric(clustername, impersonation.SupportNo)
+			}); err != nil {
+				return false, err
+			}
 			metrics.ImpersonationDowngrades.WithLabelValues(clustername, string(probeMode)).Inc()
 			zap.S().Infow(
 				"Constrained impersonation refused by spoke; falling back to legacy impersonation "+
@@ -133,14 +165,14 @@ func CanGroupsDoConstrained(
 	}
 
 	// Legacy path: the blanket impersonation breakglass has always used.
-	return runProbe(ctx, rc, identity, impersonation.ModeLegacy, capability, ssarSpec)
+	return runProbe(ctx, auth.RESTClient(), groups, impersonation.ModeLegacy, capability, ssarSpec)
 }
 
 // runProbe performs one impersonated SelfSubjectAccessReview attempt.
 func runProbe(
 	ctx context.Context,
-	rc *rest.Config,
-	identity impersonation.Identity,
+	client rest.Interface,
+	groups []string,
 	mode impersonation.Mode,
 	capability impersonation.Capability,
 	ssarSpec authorizationv1.SelfSubjectAccessReviewSpec,
@@ -152,21 +184,18 @@ func runProbe(
 		buildCapability.Support = impersonation.SupportYes
 	}
 
-	built, err := impersonation.Build(identity, mode, buildCapability)
+	built, err := impersonation.Build(impersonation.Identity{UserName: AuthCheckerUsername, Groups: groups}, mode, buildCapability)
 	if err != nil {
 		return false, fmt.Errorf("failed to build impersonation config for mode %q: %w", mode, err)
 	}
 
-	cfg := rest.CopyConfig(rc)
-	cfg.Impersonate = built.Config
-
-	client, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return false, fmt.Errorf("failed to create client: %w", err)
-	}
-
-	resp, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(
-		ctx, &authorizationv1.SelfSubjectAccessReview{Spec: ssarSpec}, metav1.CreateOptions{})
+	// Only this functional probe carries groups. Keep the UID-bearing capability
+	// probe and non-impersonated session SARs independent of these headers.
+	var resp authorizationv1.SelfSubjectAccessReview
+	err = client.Post().UseProtobufAsDefault().Resource("selfsubjectaccessreviews").
+		SetHeader(transport.ImpersonateUserHeader, built.Config.UserName).
+		SetHeader(transport.ImpersonateGroupHeader, built.Config.Groups...).
+		Body(&authorizationv1.SelfSubjectAccessReview{Spec: ssarSpec}).Do(ctx).Into(&resp)
 	if err != nil {
 		return false, err
 	}

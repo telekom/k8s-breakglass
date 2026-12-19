@@ -6,16 +6,18 @@ package breakglass
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 )
 
@@ -44,8 +46,8 @@ func capabilityDetectionSpec() authorizationv1.SelfSubjectAccessReviewSpec {
 	}
 }
 
-// detectProbeCapability determines, and caches, whether a spoke can really do
-// constrained impersonation.
+// detectProbeCapability determines whether a spoke can really do constrained
+// impersonation. The caller publishes only if the spoke generation is current.
 //
 // # Why the obvious probe does not work
 //
@@ -103,16 +105,17 @@ func capabilityDetectionSpec() authorizationv1.SelfSubjectAccessReviewSpec {
 // retiring a legacy grant requires an explicit manual verification and an operator
 // assertion, and never keys off the gauge alone.
 //
-// A transient failure is never allowed to pin a spoke: an unreadable version or an
-// error that is not a clean authorization denial yields an UNCACHED
-// SupportUnknown, so the next request tries again. Unknown still attempts the
-// constrained path and falls back, i.e. exactly today's behaviour.
+// A transient failure of the UID probe yields an uncached SupportUnknown.
+// An unreadable server version instead selects the conservative legacy mode.
 func detectProbeCapability(
 	ctx context.Context,
 	rc *rest.Config,
 	clustername string,
-) impersonation.Capability {
-	serverVersion, hint := probeVersionHint(rc)
+) (impersonation.Capability, error) {
+	serverVersion, hint, err := probeVersionHint(ctx, rc)
+	if err != nil {
+		return impersonation.Capability{}, err
+	}
 
 	// Signal 1: a spoke whose release predates the feature is settled without a
 	// probe. An unparseable or unreadable version deliberately lands here too, via
@@ -124,12 +127,11 @@ func detectProbeCapability(
 			DetectedVia:   "version-floor",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		zap.S().Infow(
 			"Spoke cannot support constrained impersonation; using legacy impersonation. "+
 				"This is expected below Kubernetes 1.35 and whenever the spoke's version cannot be read.",
 			"cluster", clustername, "serverVersion", serverVersion)
-		return entry
+		return entry, nil
 	}
 
 	// Signal 2: the discriminating probe. Only a genuinely functioning constrained
@@ -143,10 +145,9 @@ func detectProbeCapability(
 			DetectedVia:   "capability-probe",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		zap.S().Infow("Constrained impersonation confirmed on spoke",
 			"cluster", clustername, "serverVersion", serverVersion)
-		return entry
+		return entry, nil
 
 	case err == nil && !allowed:
 		// The impersonation itself was authorized, but the SelfSubjectAccessReview
@@ -158,8 +159,10 @@ func detectProbeCapability(
 			DetectedVia:   "capability-probe",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
-		return entry
+		return entry, nil
+
+	case errors.Is(err, remoteclient.ErrSuperseded):
+		return impersonation.Capability{}, err
 
 	case isAuthorizationDenial(err):
 		entry := impersonation.Capability{
@@ -168,13 +171,12 @@ func detectProbeCapability(
 			DetectedVia:   "capability-probe-denied",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		zap.S().Infow(
 			"Constrained impersonation is not usable on this spoke; using legacy impersonation. "+
 				"Expected when the ConstrainedImpersonation feature gate is disabled, or before "+
 				"config/rbac/impersonate_constrained_role.yaml has been applied to the spoke.",
 			"cluster", clustername, "serverVersion", serverVersion, "error", err.Error())
-		return entry
+		return entry, nil
 
 	default:
 		// Not a clean denial: a network blip, a 500, a timeout. Deliberately NOT
@@ -187,7 +189,7 @@ func detectProbeCapability(
 			Support:       impersonation.SupportUnknown,
 			DetectedVia:   "detection-inconclusive",
 			ServerVersion: serverVersion,
-		}
+		}, nil
 	}
 }
 
@@ -200,12 +202,12 @@ func runCapabilityProbe(ctx context.Context, rc *rest.Config) (bool, error) {
 		UID:      AuthCheckerProbeUID,
 	}
 
-	client, err := kubernetes.NewForConfig(cfg)
+	client, err := cluster.NewAuthorizationClient(cfg)
 	if err != nil {
 		return false, fmt.Errorf("failed to create capability probe client: %w", err)
 	}
 
-	resp, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(
+	resp, err := client.SelfSubjectAccessReviews().Create(
 		ctx,
 		&authorizationv1.SelfSubjectAccessReview{Spec: capabilityDetectionSpec()},
 		metav1.CreateOptions{})
@@ -219,16 +221,22 @@ func runCapabilityProbe(ctx context.Context, rc *rest.Config) (bool, error) {
 // hint. A version that cannot be read yields SupportNo, matching VersionHint's
 // documented "assume unsupported" contract: the spoke then keeps the legacy
 // behaviour it already has.
-func probeVersionHint(rc *rest.Config) (string, impersonation.Support) {
+func probeVersionHint(ctx context.Context, rc *rest.Config) (string, impersonation.Support, error) {
 	dc, err := discovery.NewDiscoveryClientForConfig(rc)
 	if err != nil {
-		return "", impersonation.SupportNo
+		return "", impersonation.SupportNo, nil
 	}
-	version, err := dc.ServerVersion()
-	if err != nil || version == nil {
-		return "", impersonation.SupportNo
+	version, err := dc.ServerVersionWithContext(ctx)
+	if err != nil {
+		if errors.Is(err, remoteclient.ErrSuperseded) {
+			return "", impersonation.SupportUnknown, err
+		}
+		return "", impersonation.SupportNo, nil
 	}
-	return version.GitVersion, impersonation.VersionHint(version.Major, version.Minor)
+	if version == nil {
+		return "", impersonation.SupportNo, nil
+	}
+	return version.GitVersion, impersonation.VersionHint(version.Major, version.Minor), nil
 }
 
 // isAuthorizationDenial reports whether err is a clean authorization refusal, as

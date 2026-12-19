@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"go.uber.org/zap/zaptest"
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +28,7 @@ func TestExtractClusterConfigReturnsNilForUnknownTypes(t *testing.T) {
 }
 
 func TestExtractSecretHandlesDeletedFinalState(t *testing.T) {
-	sec := &corev1.Secret{}
+	sec := &v1.PartialObjectMetadata{}
 	wrapped := clientcache.DeletedFinalStateUnknown{Obj: sec}
 
 	assert.Same(t, sec, extractSecret(wrapped))
@@ -35,6 +36,19 @@ func TestExtractSecretHandlesDeletedFinalState(t *testing.T) {
 
 func TestExtractSecretReturnsNilForUnknownTypes(t *testing.T) {
 	assert.Nil(t, extractSecret(v1.Now()))
+}
+
+func TestSecretFirstObservationAfterDirectRead(t *testing.T) {
+	provider, secret := registryTestProvider(t, mustBuildKubeconfigYAML("https://old.example"))
+	before, err := provider.GetRESTConfig(t.Context(), "target")
+	require.NoError(t, err)
+	require.Equal(t, "https://old.example", before.Host)
+	secret.Data["value"] = mustBuildKubeconfigYAML("https://new.example")
+	require.NoError(t, provider.k8s.Update(t.Context(), secret))
+	secretInvalidationHandler(provider, nil).OnAdd(&v1.PartialObjectMetadata{ObjectMeta: secret.ObjectMeta}, false)
+	after, err := provider.GetRESTConfig(t.Context(), "target")
+	require.NoError(t, err)
+	require.Equal(t, "https://new.example", after.Host)
 }
 
 func TestExtractClusterConfig_DirectObject(t *testing.T) {
@@ -58,7 +72,7 @@ func TestExtractClusterConfig_DeletedFinalStateUnknown_WrongType(t *testing.T) {
 }
 
 func TestExtractSecret_DirectObject(t *testing.T) {
-	sec := &corev1.Secret{
+	sec := &v1.PartialObjectMetadata{
 		ObjectMeta: v1.ObjectMeta{
 			Name:      "test-secret",
 			Namespace: "default",

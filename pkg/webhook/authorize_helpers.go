@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -84,6 +84,7 @@ type authorizeState struct {
 	// impersonationWarnedLegacy records that the spoke's legacyFallback policy is
 	// Warn and this request used the legacy path.
 	impersonationWarnedLegacy bool
+	loadPolicyLabels          func() (map[string]string, error)
 
 	// Decision state (filled progressively)
 	allowed                bool
@@ -169,10 +170,7 @@ func (wc *WebhookController) parseSARRequest(c *gin.Context) (*authorizeState, b
 		c.Status(http.StatusUnprocessableEntity)
 		return nil, false
 	}
-	// restore body for potential downstream reads (not strictly needed here)
-	c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-	// Log raw request body at debug (truncate to 8KB to avoid huge logs)
+	// Don't restore the body: Gin pools contexts and no later phase needs the raw bytes.
 	s.reqLog = system.GetReqLogger(c, wc.log)
 	s.reqLog = system.EnrichReqLoggerWithAuth(c, s.reqLog)
 	s.reqLog.Debugw("SubjectAccessReview request received", "bodySize", len(bodyBytes))
@@ -424,30 +422,17 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 		PodSecurityOverrideApproved: podSecurityOverrideApproved,
 	}
 
-	// Fetch namespace labels for DenyPolicy SelectorTerms evaluation
-	if act.Namespace != "" {
-		nsLabels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, act.Namespace)
-		if err != nil {
-			s.reqLog.Debugw("Failed to fetch namespace labels for DenyPolicy evaluation",
-				"error", err.Error(), "namespace", act.Namespace)
-			actions := make([]policy.Action, 0, len(s.sessions)+1)
-			actions = append(actions, act)
-			for _, sess := range s.sessions {
-				sessionAct := act
-				sessionAct.Session = sess.Name
-				actions = append(actions, sessionAct)
+	// All policy phases of this SAR refer to the same namespace.
+	loadLabels := s.loadPolicyLabels
+	if loadLabels == nil && act.Namespace != "" {
+		loadLabels = sync.OnceValues(func() (map[string]string, error) {
+			labels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, ra.Namespace)
+			if err != nil {
+				s.reqLog.Debugw("Failed to fetch namespace labels for DenyPolicy evaluation",
+					"error", err.Error(), "namespace", ra.Namespace)
 			}
-			needsLabels, checkErr := wc.denyEval.RequiresNamespaceLabels(s.ctx, actions...)
-			if checkErr != nil {
-				return wc.denyPolicyEvaluationFailure(c, s, act, "namespace-label-check", checkErr)
-			}
-			if needsLabels {
-				return wc.denyPolicyEvaluationFailure(c, s, act, "namespace-labels", err)
-			}
-			// NamespaceLabels will be nil; pattern-only namespace rules remain evaluable.
-		} else {
-			act.NamespaceLabels = nsLabels
-		}
+			return labels, err
+		})
 	}
 
 	// Fetch pod spec for exec/attach/portforward requests to enable security evaluation
@@ -465,7 +450,7 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 	}
 
 	// Global deny-policy evaluation
-	if denied, pol, podSecResult, derr := wc.denyEval.MatchWithDetails(s.ctx, act); derr != nil {
+	if denied, pol, podSecResult, derr := wc.denyEval.MatchWithNamespaceLabels(s.ctx, act, loadLabels); derr != nil {
 		s.reqLog.With("error", derr.Error(), "action", act).Error("deny evaluation error")
 		return wc.denyPolicyEvaluationFailure(c, s, act, "global", derr)
 	} else {
@@ -514,7 +499,7 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 	// Session-scoped deny-policy evaluation
 	for _, sess := range s.sessions {
 		act.Session = sess.Name
-		if denied, pol, podSecResult, derr := wc.denyEval.MatchWithDetails(s.ctx, act); derr != nil {
+		if denied, pol, podSecResult, derr := wc.denyEval.MatchWithNamespaceLabels(s.ctx, act, loadLabels); derr != nil {
 			s.reqLog.With("error", derr.Error(), "session", sess.Name, "action", act).
 				Error("deny evaluation error for session")
 			return wc.denyPolicyEvaluationFailure(c, s, act, "session", derr)
@@ -624,30 +609,41 @@ func (wc *WebhookController) buildDenyPolicyReason(s *authorizeState, pol string
 func (wc *WebhookController) performRBACCheck(c *gin.Context, s *authorizeState) bool {
 	// Perform standard RBAC check against target cluster (not hub) using its kubeconfig
 	s.phases.StartPhase() // Start rbac_check phase
-	var can bool
-	var rbacErr error
+	var clients *cluster.WebhookClients
 	var rbacConfig *rest.Config
+	var rerr error
 	// Log input to RBAC check for easier debugging
 	s.reqLog.Debugw("Invoking RBAC canDoFn",
 		"groupCount", len(s.groups), "resourceAttributes", s.sar.Spec.ResourceAttributes,
 		"cluster", s.clusterName)
 
 	if wc.ccProvider != nil {
-		if rc, rerr := wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName); rerr == nil {
-			rbacConfig = rc
-			can, rbacErr = wc.canDoFn(s.ctx, rc, s.groups, s.sar, s.clusterName)
+		if wc.canDoFn != nil {
+			rbacConfig, rerr = wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName)
 		} else {
+			clients, rerr = wc.ccProvider.GetWebhookClients(s.ctx, s.clusterName)
+		}
+		if rerr != nil && !errors.Is(rerr, cluster.ErrWebhookClientBuild) {
 			// downgrade to info; this will commonly happen if RBAC does not yet allow clusterconfig get
 			s.reqLog.With("error", rerr).Info(
 				"Failed to get REST config for standard RBAC check; using legacy fallback")
 			// Record that session SAR checks will be skipped because we couldn't load REST config
 			s.sessionSARSkipErr = rerr
-			// Still invoke injected canDoFn with nil to allow tests to control behavior
-			can, rbacErr = wc.canDoFn(s.ctx, nil, s.groups, s.sar, s.clusterName)
 		}
-	} else {
-		can, rbacErr = wc.canDoFn(s.ctx, nil, s.groups, s.sar, s.clusterName)
 	}
+	check := func(groups []string) (bool, error) {
+		if wc.canDoFn != nil {
+			return wc.canDoFn(s.ctx, rbacConfig, groups, s.sar, s.clusterName)
+		}
+		if errors.Is(rerr, cluster.ErrWebhookClientBuild) {
+			return false, rerr
+		}
+		return cluster.DoWebhookRequest(s.ctx, s.clusterName, clients, func(current *cluster.WebhookClients) (bool, error) {
+			clients = current
+			return breakglass.CanGroupsDoWithClients(s.ctx, current, groups, s.sar, s.clusterName, s.clusterCfg)
+		})
+	}
+	can, rbacErr := check(s.groups)
 	s.phases.EndPhase(PhaseRBAC) // End rbac_check phase
 
 	if rbacErr != nil {
@@ -692,15 +688,18 @@ func (wc *WebhookController) performRBACCheck(c *gin.Context, s *authorizeState)
 				if session.Spec.GrantedGroup == "" {
 					continue
 				}
-				individual, individualErr := wc.canDoFn(s.ctx, rbacConfig, []string{session.Spec.GrantedGroup}, s.sar, s.clusterName)
-				if individualErr == nil && individual {
-					candidate := sessionAuthorizationCandidate{
-						namespace: session.Namespace, name: session.Name, uid: string(session.UID),
-						user: session.Spec.User, cluster: session.Spec.Cluster, grantedGroup: session.Spec.GrantedGroup,
-						identityProviderName: session.Spec.IdentityProviderName,
+				// A successful probe with exactly this group already proves attribution.
+				if len(s.groups) != 1 || s.groups[0] != session.Spec.GrantedGroup {
+					individual, individualErr := check([]string{session.Spec.GrantedGroup})
+					if individualErr != nil || !individual {
+						continue
 					}
-					s.allowedSessions = append(s.allowedSessions, candidate)
 				}
+				s.allowedSessions = append(s.allowedSessions, sessionAuthorizationCandidate{
+					namespace: session.Namespace, name: session.Name, uid: string(session.UID),
+					user: session.Spec.User, cluster: session.Spec.Cluster, grantedGroup: session.Spec.GrantedGroup,
+					identityProviderName: session.Spec.IdentityProviderName,
+				})
 			}
 			if len(s.allowedSessions) > 0 {
 				s.allowedSession = &s.allowedSessions[0]
@@ -723,14 +722,14 @@ func (wc *WebhookController) resolveSessionAuthorization(c *gin.Context, s *auth
 	// Session SAR checks: attempt authorization impersonating each granted group via admin kubeconfig.
 	// This handles both resource and non-resource attributes.
 	s.phases.StartPhase() // Start session_sars phase
-	if wc.ccProvider != nil && (s.sar.Spec.ResourceAttributes != nil || s.sar.Spec.NonResourceAttributes != nil) {
-		if rc, err := wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName); err != nil {
+	if len(s.sessions) > 0 && wc.ccProvider != nil && (s.sar.Spec.ResourceAttributes != nil || s.sar.Spec.NonResourceAttributes != nil) {
+		if clients, err := wc.ccProvider.GetWebhookClients(s.ctx, s.clusterName); err != nil {
 			s.reqLog.With("error", err.Error()).Warn(
 				"Unable to load target cluster rest.Config for SAR; skipping session SAR checks")
 			// mark that we skipped session SAR checks for diagnostics
 			s.sessionSARSkipErr = err
 		} else if allowedSession, grp, sesName, impersonated, candidates := wc.authorizeViaSessionsWithCandidates(
-			s.ctx, rc, s.sessions, s.sar, s.clusterName, s.reqLog); allowedSession {
+			s.ctx, clients, s.clusterCfg, s.sessions, s.sar, s.clusterName, s.reqLog); allowedSession {
 			s.reqLog.With("sessionGroup", system.RedactGroupName(grp), "session", sesName, "impersonationGroup", system.RedactGroupName(impersonated)).
 				Debug("Authorized via breakglass session group on target cluster")
 			s.allowed = true

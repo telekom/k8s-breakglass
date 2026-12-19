@@ -1,0 +1,121 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+name: Cluster scale
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'api/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'pkg/**'
+      - 'config/crd/**'
+      - 'go.*'
+      - 'Makefile'
+      - 'versions.env'
+      - 'hack/tools/setup-envtest/**'
+      - 'hack/cluster-scale*'
+      - '.github/workflows/cluster-scale*.yml'
+  workflow_dispatch:
+    inputs:
+      clusters:
+        description: Clusters per wave (1-500)
+        default: '300'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cluster-scale-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLUSTERS_PER_WAVE: ${{ inputs.clusters || '300' }}
+      GOMAXPROCS: '4'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Resolve the test merge parents
+        if: github.event_name == 'pull_request'
+        id: merge
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          base=$(git rev-parse HEAD^1)
+          echo "Comparing test merge $GITHUB_SHA against $base with PR head $PR_HEAD"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.merge.outputs.base || github.event.repository.default_branch }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: node --test hack/cluster-scale.test.cjs
+      - name: Build head and check baseline compatibility
+        shell: bash
+        run: |
+          mkdir profiles
+          git -C baseline rev-parse HEAD > profiles/base-sha
+          make setup-envtest
+          version=$(sed -n 's/^ENVTEST_K8S_VERSION=//p' versions.env)
+          assets=$(bin/setup-envtest use "$version" --bin-dir "$PWD/bin" -p path)
+          echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
+          go test -c -o "$RUNNER_TEMP/head.test" ./pkg/reconciler
+          bash hack/cluster-scale-build.sh
+      - name: Profile three cumulative waves in fresh processes
+        run: |
+          revisions=(base head)
+          if [[ -f profiles/base-incompatible ]]; then revisions=(head); fi
+          for trial in 1 2 3; do
+            for rev in "${revisions[@]}"; do
+              src="$PWD"
+              if [[ $rev == base ]]; then src="$PWD/baseline"; fi
+              out="$PWD/profiles/$rev/$trial"
+              mkdir -p "$out"
+              (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" CLUSTER_SCALE_REVISION="$rev" \
+                "$RUNNER_TEMP/$rev.test" -test.run '^TestClusterWaves$' -test.v \
+                -test.timeout 5m) | tee "$RUNNER_TEMP/trial.log"
+              echo "### Overload checks: $rev trial $trial" >> "$GITHUB_STEP_SUMMARY"
+              grep -E '^(.*Busy API server:|.*Overload ).*HTTP 429' "$RUNNER_TEMP/trial.log" >> "$GITHUB_STEP_SUMMARY"
+              test -s "$out/samples.json"
+              go tool pprof -top -nodecount=12 "$out/cpu.pprof" | tee "$out/cpu.txt"
+              for profile in "$out"/sar-*.pprof; do
+                go tool pprof -top -cum -nodecount=30 "$profile" > "${profile%.pprof}.txt"
+              done
+              for metric in inuse_space alloc_space; do
+                go tool pprof -top -nodecount=12 "-$metric" "$out/heap.pprof" | tee "$out/$metric.txt"
+              done
+              go tool pprof -top -cum -nodecount=30 -inuse_space "$out/heap-after-sar.pprof" > "$out/heap-after-sar.txt"
+            done
+          done
+        shell: bash
+      - run: node hack/cluster-scale.cjs profiles | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cluster-samples
+          path: |
+            profiles/base-sha
+            profiles/base-incompatible
+            profiles/*/*/samples.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cluster-profiles
+          path: profiles/
+          retention-days: 7
