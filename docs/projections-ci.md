@@ -75,7 +75,13 @@ default-branch comparison described below.
    The renderer checks the repository, run, attempt, event, revision, IDs,
    paths and SHA-256 digests. For PRs it independently checks both merge
    parents, the revision pair and definition identity of each comparison.
-   Missing or invalid comparisons fail the check. It passes only saved JSON to `projections
+   A base definition can still point at a file renamed or removed in the PR.
+   For explicit per-item errors in a valid native batch, CI warns and the
+   affected row says **Diff unavailable**. The current view, JSON and other
+   diffs remain available. Diagnostics stay in `projections-diffs`. Missing
+   results, invalid documents, command failures without a valid error batch,
+   and failures of current extraction or enforcement still fail the check.
+   It passes only saved JSON to `projections
    show --from ... --html` outside the checkout without `--trust`. No HTML
    from the extractor is published.
 2. CI opens each viewer's compressed payload, compares it with the original
@@ -147,9 +153,10 @@ After a non-cancelled `Projections` workflow run completes, the
    head with no new comparison treats the older comparison as absent so
    warnings and failures still post (and recovery removes) the standalone
    fallback comment without overwriting the older comparison.
-   Without a completed comparison, the PR base must still be current,
-   except when the current head's `base=missing` comment can link to its
-   verified preview, which names the exact first parent.
+   When the comparison is missing or still waiting for a baseline, the
+   structural results belong to the tested merge, even if `main` advanced
+   or Pages is delayed. Enrichment rechecks the live PR head before writing
+   and never appends results to a comparison with a different concrete base.
    It appends rule IDs, outcomes, selection counts and a link to the full
    summary, never arbitrary diagnostics. It links the complete Pages preview
    only for successful internal runs whose manifest on both `gh-pages`

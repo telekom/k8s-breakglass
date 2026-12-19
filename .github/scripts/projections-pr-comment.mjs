@@ -115,17 +115,16 @@ async function enrich(client, run, server, expectedNumber) {
   let state = shownState(comparison?.body);
   if (comparison && state?.head !== head) {
     // Leave the older comparison intact, but let this head report new findings.
-    if (!isCurrentPull(await client.request(`/pulls/${number}`))) return;
     comparison = undefined;
     state = undefined;
   }
-  const expectedBase = state && state.base !== 'missing' ? state.base : (await client.request('/git/ref/heads/main')).object.sha;
+  // Only a concrete comparison pins a base. The rules describe this run's merge, not the latest main.
+  if (state && state.base !== 'missing' && state.base !== base) return;
   const pages = comparison || issues ? await catalogueLink(client, run, number, files.get(artifactManifest)) : '';
-  // A verified preview names its own merge parent even if main advanced without a push baseline.
-  if (expectedBase !== base && !(state?.base === 'missing' && pages)) return;
+  if (!isCurrentPull(await client.request(`/pulls/${number}`))) return;
   if (comparison || issues) {
     const current = comparison ?? fallback;
-    const original = comparison?.body.split(marker)[0] ?? `${standalone}\n### Projections for \`${head.slice(0, 8)}\``;
+    const original = comparison?.body.split(marker)[0] ?? `${standalone}\n### Projections for \`${head.slice(0, 8)}\` (merge \`${revision.slice(0, 8)}\`)`;
     const link = `[Structural rules](${server}/${client.repository}/actions/runs/${run.id})`;
     const links = [link, pages].filter(Boolean).join(' · ');
     let body = lines.length || pages ? `${original}${marker}#### ${links}\n\n${lines.join('\n')}`.trimEnd() : original;

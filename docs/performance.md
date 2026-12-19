@@ -142,6 +142,9 @@ pattern or one for a label selector when auditing is explicitly disabled.
 With auditing enabled, add one independent live GET for audit filtering
 (500 ms timeout). At 100 selector denials/s that is 200 Namespace GETs/s.
 Startup or a failed configuration reload is not proof that auditing is disabled.
+With `--enable-controllers=false`, API-only replicas do not reconcile
+AuditConfigs. The service stays unavailable: budget the extra policy-denial
+read even though these replicas do not have a delivery pipeline.
 
 Credential or target invalidation and privileged rebuilds start a new client
 budget. Bare and namespace-qualified names get separate typed clients on

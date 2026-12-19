@@ -72,15 +72,21 @@ export function renderSite(files, expected, cli, out, batch) {
   const { number, revision, repository, run, parent } = expected;
   const comparisons = new Map();
   if (number) {
-    if (!parent || batch?.format !== 'projections.batch' || batch.version !== 0 || batch.operation !== 'compare' || batch.failed !== 0) {
-      throw new Error('Expected successful comparisons against the merge parent');
+    if (!parent || batch?.format !== 'projections.batch' || batch.version !== 0 || batch.operation !== 'compare' ||
+        !Array.isArray(batch.results) || batch.failed !== batch.results.filter(item => item.status === 'error').length) {
+      throw new Error('Invalid first-parent comparison batch');
     }
     for (const item of batch.results) {
       if (comparisons.has(item.id)) throw new Error('Duplicate comparison');
+      if (item.status === 'error' && (item.definition?.id !== item.id || !Array.isArray(item.diagnostics) ||
+          !item.diagnostics.length || item.comparison || item.extraction)) {
+        throw new Error('Invalid comparison failure');
+      }
       comparisons.set(item.id, item);
     }
     for (const { id, path } of entries) {
       const item = comparisons.get(id);
+      if (item?.status === 'error') continue;
       checkComparison(item, JSON.parse(docs.get(path)), parent, revision);
       if (item.status === 'changed') place(docs, `comparisons/${id}.json`, Buffer.from(JSON.stringify(item.comparison)));
     }
@@ -99,6 +105,7 @@ export function renderSite(files, expected, cli, out, batch) {
     render(path, view);
     const item = comparisons.get(id);
     let change = item?.status === 'head-only' ? 'New' : 'Unchanged';
+    if (item?.status === 'error') change = 'Diff unavailable';
     if (item?.status === 'changed') {
       render(`comparisons/${id}.json`, `${id}.compare.html`);
       change = `<a href="${id}.compare.html">Diff</a> (${item.review.reviewable}) &middot; <a href="comparisons/${id}.json">Diff JSON</a>`;

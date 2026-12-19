@@ -65,8 +65,15 @@ jobs:
           ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
         run: |
           set -euo pipefail
+          status=0
           "$PROJECTIONS_CLI" compare --all --definition base --artifact "$ARTIFACT_DIR" \
-            --trust HEAD^1..HEAD --output "$RUNNER_TEMP/comparisons.json"
+            --trust HEAD^1..HEAD --output "$RUNNER_TEMP/comparisons.json" || status=$?
+          if (( status != 0 )); then
+            # A base definition can still target a file the PR renamed.
+            (( status == 1 )) || exit "$status"
+            jq -e '.format == "projections.batch" and .failed > 0' "$RUNNER_TEMP/comparisons.json" >/dev/null
+            echo "::warning::Some first-parent diffs are unavailable. See the projections-diffs artifact for diagnostics."
+          fi
           jq -r '.results[] | [.id, .status, .review.reviewable] | @tsv' "$RUNNER_TEMP/comparisons.json"
       - name: Save native PR comparisons for the isolated renderer
         if: github.event_name == 'pull_request'

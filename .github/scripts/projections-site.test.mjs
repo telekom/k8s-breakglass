@@ -19,8 +19,8 @@ const entries = manifest.projections.filter(p => p.status === 'extracted');
 const batch = manifest.subject.number && readComparisons(process.env.COMPARISON_DIR);
 const links = html => [...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
 
-function viewer(href) {
-  const html = readFileSync(join(site, href), 'utf8');
+function viewer(href, root = site) {
+  const html = readFileSync(join(root, href), 'utf8');
   const payload = JSON.parse(html.match(/<script type="application\/json" id="projections-export">([^<]+)<\/script>/)[1]);
   return JSON.parse(gunzipSync(Buffer.from(payload.document, 'base64')));
 }
@@ -58,7 +58,7 @@ test('only real changes get interactive diffs and JSON for the actual first pare
     const html = `${id}.compare.html`;
     const path = `comparisons/${id}.json`;
     if (item.status !== 'changed') {
-      assert.ok(row.includes(item.status === 'head-only' ? 'New' : 'Unchanged'), id);
+      assert.ok(row.includes({ 'head-only': 'New', unchanged: 'Unchanged', error: 'Diff unavailable' }[item.status]), id);
       assert.ok(!hrefs.includes(html) && !hrefs.includes(path), id);
       continue;
     }
@@ -76,16 +76,38 @@ test('only real changes get interactive diffs and JSON for the actual first pare
   assert.deepEqual(diffs, expected);
 });
 
-test('reject an unrelated merge parent or missing comparison before rendering', { skip: !batch?.results.some(r => r.comparison) }, () => {
-  const item = batch.results.find(r => r.comparison);
-  const entry = entries.find(e => e.id === item.id);
+test('a recorded base extraction failure preserves the current viewer, not a false unchanged result', { skip: !batch }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'partial-diff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = entries[0];
+  const files = new Map([[artifactManifest, Buffer.from(JSON.stringify({ ...manifest, projections: [entry] }))]]);
+  for (const ref of [entry, entry.verification].filter(Boolean)) files.set(ref.path, readFileSync(join(site, ref.path)));
+  const expected = { ...manifest.subject, repository: process.env.GITHUB_REPOSITORY, run: manifest.run.id,
+    attempt: manifest.run.attempt, parent: execFileSync('git', ['rev-parse', 'HEAD^1'], { encoding: 'utf8' }).trim() };
+  const error = { id: entry.id, status: 'error', definition: { id: entry.id }, diagnostics: [{ message: '<untrusted>' }] };
+  const partial = { ...batch, failed: 1, results: [error] };
+  assert.throws(() => renderSite(files, expected, null, null, { ...partial, failed: 0 }), /Invalid first-parent/);
+  assert.throws(() => renderSite(files, expected, null, null,
+    { ...partial, results: [{ ...error, diagnostics: [] }] }), /Invalid comparison failure/);
+  const output = join(dir, 'site');
+  renderSite(files, expected, process.env.PROJECTIONS_CLI, output, partial);
+  const html = readFileSync(join(output, 'index.html'), 'utf8');
+  assert.match(html, /Diff unavailable/);
+  assert.doesNotMatch(html, /Unchanged|<untrusted>|\.compare\.html|comparisons\//);
+  assert.ok(links(html).includes(entry.path));
+  assert.deepEqual(viewer(links(html).find(h => h.endsWith('.html')), output), JSON.parse(files.get(entry.path)));
+});
+
+const paired = batch?.results.find(r => r.comparison && entries.some(e => e.id === r.id));
+test('reject an unrelated merge parent or missing comparison before rendering', { skip: !paired }, () => {
+  const entry = entries.find(e => e.id === paired.id);
   const files = new Map([[artifactManifest, Buffer.from(JSON.stringify({ ...manifest, projections: [entry] }))]]);
   for (const ref of [entry, entry.verification].filter(Boolean)) files.set(ref.path, readFileSync(join(site, ref.path)));
   const expected = { ...manifest.subject, repository: process.env.GITHUB_REPOSITORY, run: manifest.run.id,
     attempt: manifest.run.attempt, parent: manifest.subject.revision };
   assert.throws(() => renderSite(files, expected, null, null, batch), /mismatched comparison/);
-  expected.parent = item.comparison.before.provenance.revision.commit;
-  assert.throws(() => renderSite(files, expected, null, null, { ...batch, results: [] }), /Missing/);
+  expected.parent = paired.comparison.before.provenance.revision.commit;
+  assert.throws(() => renderSite(files, expected, null, null, { ...batch, failed: 0, results: [] }), /Missing/);
 });
 
 test('reject an unrelated run, a changed document or a substituted path before rendering', () => {

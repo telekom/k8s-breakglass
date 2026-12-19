@@ -40,7 +40,7 @@ function fixture(t) {
     async request(route, options) {
       if (route.startsWith('/pulls?')) return [pull];
       if (route === '/pulls/5') return pull;
-      if (route === '/git/ref/heads/main') return { object: { sha: base } };
+      if (route === '/git/ref/heads/main') return { object: { sha: pull.base.sha } };
       if (route === `/commits/${'c'.repeat(40)}`) return { parents: [{ sha: base }, { sha: head }] };
       if (route === '/actions/runs/42') return run;
       writes.push([options.method, route, options.body && JSON.parse(options.body).body]);
@@ -86,11 +86,13 @@ test('base push enriches only the compared fork PR and preserves upstream images
   assert.equal(writes.length, 2);
 });
 
-test('warn without a diff posts once, then recovery removes the fallback', async t => {
-  const { comments, writes, save, execute } = fixture(t);
+test('warn without a diff survives main advancing and recovery removes the fallback', async t => {
+  const { comments, writes, save, execute, pull } = fixture(t);
+  pull.base.sha = 'd'.repeat(40);
   save('warn');
   await execute();
   assert.deepEqual(writes[0].slice(0, 2), ['POST', '/issues/5/comments']);
+  assert.match(writes[0][2], /merge `cccccccc`/);
   comments.push({ user: bot, id: 4, body: writes[0][2] });
   await execute();
   save();
@@ -234,12 +236,16 @@ test('link only the successful same-repository preview for the exact published e
   assert.ok(writes.at(-1)[2].includes('[All projections, diffs and JSON](https://org.github.io/project/pr/5/)'));
   assert.match(writes.at(-1)[2], /`api-only`: \*\*pass\*\*/);
   comments[0].body = comparison.replace(base, 'missing');
-  const request = client.request;
-  client.request = (route, options) => route === '/git/ref/heads/main' ? { object: { sha: 'd'.repeat(40) } } : request(route, options);
+  pull.base.sha = 'd'.repeat(40);
   await execute(internal);
   assert.equal(writes.length, 8);
   assert.ok(writes.at(-1)[2].startsWith(comments[0].body));
   assert.match(writes.at(-1)[2], /github\.io/);
+  live = undefined;
+  await execute(internal);
+  assert.equal(writes.length, 9);
+  assert.match(writes.at(-1)[2], /`api-only`: \*\*pass\*\*/);
+  assert.doesNotMatch(writes.at(-1)[2], /github\.io/);
 });
 
 test('do not reuse future or invalid extractions, or stale ones in failed reruns', async t => {
