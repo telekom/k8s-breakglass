@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 468 | 348 | 375 | 272 | 0 | 0 | 0 |
+| controller | 468 | 349 | 375 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -452,7 +452,9 @@ concatenated message.
 | debug | `Scheme initialized with CRDs` | `types` | main.go |
 | info | `Audit service shut down successfully` |  | main.go |
 | info | `Breakglass controller shutdown complete` |  | main.go |
-| info | `Cache invalidation handlers disabled via --enable-controllers=false` |  | main.go |
+| info | `CRD admission webhook manager disabled via --enable-webhooks=false` |  | main.go |
+| info | `CRD admission webhook manager enabled via --enable-webhooks=true` |  | main.go |
+| info | `Cache invalidation handlers disabled` | `enable_api`, `enable_controllers` | main.go |
 | info | `Cleanup routine started` |  | main.go |
 | info | `Configuration loaded (redacted)` | `configPath`, `enableAPI`, `enableCleanup`, `enableFrontend`, `enableWebhooks`, `frontendBaseURL`, `trustedProxies` | main.go |
 | info | `Creating leader election lease` | `id`†, `namespace`† | main.go |
@@ -465,8 +467,6 @@ concatenated message.
 | info | `Received shutdown signal, initiating graceful shutdown` |  | main.go |
 | info | `Starting breakglass controller` | `version` | main.go |
 | info | `Waiting for all goroutines to finish` |  | main.go |
-| info | `Webhooks disabled via --enable-webhooks flag` |  | main.go |
-| info | `Webhooks enabled via --enable-webhooks flag` |  | main.go |
 | info | `identity_provider_set_on_api_server` | `type` | main.go |
 | info | `using specified kubeconfig context` | `context` | main.go |
 | warn | `--debug is deprecated; use --log-level=debug and, for this output format, --log-format=console` |  | main.go |
@@ -1834,12 +1834,13 @@ concatenated message.
 | debug | `Setting up DenyPolicy reconciler` |  | reconciler.go |
 | debug | `Setting up IdentityProvider reconciler` |  | reconciler.go |
 | debug | `Setting up MailProvider reconciler` |  | reconciler.go |
+| info | `API-only replica: enabling read-only AuditConfig reconciliation` |  | reconciler.go |
 | info | `AuditConfigs reloaded (aggregated)` | `configs`, `totalSinks` | reconciler.go |
 | info | `Health check handlers registered` |  | reconciler.go |
 | info | `Initializing metrics certificate watcher using provided certificates` | `metrics-cert-key`, `metrics-cert-name`, `metrics-cert-path` | reconciler.go |
 | info | `MailProvider changed, reloading mail service` | `provider` | reconciler.go |
 | info | `No enabled AuditConfigs found - audit logging stopped` |  | reconciler.go |
-| info | `Reconcilers disabled via --enable-controllers=false` |  | reconciler.go |
+| info | `Reconcilers disabled` | `enable_api`, `enable_controllers` | reconciler.go |
 | info | `Starting controller-runtime reconciler manager (no leader election at manager level)` |  | reconciler.go |
 | info | `Successfully registered AuditConfig reconciler` | `resyncPeriod` | reconciler.go |
 | info | `Successfully registered BreakglassEscalation reconciler` | `resyncPeriod` | reconciler.go |

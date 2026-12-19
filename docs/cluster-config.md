@@ -19,8 +19,11 @@ The base Deployment requests 256 MiB and limits each controller container to
 are scheduling and enforcement settings, not a guarantee of fleet capacity.
 
 Controller and API replicas watch ClusterConfigs and Secret metadata, even
-on API/SAR replicas with `--enable-controllers=false`. Keep hub `list` and
-`watch` permissions for both resources and `get` for credential reads.
+on API/SAR replicas with `--enable-controllers=false`. Startup reports
+invalidation disabled only when both `enable_api` and `enable_controllers`
+are false. Disabling the CRD admission webhook manager does not disable SARs.
+Keep hub `list` and `watch` permissions for both resources and `get` for
+credential reads.
 Handler registration errors stop startup rather than serving stale aliases.
 Secret updates invalidate clients on rotation and deletion. First
 observations also invalidate tracked clients: a direct read may have loaded

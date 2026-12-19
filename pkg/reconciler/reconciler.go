@@ -384,8 +384,10 @@ func Setup(
 			}
 			log.Infow("Successfully registered DebugSessionArtifact reconciler")
 		}
+	} else if enableAPI {
+		log.Infow("API-only replica: enabling read-only AuditConfig reconciliation")
 	} else {
-		log.Infow("Reconcilers disabled via --enable-controllers=false")
+		log.Infow("Reconcilers disabled", "enable_api", enableAPI, "enable_controllers", enableControllers)
 	}
 
 	// Each serving process owns its audit queues and must follow the hub configuration.

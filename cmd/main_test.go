@@ -19,6 +19,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/config"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -93,7 +94,13 @@ func TestAPIOnlyInvalidatesWarmClusterAlias(t *testing.T) {
 
 	mgr.informers.Error = errors.New("watch unavailable")
 	require.ErrorIs(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log), mgr.informers.Error)
-	require.NoError(t, registerClusterCacheHandlers(ctx, &cli.Config{EnableFrontend: true}, mgr, provider, log))
+	require.ErrorIs(t, registerClusterCacheHandlers(ctx, &cli.Config{EnableControllers: true}, mgr, provider, log), mgr.informers.Error)
+
+	core, logs := observer.New(zap.InfoLevel)
+	require.NoError(t, registerClusterCacheHandlers(ctx, &cli.Config{EnableFrontend: true}, mgr, provider, zap.New(core).Sugar()))
+	entries := logs.All()
+	require.Len(t, entries, 1)
+	require.Subset(t, entries[0].ContextMap(), map[string]any{"enable_api": false, "enable_controllers": false})
 }
 
 func TestResolveStringConfig(t *testing.T) {

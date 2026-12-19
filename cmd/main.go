@@ -388,10 +388,9 @@ func run() error {
 		artifactReconciler: svcs.artifactReconciler,
 	})
 
-	// Optionally setup webhooks if enabled (webhooks are optional, reconcilers are not)
 	certMgrErr := make(chan error, 1) // buffered so non-blocking send in startCertManagerIfNeeded is reliable
 	if cliConfig.EnableWebhooks {
-		log.Infow("Webhooks enabled via --enable-webhooks flag")
+		log.Infow("CRD admission webhook manager enabled via --enable-webhooks=true")
 		certsReady := startCertManagerIfNeeded(managerCtx, restConfig, &wg, errCh, certMgrErr, leaderElectedCh,
 			cliConfig, scheme, log)
 		if cliConfig.Webhook.CertGeneration {
@@ -408,7 +407,7 @@ func run() error {
 			}
 		}()
 	} else {
-		log.Infow("Webhooks disabled via --enable-webhooks flag")
+		log.Infow("CRD admission webhook manager disabled via --enable-webhooks=false")
 	}
 
 	// Start HTTP server if either frontend or API is enabled
@@ -711,7 +710,7 @@ type backgroundDeps struct {
 // API-only replicas serve SARs and must invalidate cached bare names and credentials too.
 func registerClusterCacheHandlers(ctx context.Context, cfg *cli.Config, mgr ctrl.Manager, provider *cluster.ClientProvider, log *zap.SugaredLogger) error {
 	if !cfg.EnableAPI && !cfg.EnableControllers {
-		log.Infow("Cache invalidation handlers disabled via --enable-controllers=false")
+		log.Infow("Cache invalidation handlers disabled", "enable_api", cfg.EnableAPI, "enable_controllers", cfg.EnableControllers)
 		return nil
 	}
 	if err := cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log, breakglass.ForgetProbeCapability); err != nil {
