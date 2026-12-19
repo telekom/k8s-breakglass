@@ -7,6 +7,7 @@ package debug
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"k8s.io/client-go/rest"
 
@@ -15,12 +16,6 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
-
-// breakglassProbeCapability reads the capability the RBAC probe detected for a
-// spoke. Indirected through a variable so tests can control it.
-var breakglassProbeCapability = func(clusterName string) impersonation.Capability {
-	return breakglass.ProbeCapabilityCache().Get(clusterName)
-}
 
 // Note on associated-node (KEP-5284 knob 10): breakglass deliberately does NOT
 // inject its own node name via the downward API, and no NODE_NAME env var is read.
@@ -131,27 +126,10 @@ func (c *DebugSessionController) impersonationCapability(
 	clusterName string,
 ) impersonation.Capability {
 	cc, err := c.lookupClusterConfig(ctx, clusterName)
-	if err == nil && cc != nil && cc.Spec.ConstrainedImpersonation != nil {
-		switch cc.Spec.ConstrainedImpersonation.EffectiveSupport() {
-		case breakglassv1alpha1.ConstrainedImpersonationEnabled:
-			return impersonation.Capability{
-				Support:     impersonation.SupportYes,
-				DetectedVia: "configured",
-			}
-		case breakglassv1alpha1.ConstrainedImpersonationDisabled:
-			return impersonation.Capability{
-				Support:     impersonation.SupportNo,
-				DetectedVia: "configured",
-			}
-		case breakglassv1alpha1.ConstrainedImpersonationAuto:
-			// Fall through to the probe cache.
-		}
+	if err != nil || cc == nil {
+		return impersonation.Capability{}
 	}
-
-	// The RBAC probe in pkg/breakglass runs against every spoke on every
-	// authorization decision, so its cache is the best-informed source of truth
-	// available here — and reusing it avoids a second, redundant detection path.
-	return breakglassProbeCapability(clusterName)
+	return breakglass.ProbeCapabilityFor(clusterName, cc)
 }
 
 // lookupClusterConfig fetches a spoke's ClusterConfig, tolerating absence.
@@ -161,6 +139,9 @@ func (c *DebugSessionController) lookupClusterConfig(
 ) (*breakglassv1alpha1.ClusterConfig, error) {
 	if c.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
+	}
+	if namespace, name, qualified := strings.Cut(clusterName, "/"); qualified {
+		return c.ccProvider.GetInNamespace(ctx, namespace, name)
 	}
 	return c.ccProvider.GetAcrossAllNamespaces(ctx, clusterName)
 }

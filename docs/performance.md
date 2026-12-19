@@ -161,9 +161,11 @@ first use, but share the budget and transport. After waiting for tokens,
 each request checks expiry and invalidation for its original name. A duplicate
 name blocks bare-name dispatch without evicting qualified clients.
 This check does not take the provider lock. Capability publication locks only
-the affected client, so an old probe cannot overwrite the replacement's
-verdict. Cold OIDC setup can still delay **acquiring** a client, not dispatch
-on a client already acquired for another spoke.
+the affected client. A new client checks the cached verdict's ClusterConfig
+UID and generation before reuse, even if the eviction callback is still pending.
+This adds no hub read and stores no copy of the spec. Cold OIDC setup can
+still delay **acquiring** a client, not dispatch on a client already acquired
+for another spoke.
 
 A functional RBAC probe, session SAR, pod or namespace
 read rejected as superseded can retry once while the request is active,

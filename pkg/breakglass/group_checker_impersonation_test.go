@@ -173,9 +173,9 @@ func TestResolveProbeCapability_HonoursExplicitClusterConfig(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &breakglassv1alpha1.ConstrainedImpersonationConfig{Support: tc.support}
-
-			got := resolveProbeCapability("some-spoke", cfg)
+			cc := &breakglassv1alpha1.ClusterConfig{}
+			cc.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{Support: tc.support}
+			got := ProbeCapabilityFor("some-spoke", cc)
 
 			assert.Equal(t, tc.wantSupport, got.Support)
 			assert.Equal(t, tc.wantVia, got.DetectedVia)
@@ -190,9 +190,11 @@ func TestResolveProbeCapability_AutoUsesProbeCache(t *testing.T) {
 	t.Cleanup(func() { probeCapabilities.Forget(cluster) })
 
 	// Nothing detected yet: unknown, which means "attempt constrained".
-	got := resolveProbeCapability(cluster, &breakglassv1alpha1.ConstrainedImpersonationConfig{
+	cc := &breakglassv1alpha1.ClusterConfig{}
+	cc.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
 		Support: breakglassv1alpha1.ConstrainedImpersonationAuto,
-	})
+	}
+	got := ProbeCapabilityFor(cluster, cc)
 	assert.Equal(t, impersonation.SupportUnknown, got.Support)
 	assert.True(t, got.UsesConstrained(),
 		"an undetected spoke must attempt the constrained path so the fallback decides")
@@ -201,9 +203,7 @@ func TestResolveProbeCapability_AutoUsesProbeCache(t *testing.T) {
 	// straight to legacy without paying for a guaranteed-denied attempt.
 	probeCapabilities.RecordProbe(cluster, impersonation.ModeUserInfo, false, "v1.31.0")
 
-	got = resolveProbeCapability(cluster, &breakglassv1alpha1.ConstrainedImpersonationConfig{
-		Support: breakglassv1alpha1.ConstrainedImpersonationAuto,
-	})
+	got = ProbeCapabilityFor(cluster, cc)
 	assert.Equal(t, impersonation.SupportNo, got.Support)
 	assert.False(t, got.UsesConstrained())
 }
@@ -214,7 +214,7 @@ func TestResolveProbeCapability_NilConfigDefaultsToAuto(t *testing.T) {
 	cluster := "nil-cfg-spoke-" + t.Name()
 	t.Cleanup(func() { probeCapabilities.Forget(cluster) })
 
-	got := resolveProbeCapability(cluster, nil)
+	got := ProbeCapabilityFor(cluster, nil)
 
 	assert.Equal(t, impersonation.SupportUnknown, got.Support)
 	assert.True(t, got.UsesConstrained())
@@ -233,12 +233,8 @@ func TestResolveProbeCapability_PerSpokeIsolation(t *testing.T) {
 	probeCapabilities.RecordProbe(modern, impersonation.ModeUserInfo, true, "v1.36.1")
 	probeCapabilities.RecordProbe(legacy, impersonation.ModeUserInfo, false, "v1.31.0")
 
-	auto := &breakglassv1alpha1.ConstrainedImpersonationConfig{
-		Support: breakglassv1alpha1.ConstrainedImpersonationAuto,
-	}
-
-	gotModern := resolveProbeCapability(modern, auto)
-	gotLegacy := resolveProbeCapability(legacy, auto)
+	gotModern := ProbeCapabilityFor(modern, &breakglassv1alpha1.ClusterConfig{})
+	gotLegacy := ProbeCapabilityFor(legacy, &breakglassv1alpha1.ClusterConfig{})
 
 	assert.Equal(t, impersonation.SupportYes, gotModern.Support)
 	assert.True(t, gotModern.UsesConstrained())

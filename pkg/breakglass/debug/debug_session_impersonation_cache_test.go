@@ -21,8 +21,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
+	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 )
+
+func TestDebugImpersonationRequiresCurrentProbe(t *testing.T) {
+	cc := &breakglassv1alpha1.ClusterConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "hub", UID: "current", Generation: 2},
+	}
+	hub := fake.NewClientBuilder().WithScheme(Scheme).WithObjects(cc).Build()
+	log := zaptest.NewLogger(t).Sugar()
+	c := NewDebugSessionController(log, hub, cluster.NewClientProvider(hub, log))
+	for _, name := range []string{"spoke", "hub/spoke"} {
+		t.Cleanup(func() { breakglass.ForgetProbeCapability(name) })
+		entry := impersonation.Capability{Support: impersonation.SupportNo, ClusterConfigUID: cc.UID, ClusterConfigGeneration: 1}
+		breakglass.ProbeCapabilityCache().Set(name, entry)
+		require.Equal(t, impersonation.SupportUnknown, c.impersonationCapability(t.Context(), name).Support)
+		entry.ClusterConfigGeneration = cc.Generation
+		breakglass.ProbeCapabilityCache().Set(name, entry)
+		require.Equal(t, impersonation.SupportNo, c.impersonationCapability(t.Context(), name).Support)
+	}
+}
 
 // TestCreateImpersonatedClient_DoesNotPoisonSharedRESTConfig is a regression test
 // for a cross-request identity-confusion bug.

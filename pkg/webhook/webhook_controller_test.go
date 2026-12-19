@@ -766,6 +766,76 @@ func TestSessionSARAfterClientRefresh(t *testing.T) {
 	check(replaced, false)
 }
 
+func capabilitySpoke(t *testing.T, onProbe func()) string {
+	t.Helper()
+	spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			fmt.Fprint(w, `{"major":"1","minor":"36","gitVersion":"v1.36.0"}`)
+		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			if r.Header.Get(transport.ImpersonateUIDHeader) == breakglass.AuthCheckerProbeUID {
+				onProbe()
+			}
+			fmt.Fprint(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(spoke.Close)
+	return spoke.URL
+}
+
+func TestPerformRBACCheckBeforeCapabilityEviction(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	for _, key := range []string{"spoke", "hub/spoke"} {
+		t.Run(key, func(t *testing.T) {
+			ctx := t.Context()
+			var probes atomic.Int32
+			server := capabilitySpoke(t, func() { probes.Add(1) })
+			p, hub, cc := newChangingSpoke(t, "spoke", server)
+			wc := &WebhookController{ccProvider: p}
+			t.Cleanup(func() { breakglass.ForgetProbeCapability(key) })
+			check := func(want int32) {
+				t.Helper()
+				s := newTestState(t)
+				s.ctx, s.clusterName, s.clusterCfg = ctx, key, cc
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				require.True(t, wc.performRBACCheck(c, s))
+				require.True(t, s.allowed)
+				require.Equal(t, want, probes.Load())
+			}
+
+			cc.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
+				Support: breakglassv1alpha1.ConstrainedImpersonationDisabled,
+			}
+			require.NoError(t, hub.Update(ctx, cc))
+			check(0)
+
+			// The provider has retired the client but the name-based callback has not run.
+			cc.Generation++
+			cc.Spec.ConstrainedImpersonation.Support = breakglassv1alpha1.ConstrainedImpersonationAuto
+			require.NoError(t, hub.Update(ctx, cc))
+			p.Invalidate(cc.Namespace, cc.Name)
+			check(1)
+			check(1)
+
+			cc.Generation++
+			cc.Spec.Tenant = "next"
+			require.NoError(t, hub.Update(ctx, cc))
+			p.Invalidate(cc.Namespace, cc.Name)
+			check(2)
+
+			require.NoError(t, hub.Delete(ctx, cc))
+			cc.ResourceVersion, cc.UID = "", "replacement"
+			require.NoError(t, hub.Create(ctx, cc))
+			p.Invalidate(cc.Namespace, cc.Name)
+			check(3)
+			check(3)
+		})
+	}
+}
+
 func TestPerformRBACCheckDuringCapabilityDetection(t *testing.T) {
 	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
 	for _, change := range []string{"privileged refresh", "new generation"} {
@@ -775,25 +845,11 @@ func TestPerformRBACCheckDuringCapabilityDetection(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
 			resume := sync.OnceFunc(func() { close(release) })
 			blockFirst := sync.OnceFunc(func() { close(started); <-release })
-			spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/version":
-					fmt.Fprint(w, `{"major":"1","minor":"36","gitVersion":"v1.36.0"}`)
-				case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
-					if r.Header.Get(transport.ImpersonateUIDHeader) == breakglass.AuthCheckerProbeUID {
-						blockFirst()
-					}
-					fmt.Fprint(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer spoke.Close()
+			server := capabilitySpoke(t, blockFirst)
 			defer resume()
 			const name = "changing-spoke"
 			t.Cleanup(func() { breakglass.ForgetProbeCapability(name) })
-			p, hub, cc := newChangingSpoke(t, name, spoke.URL)
+			p, hub, cc := newChangingSpoke(t, name, server)
 			wc := &WebhookController{ccProvider: p}
 			s := newTestState(t)
 			s.ctx, s.clusterName, s.clusterCfg = ctx, name, cc

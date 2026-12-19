@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/transport"
 
@@ -91,11 +92,19 @@ func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients
 		}
 	}
 
-	impCfg := clusterConstrainedImpersonation(cc)
-	probeMode := probeModeFor(impCfg)
+	probeMode := probeModeFor(clusterConstrainedImpersonation(cc))
+	record := func(result impersonation.Capability) {
+		if cc != nil {
+			result.ClusterConfigUID, result.ClusterConfigGeneration = cc.UID, cc.Generation
+		}
+		probeCapabilities.Set(clustername, result)
+	}
 	var capability impersonation.Capability
 	if err := clients.WhileCurrent(clustername, cc, func() {
-		capability = resolveProbeCapability(clustername, impCfg)
+		capability = ProbeCapabilityFor(clustername, cc)
+		if capability.DetectedVia == "configured" {
+			record(capability)
+		}
 		setCapabilityMetric(clustername, capability.Support)
 	}); err != nil {
 		return false, err
@@ -103,7 +112,7 @@ func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients
 	publish := func(result impersonation.Capability) error {
 		return clients.WhileCurrent(clustername, cc, func() {
 			if result.Support != impersonation.SupportUnknown {
-				probeCapabilities.Set(clustername, result)
+				record(result)
 			}
 			setCapabilityMetric(clustername, result.Support)
 		})
@@ -208,28 +217,25 @@ func runProbe(
 	return resp.Status.Allowed, nil
 }
 
-// resolveProbeCapability determines the capability to use for a spoke, letting an
-// explicit ClusterConfig setting override detection.
-//
-// An explicit setting is also written into the cache via RecordConfigured, so that
-// other readers of the cache (the debug reconciler, the capability metric) see the
-// operator's assertion rather than a stale detected value.
-func resolveProbeCapability(
-	clustername string,
-	impCfg *breakglassv1alpha1.ConstrainedImpersonationConfig,
-) impersonation.Capability {
-	switch impCfg.EffectiveSupport() {
+// ProbeCapabilityFor reads the configured override or a detection for this exact
+// ClusterConfig. Client acquisition can precede the informer's eviction callback.
+func ProbeCapabilityFor(clustername string, cc *breakglassv1alpha1.ClusterConfig) impersonation.Capability {
+	switch clusterConstrainedImpersonation(cc).EffectiveSupport() {
 	case breakglassv1alpha1.ConstrainedImpersonationEnabled:
-		return probeCapabilities.RecordConfigured(
-			clustername, impersonation.SupportYes, impersonation.ModeUserInfo)
+		return impersonation.Capability{Support: impersonation.SupportYes, Mode: impersonation.ModeUserInfo, DetectedVia: "configured"}
 	case breakglassv1alpha1.ConstrainedImpersonationDisabled:
-		return probeCapabilities.RecordConfigured(
-			clustername, impersonation.SupportNo, impersonation.ModeLegacy)
-	case breakglassv1alpha1.ConstrainedImpersonationAuto:
-		return probeCapabilities.Get(clustername)
-	default:
-		return probeCapabilities.Get(clustername)
+		return impersonation.Capability{Support: impersonation.SupportNo, Mode: impersonation.ModeLegacy, DetectedVia: "configured"}
 	}
+	var uid types.UID
+	var generation int64
+	if cc != nil {
+		uid, generation = cc.UID, cc.Generation
+	}
+	cached := probeCapabilities.Get(clustername)
+	if cached.DetectedVia == "configured" || cached.ClusterConfigUID != uid || cached.ClusterConfigGeneration != generation {
+		return impersonation.Capability{}
+	}
+	return cached
 }
 
 // ForgetProbeCapability drops a spoke's cached capability record so the next

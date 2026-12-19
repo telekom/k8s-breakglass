@@ -119,8 +119,11 @@ Four rules keep this safe:
 - **Auto-detected capability expires after 10 minutes.** The next probe
   re-detects it. When a replica observes a ClusterConfig spec change,
   replacement, addition or deletion, it drops both the bare and
-  namespace-qualified records. Switching `support` back to `Auto` therefore
-  does not reuse the old override. Status-only writes keep both records warm.
+  namespace-qualified records. Both the RBAC probe and debug sessions reuse
+  detections only for the same ClusterConfig UID and generation, even if a
+  replacement client is ready before the cache is cleared. Switching `support`
+  back to `Auto` never reuses a configured override. Status-only writes keep
+  both records warm.
 
 ### Known limitation of the probe
 
