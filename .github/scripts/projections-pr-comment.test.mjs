@@ -61,7 +61,7 @@ function fixture(t) {
     }));
   }
   save();
-  return { dir, pull, comments, writes, save, execute: (trigger = run) => sync(client, trigger, 99, 'https://github.com') };
+  return { client, dir, pull, comments, writes, save, execute: (trigger = run) => sync(client, trigger, 99, 'https://github.com') };
 }
 
 test('base push enriches only the compared fork PR and preserves upstream images and state on retries', async t => {
@@ -91,6 +91,34 @@ test('warn without a diff posts once, then recovery removes the fallback', async
   await execute();
   assert.deepEqual(writes[1].slice(0, 2), ['DELETE', '/issues/comments/4']);
   assert.equal(writes.length, 2);
+});
+
+test('preserve the comparison and fall back to a link only if it fits', async t => {
+  const { comments, writes, execute } = fixture(t);
+  const original = comparison.padEnd(65536 - 130, 'x');
+  comments.push({ user: bot, body: original, id: 1 });
+  await execute();
+  assert.ok(writes[0][2].startsWith(original));
+  assert.match(writes[0][2], /\[Structural rules\]\(https:\/\/github.com\/org\/project\/actions\/runs\/42\)$/);
+  assert.doesNotMatch(writes[0][2], /api-only/);
+  comments[0].body = comparison.padEnd(65536, 'x');
+  await execute();
+  assert.equal(writes.length, 1);
+});
+
+test('missing merge revisions leave comments untouched; unrelated API errors propagate', async t => {
+  const { client, comments, writes, execute } = fixture(t);
+  comments.push({ user: bot, body: legacy, id: 1 });
+  const request = client.request;
+  for (const status of [404, 422, 503]) {
+    client.request = async (route, options) => {
+      if (route.startsWith('/commits/')) throw Object.assign(new Error('merge lookup'), { status });
+      return request(route, options);
+    };
+    if (status === 503) await assert.rejects(execute(), /merge lookup/);
+    else await execute();
+  }
+  assert.deepEqual(writes, []);
 });
 
 test('ignore mismatched PRs, superseded comparisons and stale runs; reject altered reports', async t => {

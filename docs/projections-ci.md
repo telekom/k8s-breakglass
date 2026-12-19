@@ -71,7 +71,9 @@ After a non-cancelled `Projections` workflow run completes, the
    comment, removed on recovery. It also removes obsolete v0.4.0 sticky
    comments owned by GitHub Actions. A base push revisits only PR runs with
    comparison artifacts in this workflow. Stale runs and archives larger
-   than 32 MiB are skipped; the upstream comparison still stands.
+   than 32 MiB are skipped; the upstream comparison still stands. Missing
+   merge revisions (404/422) leave comments unchanged. If the summary would
+   exceed the 65,536-character comment limit, only the link is added if it fits.
 
 ## Main branch reporting
 
