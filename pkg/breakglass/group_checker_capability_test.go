@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/rest"
@@ -243,7 +246,8 @@ func TestCapabilityDetection_VersionFloorSettlesWithoutProbing(t *testing.T) {
 	spoke := &fakeSpoke{major: "1", minor: "30"}
 	rc := newFakeSpoke(t, spoke)
 
-	got := detectProbeCapability(context.Background(), rc, cluster)
+	got, err := detectProbeCapability(context.Background(), rc, cluster)
+	require.NoError(t, err)
 
 	assert.Equal(t, impersonation.SupportNo, got.Support)
 	assert.Equal(t, "version-floor", got.DetectedVia)
@@ -264,7 +268,8 @@ func TestCapabilityDetection_UnreadableVersionIsNotSupported(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	got := detectProbeCapability(context.Background(), &rest.Config{Host: srv.URL}, cluster)
+	got, err := detectProbeCapability(context.Background(), &rest.Config{Host: srv.URL}, cluster)
+	require.NoError(t, err)
 
 	assert.NotEqual(t, impersonation.SupportYes, got.Support,
 		"an unreadable version must never yield SupportYes")
@@ -379,4 +384,48 @@ func TestAuthCheckerProbeUIDMatchesRBAC(t *testing.T) {
 		"config/rbac/impersonate_constrained_role.yaml pins this value in resourceNames")
 	assert.False(t, strings.HasPrefix(AuthCheckerProbeUID, "system:"),
 		"the probe UID must not look like a real system principal")
+}
+
+func TestCapabilityDetection_SupersededPropagatesWithoutCaching(t *testing.T) {
+	tests := []struct {
+		name      string
+		fencePath string
+	}{
+		{name: "version discovery", fencePath: "/version"},
+		{name: "capability UID probe", fencePath: "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clusterName := "superseded-" + tc.name
+			t.Cleanup(func() { ForgetProbeCapability(clusterName) })
+
+			var fencedDispatches atomic.Int32
+			spoke := &fakeSpoke{major: "1", minor: "36", allowUIDImpersonation: true}
+			rc := newFakeSpoke(t, spoke)
+			rc.Wrap(func(next http.RoundTripper) http.RoundTripper {
+				return promhttp.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == tc.fencePath {
+						if req.Body != nil {
+							_ = req.Body.Close()
+						}
+						return nil, remoteclient.ErrSuperseded
+					}
+					fencedDispatches.Add(1)
+					return next.RoundTrip(req)
+				})
+			})
+
+			allowed, err := CanGroupsDoConstrained(
+				t.Context(), rc, []string{"sre"}, probeSAR(), clusterName, nil)
+			require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+			assert.False(t, allowed)
+			assert.False(t, spoke.sawUIDHeader, "superseded probe must not reach the spoke")
+			if tc.fencePath == "/version" {
+				assert.Zero(t, fencedDispatches.Load(), "superseded version check must not dispatch any follow-up request")
+			}
+			assert.Equal(t, impersonation.SupportUnknown, probeCapabilities.Get(clusterName).Support,
+				"superseded detection must not cache a conservative SupportNo verdict")
+		})
+	}
 }

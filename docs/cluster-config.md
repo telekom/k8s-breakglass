@@ -163,20 +163,22 @@ policy denials request a ConfigMap (namespace name pattern) and a Service
 CI runs the selector first so both revisions build namespace clients before
 the pattern pass, rather than moving that cost into the selector measurement.
 
-The webhook caches one authorization/v1 and core/v1 client pair per
-canonical target, with a shared HTTP transport and [rate budget](#client-configuration).
-Bare and qualified names for a unique target reuse that pair. A general
-clientset can coexist without replacing it. Both expire with the underlying
-REST configuration. Readiness updates refresh the ClusterConfig without
+The webhook caches a shared HTTP transport and [rate budget](#client-configuration)
+per canonical target. It builds an authorization/v1 and core/v1 client pair
+on first use of each name form (bare or namespace-qualified), not per caller.
+A general clientset can coexist with those clients. All expire with the
+underlying REST configuration. Readiness updates refresh the ClusterConfig without
 resetting clients, including when first resolving a bare name after a
-qualified lookup. After a token wait, a superseded client cannot dispatch
-the queued request. A functional probe, session SAR, pod GET or namespace
+qualified lookup. After a token wait, the webhook checks the original name
+as well as the client. An observed duplicate blocks a queued bare-name
+request, but a qualified request for the same target can still proceed.
+A functional probe, session SAR, pod GET or namespace
 GET can retry that operation once with fresh credentials while the request
 is active and the ClusterConfig UID, generation and spec are unchanged.
 Earlier successful session probes are not repeated. Functional probes set
 impersonation headers on individual requests, not on the cached client.
 The UID-bearing capability check stays separate but shares the same budget.
-Its result cannot overwrite a replacement client's verdict. Neither
+A superseded version or UID probe cannot publish a verdict for a replacement. Neither
 authorization decisions nor namespace labels are cached across requests.
 For a single granted group the same successful probe also identifies the
 session; combined grants still require individual checks for attribution.
@@ -198,8 +200,10 @@ throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
 limit is 1,000/s with a 5,000-request burst shared across both listeners,
 independent of the ordinary API limit. A separate 64-request concurrency
-limit applies across all sources per pod. The 32-worker tests below exercise
-the token buckets, not that ceiling. At 200 hub QPS with a fresh
+limit applies across all sources per pod. When both listeners serve SARs,
+the main listener is capped at 56 to leave eight slots for the dedicated
+listener. The 32-worker tests below exercise the token buckets, not these
+ceilings. At 200 hub QPS with a fresh
 400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
 passes with at least 256 requests, CI also reports throughput and p50/p95
 for the first 256 completions. They can exhaust the initial budget when a

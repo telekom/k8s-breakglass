@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -84,7 +85,18 @@ type WebhookClients struct {
 	Authorization *authorizationv1client.AuthorizationV1Client
 	Core          typedcorev1.CoreV1Interface
 	provider      *ClientProvider
-	target        *breakglassv1alpha1.ClusterConfig
+	source        *cachedRESTConfig
+	name          string
+	publication   sync.RWMutex
+	superseded    atomic.Bool
+}
+
+func (c *WebhookClients) invalidate() {
+	if c != nil {
+		c.publication.Lock()
+		c.superseded.Store(true)
+		c.publication.Unlock()
+	}
 }
 
 // DoWebhookRequest retries a superseded read or authorization probe once.
@@ -98,7 +110,7 @@ func DoWebhookRequest[T any](ctx context.Context, name string, clients *WebhookC
 	if err != nil {
 		return result, err
 	}
-	if !sameClientInputs(clients.target, fresh.target) {
+	if !sameClientInputs(clients.source.clusterConfig, fresh.source.clusterConfig) {
 		return result, remoteclient.ErrSuperseded
 	}
 	return request(fresh)
@@ -107,15 +119,17 @@ func DoWebhookRequest[T any](ctx context.Context, name string, clients *WebhookC
 // WhileCurrent checks the client generation and optionally publishes derived
 // state before invalidation can race it. publish must not block or re-enter the provider.
 func (c *WebhookClients) WhileCurrent(name string, expected *breakglassv1alpha1.ClusterConfig, publish func()) error {
-	if p := c.provider; p != nil {
-		p.mu.RLock()
-		defer p.mu.RUnlock()
-		key := p.canonicalKeyLocked(name)
-		current := p.clientsets[key]
-		if current == nil || current.webhook != c || current.source != p.rest[key] {
+	if c.provider != nil {
+		// Only publication needs exclusion with invalidation. Never wait for
+		// another spoke's OIDC preflight to dispatch an already acquired client.
+		if publish != nil {
+			c.publication.RLock()
+			defer c.publication.RUnlock()
+		}
+		if c.name != name || c.superseded.Load() || !time.Now().Before(c.source.expiresAt) {
 			return remoteclient.ErrSuperseded
 		}
-		if cc := current.source.clusterConfig; expected != nil && (expected.UID != cc.UID || expected.Generation != cc.Generation) {
+		if cc := c.source.clusterConfig; expected != nil && (expected.UID != cc.UID || expected.Generation != cc.Generation) {
 			return remoteclient.ErrSuperseded
 		}
 	}
@@ -127,13 +141,30 @@ func (c *WebhookClients) WhileCurrent(name string, expected *breakglassv1alpha1.
 
 type cachedClientset struct {
 	clientset *kubernetes.Clientset
-	webhook   *WebhookClients
+	transport *webhookTransport
+	qualified *WebhookClients
+	bare      *WebhookClients
 	source    *cachedRESTConfig
 }
 
-func (c *cachedClientset) usable(webhook bool) bool {
+func (c *cachedClientset) webhookFor(name string) *WebhookClients {
+	if strings.Contains(name, "/") {
+		return c.qualified
+	}
+	return c.bare
+}
+
+func (c *cachedClientset) usable(webhook bool, name string) bool {
 	return c != nil && time.Now().Before(c.source.expiresAt) &&
-		((webhook && c.webhook != nil) || (!webhook && c.clientset != nil))
+		((webhook && c.webhookFor(name) != nil) || (!webhook && c.clientset != nil))
+}
+
+func (p *ClientProvider) dropClientsetLocked(key string) {
+	if old := p.clientsets[key]; old != nil {
+		old.bare.invalidate()
+		old.qualified.invalidate()
+		delete(p.clientsets, key)
+	}
 }
 
 type cachedClusterName struct {
@@ -917,6 +948,7 @@ func (p *ClientProvider) getRESTConfig(ctx context.Context, name string) (*rest.
 		clusterConfig: cc.DeepCopy(),
 	}
 	p.releaseCachedKubeconfigLocked(finalCacheKey)
+	p.dropClientsetLocked(finalCacheKey)
 	p.rest[finalCacheKey] = entry
 	// An explicit refresh must also replace a previously verified alias.
 	if p.canonicalKeyLocked(cc.Name) == finalCacheKey {
@@ -962,7 +994,14 @@ func NewAuthorizationClient(cfg *rest.Config) (*authorizationv1client.Authorizat
 	return authorizationv1client.NewForConfig(cfg)
 }
 
-func (p *ClientProvider) newWebhookClients(key string, rc *rest.Config) (*WebhookClients, error) {
+// Both name forms share the connection pool and token bucket, but a duplicate
+// ClusterConfig can invalidate the bare name without affecting qualified calls.
+type webhookTransport struct {
+	config *rest.Config
+	client *http.Client
+}
+
+func newWebhookTransport(rc *rest.Config) (*webhookTransport, error) {
 	if err := validateClientRateLimit(rc); err != nil {
 		return nil, err
 	}
@@ -981,12 +1020,25 @@ func (p *ClientProvider) newWebhookClients(key string, rc *rest.Config) (*Webhoo
 		}
 		cfg.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(cfg.QPS, cfg.Burst)
 	}
-	clients := &WebhookClients{Config: cfg, provider: p}
-	// client-go waits for a token before dispatch. Rotation during that wait
-	// must not send a queued request with the previous credentials.
-	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("webhook transport: %w", err)
+	}
+	return &webhookTransport{config: cfg, client: httpClient}, nil
+}
+
+func (p *ClientProvider) newWebhookClients(name string, base *webhookTransport) (*WebhookClients, error) {
+	cfg := rest.CopyConfig(base.config)
+	clients := &WebhookClients{Config: cfg, provider: p, name: name}
+	// client-go waits for a token before dispatch. Fence both the typed clients
+	// and any discovery or impersonation clients constructed from Config.
+	fence := func(next http.RoundTripper) http.RoundTripper {
 		return promhttp.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
-			if err := clients.WhileCurrent(key, nil, nil); err != nil {
+			err := req.Context().Err()
+			if err == nil {
+				err = clients.WhileCurrent(name, nil, nil)
+			}
+			if err != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
@@ -994,16 +1046,19 @@ func (p *ClientProvider) newWebhookClients(key string, rc *rest.Config) (*Webhoo
 			}
 			return next.RoundTrip(req)
 		})
-	})
-	httpClient, err := rest.HTTPClientFor(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("webhook transport: %w", err)
 	}
-	clients.Authorization, err = authorizationv1client.NewForConfigAndClient(cfg, httpClient)
+	cfg.Wrap(fence)
+	httpClient := *base.client
+	if httpClient.Transport == nil {
+		httpClient.Transport = http.DefaultTransport
+	}
+	httpClient.Transport = fence(httpClient.Transport)
+	var err error
+	clients.Authorization, err = authorizationv1client.NewForConfigAndClient(cfg, &httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("authorization client: %w", err)
 	}
-	clients.Core, err = typedcorev1.NewForConfigAndClient(cfg, httpClient)
+	clients.Core, err = typedcorev1.NewForConfigAndClient(cfg, &httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("core client: %w", err)
 	}
@@ -1016,7 +1071,7 @@ func (p *ClientProvider) GetWebhookClients(ctx context.Context, name string) (*W
 	if err != nil {
 		return nil, err
 	}
-	return entry.webhook, nil
+	return entry.webhookFor(name), nil
 }
 
 // GetClientset returns a full clientset sharing the REST config's TTL and invalidation.
@@ -1036,7 +1091,7 @@ func (p *ClientProvider) getClientset(ctx context.Context, name string, webhook 
 	// Resolve and read under one lock so an invalidated alias cannot hit its old client.
 	p.mu.RLock()
 	key := p.canonicalKeyLocked(name)
-	if entry := p.clientsets[key]; entry.usable(webhook) {
+	if entry := p.clientsets[key]; entry.usable(webhook, name) {
 		p.mu.RUnlock()
 		if webhook {
 			if err := p.checkCircuit(key); err != nil {
@@ -1065,20 +1120,31 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 
 	p.mu.RLock()
 	key := p.canonicalKeyLocked(name)
-	if entry := p.clientsets[key]; entry.usable(webhook) {
+	previous := p.clientsets[key]
+	if previous.usable(webhook, name) {
 		p.mu.RUnlock()
-		return entry, nil
+		return previous, nil
 	}
 	p.mu.RUnlock()
 
-	entry := &cachedClientset{}
+	var transport *webhookTransport
+	var clients *WebhookClients
+	var full *kubernetes.Clientset
 	if webhook {
-		entry.webhook, err = p.newWebhookClients(key, rc)
+		if previous != nil && previous.source.config == rc {
+			transport = previous.transport
+		}
+		if transport == nil {
+			transport, err = newWebhookTransport(rc)
+		}
+		if err == nil {
+			clients, err = p.newWebhookClients(name, transport)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%w for cluster %s: %w", ErrWebhookClientBuild, name, err)
 		}
 	} else {
-		entry.clientset, err = kubernetes.NewForConfig(rc)
+		full, err = kubernetes.NewForConfig(rc)
 		if err != nil {
 			return nil, fmt.Errorf("create clientset for cluster %s: %w", name, err)
 		}
@@ -1089,24 +1155,31 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 	key = p.canonicalKeyLocked(name)
 	// Rotation or a new namesake can invalidate the input during construction.
 	current := p.rest[key]
-	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") {
+	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") || !time.Now().Before(current.expiresAt) {
 		return nil, fmt.Errorf("cluster %s: REST config changed while creating clientset: %w", name, remoteclient.ErrSuperseded)
 	}
+	entry := &cachedClientset{source: current}
 	if cached := p.clientsets[key]; cached != nil && cached.source == current {
-		if cached.usable(webhook) {
+		if cached.usable(webhook, name) {
 			return cached, nil
 		}
-		// Publish a new immutable entry without resetting the other client's bucket.
-		if webhook {
-			entry.clientset = cached.clientset
-		} else {
-			entry.webhook = cached.webhook
-		}
+		*entry = *cached
 	}
 	if webhook {
-		entry.webhook.target = current.clusterConfig
+		// The other name may have won the cold build. Retry with its budget.
+		if entry.transport != nil && entry.transport != transport {
+			return nil, fmt.Errorf("cluster %s: webhook transport changed: %w", name, remoteclient.ErrSuperseded)
+		}
+		entry.transport = transport
+		clients.source = current
+		if strings.Contains(name, "/") {
+			entry.qualified = clients
+		} else {
+			entry.bare = clients
+		}
+	} else {
+		entry.clientset = full
 	}
-	entry.source = current
 	p.clientsets[key] = entry
 	return entry, nil
 }
@@ -1440,6 +1513,13 @@ func (p *ClientProvider) evictClusterLocked(clusterKey string) {
 }
 
 func (p *ClientProvider) forgetBareNameLocked(name string) {
+	key := p.byName[name].key
+	if cs := p.clientsets[key]; cs != nil && cs.bare != nil {
+		cs.bare.invalidate()
+		updated := *cs
+		updated.bare = nil
+		p.clientsets[key] = &updated
+	}
 	delete(p.byName, name)
 	delete(p.rest, name)
 	delete(p.clientsets, name)
@@ -1449,9 +1529,9 @@ func (p *ClientProvider) clearClusterLocked(key types.NamespacedName) {
 	clusterKey := cacheKey(key.Namespace, key.Name)
 	p.finishKubeconfigReadLocked(clusterKey)
 	p.releaseCachedKubeconfigLocked(clusterKey)
+	p.dropClientsetLocked(clusterKey)
 	delete(p.data, clusterKey)
 	delete(p.rest, clusterKey)
-	delete(p.clientsets, clusterKey)
 	p.forgetBareNameLocked(key.Name)
 	if p.oidcProvider != nil {
 		p.oidcProvider.Invalidate(key.Namespace, key.Name)

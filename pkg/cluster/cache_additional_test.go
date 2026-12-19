@@ -16,9 +16,11 @@ import (
 	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/flowcontrol"
@@ -844,12 +846,18 @@ func TestWebhookClientsShareOneBudgetUntilConfigExpiry(t *testing.T) {
 	require.Equal(t, "target.example", full.AuthorizationV1().RESTClient().Get().URL().Host)
 	reused, err := p.GetWebhookClients(ctx, "registry/target")
 	require.NoError(t, err)
-	require.Same(t, clients, reused)
+	require.Same(t, clients.Config.RateLimiter, reused.Config.RateLimiter)
+	bareAgain, err := p.GetWebhookClients(ctx, "target")
+	require.NoError(t, err)
+	require.Same(t, clients, bareAgain)
 	require.True(t, clients.Authorization.RESTClient().GetRateLimiter().TryAccept())
 	require.False(t, reused.Core.RESTClient().GetRateLimiter().TryAccept(), "a core read cannot spend a second burst")
 	require.True(t, full.CoreV1().RESTClient().GetRateLimiter().TryAccept(), "non-webhook clients are independent")
 
 	p.rest["target"].expiresAt = time.Now().Add(-time.Second)
+	require.ErrorIs(t, clients.WhileCurrent("target", nil, func() {
+		t.Fatal("an expired client published a capability")
+	}), remoteclient.ErrSuperseded)
 	fresh, err := p.GetWebhookClients(ctx, "target")
 	require.NoError(t, err)
 	require.NotSame(t, clients, fresh)
@@ -872,10 +880,14 @@ func TestConcurrentWebhookAndFullClientPublication(t *testing.T) {
 				_, err := p.GetClientset(ctx, "registry/target")
 				assert.NoError(t, err)
 			}
-			clients, err := p.GetWebhookClients(ctx, "target")
+			name := "target"
+			if i%4 < 2 {
+				name = "registry/target"
+			}
+			clients, err := p.GetWebhookClients(ctx, name)
 			if assert.NoError(t, err) {
 				first.CompareAndSwap(nil, clients)
-				assert.Same(t, first.Load(), clients, "concurrent builds must not split the spoke's budget")
+				assert.Same(t, first.Load().Config.RateLimiter, clients.Config.RateLimiter, "concurrent builds must not split the spoke's budget")
 			}
 		})
 	}
@@ -902,6 +914,146 @@ type rotatingLimiter struct {
 func (l rotatingLimiter) Wait(ctx context.Context) error {
 	l.rotate()
 	return l.RateLimiter.Wait(ctx)
+}
+
+func TestWebhookDuplicateDuringThrottle(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	surfaces := []struct {
+		name string
+		call func(context.Context, *WebhookClients) error
+	}{
+		{
+			name: "authorization",
+			call: func(ctx context.Context, current *WebhookClients) error {
+				_, err := current.Authorization.SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{}, metav1.CreateOptions{})
+				return err
+			},
+		},
+		{
+			name: "self_sar",
+			call: func(ctx context.Context, current *WebhookClients) error {
+				_, err := current.Authorization.RESTClient().Post().Resource("selfsubjectaccessreviews").Body([]byte("{}")).DoRaw(ctx)
+				return err
+			},
+		},
+		{
+			name: "core_pod",
+			call: func(ctx context.Context, current *WebhookClients) error {
+				_, err := current.Core.Pods("default").Get(ctx, "app", metav1.GetOptions{})
+				return err
+			},
+		},
+		{
+			name: "core_namespace",
+			call: func(ctx context.Context, current *WebhookClients) error {
+				_, err := current.Core.Namespaces().Get(ctx, "default", metav1.GetOptions{})
+				return err
+			},
+		},
+		{
+			name: "config_discovery",
+			call: func(ctx context.Context, current *WebhookClients) error {
+				dc, err := discovery.NewDiscoveryClientForConfig(current.Config)
+				if err != nil {
+					return err
+				}
+				_, err = dc.ServerVersionWithContext(ctx)
+				return err
+			},
+		},
+		{
+			name: "config_impersonation",
+			call: func(ctx context.Context, current *WebhookClients) error {
+				cfg := rest.CopyConfig(current.Config)
+				cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:auth-checker", UID: "probe-uid"}
+				auth, err := NewAuthorizationClient(cfg)
+				if err != nil {
+					return err
+				}
+				_, err = auth.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{}, metav1.CreateOptions{})
+				return err
+			},
+		},
+	}
+
+	for _, surface := range surfaces {
+		t.Run(surface.name, func(t *testing.T) {
+			ctx := t.Context()
+			var dispatched atomic.Int32
+			spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				dispatched.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/version":
+					_, _ = w.Write([]byte(`{"major":"1","minor":"36","gitVersion":"v1.36.0"}`))
+				case "/api/v1/namespaces/default":
+					_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"default"}}`))
+				case "/api/v1/namespaces/default/pods/app":
+					_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"app","namespace":"default"}}`))
+				case "/apis/authorization.k8s.io/v1/subjectaccessreviews":
+					_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`))
+				case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+					_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer spoke.Close()
+			p, _ := registryTestProvider(t, mustBuildKubeconfigYAML(spoke.URL))
+			rc, err := p.GetRESTConfig(ctx, "target")
+			require.NoError(t, err)
+			cfg := rest.CopyConfig(rc)
+			cfg.RateLimiter = &rotatingLimiter{flowcontrol.NewFakeAlwaysRateLimiter(), sync.OnceFunc(func() {
+				require.NoError(t, p.k8s.Create(ctx, clusterConfig("other", "target")))
+				_, lookupErr := p.GetInNamespace(ctx, "other", "target")
+				require.NoError(t, lookupErr)
+			})}
+			p.rest["target"].config = cfg
+			bare, err := p.GetWebhookClients(ctx, "target")
+			require.NoError(t, err)
+			explicit, err := p.GetWebhookClients(ctx, "registry/target")
+			require.NoError(t, err)
+
+			_, err = DoWebhookRequest(ctx, "target", bare, func(current *WebhookClients) (struct{}, error) {
+				return struct{}{}, surface.call(ctx, current)
+			})
+			require.ErrorContains(t, err, "multiple ClusterConfigs")
+			require.ErrorIs(t, surface.call(ctx, bare), remoteclient.ErrSuperseded)
+			require.Zero(t, dispatched.Load(), "the queued bare request must not reach the spoke")
+			require.NoError(t, surface.call(ctx, explicit))
+			require.Equal(t, int32(1), dispatched.Load())
+		})
+	}
+}
+
+func TestWebhookBareAliasRetryPreservesOriginalTarget(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	ctx := t.Context()
+	var dispatched atomic.Int32
+	spoke := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dispatched.Add(1) }))
+	defer spoke.Close()
+	p, _ := registryTestProvider(t, mustBuildKubeconfigYAML(spoke.URL))
+	rc, err := p.GetRESTConfig(ctx, "target")
+	require.NoError(t, err)
+	cfg := rest.CopyConfig(rc)
+	cfg.RateLimiter = &rotatingLimiter{flowcontrol.NewFakeAlwaysRateLimiter(), sync.OnceFunc(func() {
+		original, lookupErr := p.GetAcrossAllNamespaces(ctx, "target")
+		require.NoError(t, lookupErr)
+		require.NoError(t, p.k8s.Delete(ctx, original.DeepCopy()))
+		p.Invalidate(original.Namespace, original.Name)
+		replacement := original.DeepCopy()
+		replacement.UID, replacement.ResourceVersion, replacement.Namespace = "new-uid", "", "other"
+		require.NoError(t, p.k8s.Create(ctx, replacement))
+	})}
+	p.rest["target"].config = cfg
+
+	bare, err := p.GetWebhookClients(ctx, "target")
+	require.NoError(t, err)
+	_, err = DoWebhookRequest(ctx, "target", bare, func(current *WebhookClients) (*corev1.Namespace, error) {
+		return current.Core.Namespaces().Get(ctx, "default", metav1.GetOptions{})
+	})
+	require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+	require.Zero(t, dispatched.Load(), "do not retry against another UID even if the spec is identical")
 }
 
 func TestWebhookDoesNotDispatchAfterRotationDuringThrottle(t *testing.T) {

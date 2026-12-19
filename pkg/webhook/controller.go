@@ -43,8 +43,9 @@ import (
 const denyReasonMessage = "Access denied. To request temporary access via Breakglass, visit %s?search=%s and open a new request. Include the reason for access, the target cluster, and the requested group(s). If you need help, contact your platform admins."
 
 const (
-	maxSARBodySize  = 1 << 20 // 1 MiB
-	maxInFlightSARs = 64
+	maxSARBodySize      = 1 << 20 // 1 MiB
+	maxInFlightSARs     = 64
+	dedicatedSARReserve = 8
 )
 
 const auditNamespaceLabelLookupTimeout = 500 * time.Millisecond
@@ -978,14 +979,34 @@ func (b *WebhookController) Handlers() []gin.HandlerFunc {
 	return []gin.HandlerFunc{}
 }
 
+// ReserveDedicatedSARCapacity caps only the main listener when both serve SARs.
+// Main requests still compete for the controller's global slots after this check.
+func ReserveDedicatedSARCapacity() gin.HandlerFunc {
+	slots := make(chan struct{}, maxInFlightSARs-dedicatedSARReserve)
+	return func(c *gin.Context) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			c.Next()
+		default:
+			rejectBusySAR(c)
+		}
+	}
+}
+
+func rejectBusySAR(c *gin.Context) {
+	c.Abort()
+	// Don't let net/http wait for a slow HTTP/1 upload before sending the 429.
+	if c.Request.ProtoMajor == 1 {
+		c.Header("Connection", "close")
+	}
+	apiresponses.RespondTooManyRequests(c, "Too many concurrent SubjectAccessReviews, please try again later")
+}
+
 func (wc *WebhookController) handleAuthorize(c *gin.Context) {
 	if wc.inFlightSARs.Add(1) > maxInFlightSARs {
 		wc.inFlightSARs.Add(-1)
-		// Don't let net/http wait for a slow HTTP/1 upload before sending the 429.
-		if c.Request.ProtoMajor == 1 {
-			c.Header("Connection", "close")
-		}
-		apiresponses.RespondTooManyRequests(c, "Too many concurrent SubjectAccessReviews, please try again later")
+		rejectBusySAR(c)
 		return
 	}
 	defer wc.inFlightSARs.Add(-1)

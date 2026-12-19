@@ -659,6 +659,7 @@ func (s *Server) RegisterAll(controllers []APIController) error {
 	apiGroup := s.gin.Group("/api")
 	for _, c := range controllers {
 		isWebhook := c.BasePath() == webhookBasePath
+		handlers := c.Handlers()
 		if isWebhook && s.config.Server.Webhook.Enabled() {
 			if err := s.registerWebhookListener(c); err != nil {
 				return err
@@ -674,16 +675,18 @@ func (s *Server) RegisterAll(controllers []APIController) error {
 				s.gin.Any("/"+webhookBasePath+"/*path", notServed)
 				continue
 			}
+			// Both main aliases share one cap. Only the dedicated engine can use the reserve.
+			handlers = append(handlers, webhook.ReserveDedicatedSARCapacity())
 		}
 		// Register under /api/<base>
-		if err := c.Register(apiGroup.Group(c.BasePath(), c.Handlers()...)); err != nil {
+		if err := c.Register(apiGroup.Group(c.BasePath(), handlers...)); err != nil {
 			return err
 		}
 		// For backwards compatibility, register the webhook authorizer under the legacy root path as well.
 		// Only do this for the webhook controller to avoid exposing all handlers at the root.
 		if isWebhook {
 			rootGroup := s.gin.Group("")
-			if err := c.Register(rootGroup.Group(c.BasePath(), c.Handlers()...)); err != nil {
+			if err := c.Register(rootGroup.Group(c.BasePath(), handlers...)); err != nil {
 				return err
 			}
 		}

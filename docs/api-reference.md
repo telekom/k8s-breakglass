@@ -804,7 +804,10 @@ Used by Kubernetes authorization webhook to validate requests.
 [SAR limit](./rate-limiting.md#sar-webhook-limiter) of 1,000/s per source
 IP per pod (burst 5,000). Both listeners and all source IPs also share
 64 concurrent requests per pod, including uploads and authorization calls.
-Exhausting either limit returns `429 Too Many Requests` before the handler
+When both listeners serve SARs, the main aliases together can occupy at
+most 56 slots, reserving eight for the dedicated listener. The dedicated
+listener or a sole listener can use all 64.
+Exhausting any applicable limit returns `429 Too Many Requests` before the handler
 reads the body. This is an HTTP error, not a `200` review with `allowed: false`.
 The ordinary API limit does not apply.
 

@@ -115,7 +115,10 @@ func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients
 	// headers, so a constrained and a legacy request are byte-identical on the wire,
 	// and the legacy fallback authorizes both. See detectProbeCapability.
 	if capability.Support == impersonation.SupportUnknown && probeMode.IsConstrained() {
-		capability = detectProbeCapability(ctx, clients.Config, clustername)
+		capability, err = detectProbeCapability(ctx, clients.Config, clustername)
+		if err != nil {
+			return false, err
+		}
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

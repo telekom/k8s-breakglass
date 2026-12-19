@@ -108,8 +108,15 @@ for outbound client budgets, shared source IPs and scaling limits.
 
 Each webhook controller also admits **64 concurrent SARs total** across
 both listeners, both aliases, all clusters and all IPs. A slot covers the
-body read (up to 1 MiB) and the whole authorization call. If all slots are
-busy, the handler returns `429 Too Many Requests` without queuing or reading
+body read (up to 1 MiB) and the whole authorization call.
+
+When both listeners serve SARs, the two main aliases together can use at
+most **56 slots**, leaving eight reserved for the dedicated listener.
+Main traffic cannot borrow idle reserved slots. The dedicated listener
+can use all 64 when available. If only one listener serves SARs, it gets
+all 64. The reservation does not split the per-IP token bucket.
+
+At either concurrency limit the handler returns `429 Too Many Requests` without queuing or reading
 the body, even for an IP with tokens remaining. This request still spends a
 token. The error message is `Too many concurrent SubjectAccessReviews, please
 try again later`. HTTP/1 connections are closed on this rejection so a slow
@@ -226,7 +233,7 @@ See [Security Best Practices](./security-best-practices.md#rate-limiting) for co
 
 3. **Automated tooling:** Scripts or CI/CD pipelines making rapid API calls. Consider adding delays between requests or authenticating for higher limits.
 
-4. **Concurrent SARs:** One slow source or a delayed hub or spoke can occupy all 64 slots. Check listener logs for 429s and compare live-read latency and traffic distribution across replicas. A different IP does not bypass the concurrency limit.
+4. **Concurrent SARs:** Slow uploads or a delayed hub or spoke can exhaust the main listener's 56 slots in dual-listener mode or the pod's 64 slots. Compare listener 429s, live-read latency and traffic distribution across replicas. A different IP does not bypass the concurrency limit.
 
 ### Verifying rate limiter behavior
 

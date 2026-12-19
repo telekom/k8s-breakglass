@@ -158,7 +158,7 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.NoError(t, live.Status().Update(ctx, cc))
 		bare, err := p.GetWebhookClients(ctx, cc.Name)
 		require.NoError(t, err)
-		require.Same(t, explicit, bare, "proving uniqueness must not reset the budget")
+		require.Same(t, explicit.Config.RateLimiter, bare.Config.RateLimiter, "proving uniqueness must not reset the budget")
 		current, err := p.GetAcrossAllNamespaces(ctx, cc.Name)
 		require.NoError(t, err)
 		require.Equal(t, cc.ResourceVersion, current.ResourceVersion)
@@ -173,7 +173,7 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.NoError(t, live.Update(ctx, cc))
 		bare, err = p.GetWebhookClients(ctx, cc.Name)
 		require.NoError(t, err)
-		require.NotSame(t, explicit, bare)
+		require.NotSame(t, explicit.Config.RateLimiter, bare.Config.RateLimiter)
 		_, err = explicit.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
 		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
 	})
@@ -203,7 +203,7 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.True(t, review.Status.Allowed)
 		bare, err := provider.GetWebhookClients(ctx, b.Name)
 		require.NoError(t, err)
-		require.Same(t, clients, bare)
+		require.Same(t, clients.Config.RateLimiter, bare.Config.RateLimiter)
 		b.Status.Conditions = []metav1.Condition{{
 			Type: "Ready", Status: metav1.ConditionTrue, Reason: "ValidationSucceeded", LastTransitionTime: metav1.Now(),
 		}}
@@ -214,7 +214,7 @@ func TestClientProviderRealAPI(t *testing.T) {
 		}, 10*time.Second, 10*time.Millisecond)
 		afterStatus, err := provider.GetWebhookClients(ctx, b.Name)
 		require.NoError(t, err)
-		require.Same(t, clients, afterStatus, "a status write must not reset the shared budget")
+		require.Same(t, bare, afterStatus, "a status write must not reset the shared budget")
 		require.True(t, provider.IsSecretTracked(ns, secret.Name))
 		secret.Data["value"] = kubeconfig(t, config.Host+"/rotated")
 		require.NoError(t, live.Update(ctx, secret))
@@ -262,7 +262,11 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.ErrorContains(t, err, "multiple ClusterConfigs")
 		namespaced, err := provider.GetWebhookClients(ctx, cacheKey(left, name))
 		require.NoError(t, err)
-		require.Same(t, webhook, namespaced)
+		require.Same(t, webhook.Config.RateLimiter, namespaced.Config.RateLimiter)
+		_, err = webhook.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+		_, err = namespaced.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.NoError(t, err)
 		explicit, err := provider.GetClientset(ctx, cacheKey(left, name))
 		require.NoError(t, err)
 		require.Same(t, first, explicit)
@@ -271,6 +275,13 @@ func TestClientProviderRealAPI(t *testing.T) {
 			cc, err := provider.GetAcrossAllNamespaces(ctx, name)
 			return err == nil && cc.Namespace == left
 		}, 10*time.Second, 10*time.Millisecond)
+		recovered, err := provider.GetWebhookClients(ctx, name)
+		require.NoError(t, err)
+		require.Same(t, namespaced.Config.RateLimiter, recovered.Config.RateLimiter)
+		_, err = recovered.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.NoError(t, err)
+		_, err = webhook.Core.Namespaces().Get(ctx, left, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded, "restoring uniqueness must not revive the old bare client")
 	})
 
 	t.Run("ClusterConfig reference changes and deletion invalidate all layers", func(t *testing.T) {

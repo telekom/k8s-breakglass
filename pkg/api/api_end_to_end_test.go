@@ -83,6 +83,11 @@ type apiEndToEndEnv struct {
 
 func setupAPIEndToEndEnv(t *testing.T) *apiEndToEndEnv {
 	t.Helper()
+	return setupAPIEndToEndEnvWithWebhook(t, config.ServerWebhook{})
+}
+
+func setupAPIEndToEndEnvWithWebhook(t *testing.T, listener config.ServerWebhook) *apiEndToEndEnv {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	env := &apiEndToEndEnv{t: t, clusterName: e2eClusterName, allowSessionSAR: true}
@@ -182,6 +187,7 @@ func setupAPIEndToEndEnv(t *testing.T) *apiEndToEndEnv {
 	provider := cluster.NewClientProvider(cli, logger.Sugar())
 
 	cfg := config.Config{Frontend: config.Frontend{BaseURL: "https://breakglass.example"}}
+	cfg.Server.Webhook = listener
 	auth := NewAuth(logger.Sugar(), cfg)
 
 	middleware := testIdentityMiddleware()
@@ -372,18 +378,43 @@ func (b stalledSARBody) Read([]byte) (int, error) {
 }
 
 func TestAuthorizationInFlightLimit(t *testing.T) {
-	env := setupAPIEndToEndEnv(t)
+	dual := config.ServerWebhook{ListenAddress: ":8443"}
+	for _, tc := range []struct {
+		name     string
+		listener config.ServerWebhook
+		fillMain bool
+	}{
+		{"main only", config.ServerWebhook{}, false},
+		{"dedicated only", config.ServerWebhook{ListenAddress: ":8443", DisableOnMainListener: true}, false},
+		{"dual dedicated can use all slots", dual, false},
+		{"dual stalled main uploads leave dedicated slots", dual, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAuthorizationInFlightLimit(t, tc.listener, tc.fillMain)
+		})
+	}
+}
+
+func testAuthorizationInFlightLimit(t *testing.T, listener config.ServerWebhook, fillMain bool) {
+	env := setupAPIEndToEndEnvWithWebhook(t, listener)
 	t.Cleanup(env.Close)
 	t.Cleanup(env.server.Close)
-	env.server.config.Server.Webhook.ListenAddress = ":8443"
-	require.NoError(t, env.server.registerWebhookListener(env.webhookController))
-	dedicated := env.server.webhookServer.Handler
-	main := env.handler
+	var listeners []http.Handler
+	if !listener.DisableOnMainListener {
+		listeners = append(listeners, env.handler)
+	}
+	if listener.Enabled() {
+		listeners = append(listeners, env.server.webhookServer.Handler)
+	}
+	// The dedicated listener, or the main listener when it is the only one.
+	unrestricted := listeners[len(listeners)-1]
 	path := fmt.Sprintf(sarPathTemplate, env.clusterName)
 	legacy := strings.TrimPrefix(path, "/api")
 	post := func(h http.Handler, route, addr string, body io.Reader) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, route, body)
 		req.RemoteAddr = addr
+		req.Host = "localhost:8443"
+		req.Header.Set("X-Forwarded-Port", "8443")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		return w
@@ -405,30 +436,54 @@ func TestAuthorizationInFlightLimit(t *testing.T) {
 		return true, nil
 	})
 	// Either error leaking a slot would keep the 64th request from entering.
-	require.Equal(t, http.StatusUnprocessableEntity, post(main, path, source, strings.NewReader("{")).Code)
-	require.Equal(t, http.StatusInternalServerError, post(dedicated, legacy, source, strings.NewReader(strings.Replace(valid, "requester", "panic", 1))).Code)
+	require.Equal(t, http.StatusUnprocessableEntity, post(listeners[0], path, source, strings.NewReader("{")).Code)
+	require.Equal(t, http.StatusInternalServerError, post(listeners[0], legacy, source, strings.NewReader(strings.Replace(valid, "requester", "panic", 1))).Code)
 
-	for range 63 {
-		wg.Go(func() {
-			w := post(main, path, source, stalledSARBody{entered, release})
-			assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
-		})
-	}
-	wg.Go(func() {
-		w := post(dedicated, legacy, source, strings.NewReader(valid))
-		assert.Equal(t, http.StatusOK, w.Code)
-	})
 	timeout := time.After(10 * time.Second)
-	for range 64 {
+	waitForEntry := func() {
 		select {
 		case <-entered:
 		case <-timeout:
-			t.Fatal("expected 63 uploads and one parsed authorization to hold all slots")
+			t.Fatal("expected a free SAR slot")
 		}
 	}
+	stallUploads := func(h http.Handler, count int) {
+		for range count {
+			wg.Go(func() {
+				body := io.MultiReader(strings.NewReader("{"), stalledSARBody{entered, release})
+				w := post(h, path, source, body)
+				assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
+			})
+		}
+		for range count {
+			waitForEntry()
+		}
+	}
+	assertSaturated := func(h http.Handler) {
+		t.Helper()
+		for _, route := range []string{path, legacy} {
+			body := &limitedReader{data: []byte("{"), limit: 1}
+			w := post(h, route, "192.0.2.2:443", body)
+			require.Equal(t, http.StatusTooManyRequests, w.Code)
+			require.Zero(t, body.offset, "overload must reject before reading the body")
+			require.Contains(t, w.Body.String(), "TOO_MANY_REQUESTS")
+		}
+	}
+	remaining := 64
+	if fillMain {
+		stallUploads(env.handler, 56)
+		assertSaturated(env.handler)
+		remaining -= 56
+	}
+	stallUploads(unrestricted, remaining-1)
+	wg.Go(func() {
+		w := post(unrestricted, legacy, source, strings.NewReader(valid))
+		assert.Equal(t, http.StatusOK, w.Code)
+	})
+	waitForEntry()
 
 	// Unlike a recorder, net/http can wait for the unread HTTP/1 body before responding.
-	server := httptest.NewServer(main)
+	server := httptest.NewServer(listeners[0])
 	t.Cleanup(server.Close)
 	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 5*time.Second)
 	require.NoError(t, err)
@@ -441,22 +496,18 @@ func TestAuthorizationInFlightLimit(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 
-	for _, h := range []http.Handler{main, dedicated} {
-		for _, route := range []string{path, legacy} {
-			body := &limitedReader{data: []byte("{"), limit: 1}
-			w := post(h, route, "192.0.2.2:443", body)
-			require.Equal(t, http.StatusTooManyRequests, w.Code)
-			require.Zero(t, body.offset, "overload must reject before reading the body")
-			require.Contains(t, w.Body.String(), "TOO_MANY_REQUESTS")
-		}
+	for _, h := range listeners {
+		assertSaturated(h)
 	}
 
 	unblock()
-	w := post(main, legacy, source, strings.NewReader(valid))
-	require.Equal(t, http.StatusOK, w.Code)
-	var review authorizationv1.SubjectAccessReview
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &review))
-	require.True(t, review.Status.Allowed, "reason: %s", review.Status.Reason)
+	for _, h := range listeners {
+		w := post(h, legacy, source, strings.NewReader(valid))
+		require.Equal(t, http.StatusOK, w.Code)
+		var review authorizationv1.SubjectAccessReview
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &review))
+		require.True(t, review.Status.Allowed, "reason: %s", review.Status.Reason)
+	}
 }
 
 func TestEndToEndSARDeniedWithoutSession(t *testing.T) {

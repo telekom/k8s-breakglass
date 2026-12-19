@@ -93,7 +93,7 @@ not change any of these independent budgets:
 | Path | Default budget | Effect of saturation |
 | --- | --- | --- |
 | Incoming SAR POSTs | 1,000/s / 5,000 per source IP per pod, shared by both aliases and listeners | HTTP 429 before evaluating the SAR |
-| Concurrent SARs | 64 per pod across all IPs, aliases and listeners, from body read through authorization | HTTP 429 without queuing or reading another SAR body, even with tokens remaining |
+| Concurrent SARs | 64 per pod across all IPs, aliases and listeners, from body read through authorization. When both listeners serve SARs, the main listener can use at most 56. | HTTP 429 without queuing or reading another SAR body, even with tokens remaining |
 | Other main API requests, excluding static assets | 20/s / 50 per IP; `/api/config` without authentication also has 10/s / 20 | HTTP 429; authenticated and session creation limits still apply independently |
 | Outgoing webhook calls to one spoke | 1,000/s / 5,000 per cached target per pod, shared by capability discovery, functional RBAC probes, fallback SARs, pod and namespace reads | client-go waits for tokens or fails against the request deadline. Set both [`spec.qps` and `spec.burst`](./cluster-config.md#client-configuration) to override. |
 | Live reads on the hub | Without an explicit `kubernetes.context`, controller-runtime sets unset QPS to `-1` (no client throttle). Explicit context loading keeps client-go defaults of 5/s / 10 when unset. | Client-side waits when limited; Kubernetes API Priority and Fairness, network and server capacity still apply in either case. |
@@ -110,9 +110,13 @@ the theoretical admission budget only when traffic reaches both.
 The concurrency limit bounds accepted raw bodies to `64 × 1 MiB = 64 MiB`
 at a time, **not** total memory. Buffer growth, decoded requests, caches,
 connections and HTTP/TLS overhead cost extra. It does not limit open sockets.
-At 100 ms average handler time, 64 slots can sustain at most about 640 SARs/s
-per pod, even with spare tokens. One source can occupy all slots. Limit
-connections and slow uploads upstream and watch for 429s in listener logs.
+When both listeners serve SARs, eight slots are reserved for the dedicated
+listener so stalled main uploads cannot occupy all 64. The dedicated listener
+can use all 64 slots when free, as can either listener if it serves SARs
+alone. At 100 ms average handler time, that is at most about 640 SARs/s per
+pod, or 560/s for main traffic in dual-listener mode. The reserve does not
+isolate per-IP tokens, CPU or hub capacity. Limit connections and slow
+uploads upstream and watch for 429s in listener logs.
 
 These limits do not authenticate callers. Restrict both routes and prefer the
 [dedicated mTLS listener](./webhook-setup.md#dedicated-mtls-listener).
@@ -131,10 +135,17 @@ check the spoke authorizer's timeout and failure policy.
 | Concurrent misses for one user/cluster share work. A negative lookup suppresses repeat fallback LISTs for one second. | Distinct pairs typically need distinct live LISTs. Email addresses and `system:serviceaccount:` subjects match exactly; short human names may require additional alias searches. |
 | Request-local impersonation headers and lazy namespace labels | Each functional RBAC probe is live. A required namespace selector reads labels once per decision, not once per pod lifetime. Matching Keycloak approver checks reread credentials even with warm membership. |
 
-An invalidation or privileged rebuild starts a new client budget. After
-waiting for tokens, a queued request checks that its client is still current
-before using the transport. An old probe cannot publish a capability for
-the replacement. A functional RBAC probe, session SAR, pod or namespace
+Credential or target invalidation and privileged rebuilds start a new client
+budget. Bare and namespace-qualified names get separate typed clients on
+first use, but share the budget and transport. After waiting for tokens,
+each request checks expiry and invalidation for its original name. A duplicate
+name blocks bare-name dispatch without evicting qualified clients.
+This check does not take the provider lock. Capability publication locks only
+the affected client, so an old probe cannot overwrite the replacement's
+verdict. Cold OIDC setup can still delay **acquiring** a client, not dispatch
+on a client already acquired for another spoke.
+
+A functional RBAC probe, session SAR, pod or namespace
 read rejected as superseded can retry once while the request is active,
 only for the same ClusterConfig UID, generation and spec. Ordinary denials
 and network errors do not trigger this retry. Required namespace selectors
