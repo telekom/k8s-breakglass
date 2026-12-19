@@ -196,8 +196,10 @@ the final wave's `authorization` object in `samples.json`. The summary and
 PR comment compare medians across three trials, not pooled percentiles. Batch
 throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
-limit is 1,000/s with a 5,000-request burst on either listener, independent
-of the ordinary API limit. At 200 hub QPS with a fresh
+limit is 1,000/s with a 5,000-request burst shared across both listeners,
+independent of the ordinary API limit. A separate 64-request concurrency
+limit applies across all sources per pod. The 32-worker tests below exercise
+the token buckets, not that ceiling. At 200 hub QPS with a fresh
 400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
 passes with at least 256 requests, CI also reports throughput and p50/p95
 for the first 256 completions. They can exhaust the initial budget when a

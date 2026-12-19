@@ -197,6 +197,33 @@ test('preserve the comparison and fall back to a link only if it fits', async t 
   assert.equal(writes.length, 1);
 });
 
+test('link only the successful same-repository preview for the exact published extraction', async t => {
+  const { client, dir, pull, comments, writes, execute } = fixture(t);
+  comments.push({ user: bot, body: comparison, id: 1 });
+  const download = client.download;
+  let published;
+  client.download = async route => {
+    if (route.startsWith('/actions/')) return download();
+    assert.equal(route, '/contents/pr/5/projections.artifact.json?ref=gh-pages');
+    if (!published) throw Object.assign(new Error('missing preview'), { status: 404 });
+    return published;
+  };
+  const internal = { ...run, conclusion: 'success', head_repository: repo };
+  pull.head.repo = repo;
+  await execute(internal);
+  published = Buffer.from('{}');
+  await execute(internal);
+  published = readFileSync(join(dir, 'projections.artifact.json'));
+  await execute({ ...internal, conclusion: 'failure' });
+  pull.head.repo = run.head_repository;
+  await execute({ ...run, conclusion: 'success' });
+  assert.equal(writes.length, 4);
+  for (const [, , body] of writes) assert.doesNotMatch(body, /github\.io/);
+  pull.head.repo = repo;
+  await execute(internal);
+  assert.ok(writes.at(-1)[2].includes('[All projections and JSON](https://org.github.io/project/pr/5/)'));
+});
+
 test('missing merge revisions leave comments untouched; unrelated API errors propagate', async t => {
   const { client, comments, writes, execute } = fixture(t);
   comments.push({ user: bot, body: legacy, id: 1 });

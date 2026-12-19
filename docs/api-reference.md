@@ -802,8 +802,11 @@ Used by Kubernetes authorization webhook to validate requests.
 `POST /api/breakglass/webhook/authorize/{cluster-name}` and the legacy
 `POST /breakglass/webhook/authorize/{cluster-name}` share a
 [SAR limit](./rate-limiting.md#sar-webhook-limiter) of 1,000/s per source
-IP per pod (burst 5,000). The ordinary API limit does not apply. A `429 Too
-Many Requests` is an HTTP error, not a `200` review with `allowed: false`.
+IP per pod (burst 5,000). Both listeners and all source IPs also share
+64 concurrent requests per pod, including uploads and authorization calls.
+Exhausting either limit returns `429 Too Many Requests` before the handler
+reads the body. This is an HTTP error, not a `200` review with `allowed: false`.
+The ordinary API limit does not apply.
 
 The endpoint does not read an `Authorization` header, so the kube-apiserver webhook kubeconfig needs no token. To authenticate the API server, opt in to mTLS with [`clientAuth`](configuration-reference.md#clientauth-optional) or the dedicated [`webhook`](configuration-reference.md#webhook-optional) listener.
 

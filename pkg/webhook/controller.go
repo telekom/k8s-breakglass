@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -42,7 +43,10 @@ import (
 // will be provided as the `search` query parameter to pre-populate the cluster filter in the UI.
 const denyReasonMessage = "Access denied. To request temporary access via Breakglass, visit %s?search=%s and open a new request. Include the reason for access, the target cluster, and the requested group(s). If you need help, contact your platform admins."
 
-const maxSARBodySize = 1 << 20 // 1 MiB
+const (
+	maxSARBodySize  = 1 << 20 // 1 MiB
+	maxInFlightSARs = 64
+)
 
 const auditNamespaceLabelLookupTimeout = 500 * time.Millisecond
 
@@ -342,6 +346,7 @@ type WebhookController struct {
 	// tests).
 	attachedEmit    func(context.Context, *audit.Event) audit.EmitResult
 	rateLimiter     *ratelimit.IPRateLimiter // per-IP rate limiter for SAR requests
+	inFlightSARs    atomic.Int32             // shared by both listeners, aliases and all client IPs
 	activityTracker *ActivityTracker         // optional buffered session activity tracker (#314)
 }
 
@@ -975,6 +980,17 @@ func (b *WebhookController) Handlers() []gin.HandlerFunc {
 }
 
 func (wc *WebhookController) handleAuthorize(c *gin.Context) {
+	if wc.inFlightSARs.Add(1) > maxInFlightSARs {
+		wc.inFlightSARs.Add(-1)
+		// Don't let net/http wait for a slow HTTP/1 upload before sending the 429.
+		if c.Request.ProtoMajor == 1 {
+			c.Header("Connection", "close")
+		}
+		apiresponses.RespondTooManyRequests(c, "Too many concurrent SubjectAccessReviews, please try again later")
+		return
+	}
+	defer wc.inFlightSARs.Add(-1)
+
 	// Phase 1: Parse & validate SAR request
 	s, ok := wc.parseSARRequest(c)
 	if !ok {

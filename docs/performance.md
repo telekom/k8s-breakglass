@@ -90,9 +90,10 @@ to Kubernetes. The former main-listener ceiling of 20/s with a burst of 50
 now applies only to ordinary API traffic. Changing the pod memory limit does
 not change any of these independent budgets:
 
-| Path | Default rate / burst | Effect of saturation |
+| Path | Default budget | Effect of saturation |
 | --- | --- | --- |
 | Incoming SAR POSTs | 1,000/s / 5,000 per source IP per pod, shared by both aliases and listeners | HTTP 429 before evaluating the SAR |
+| Concurrent SARs | 64 per pod across all IPs, aliases and listeners, from body read through authorization | HTTP 429 without queuing or reading another SAR body, even with tokens remaining |
 | Other main API requests, excluding static assets | 20/s / 50 per IP; `/api/config` without authentication also has 10/s / 20 | HTTP 429; authenticated and session creation limits still apply independently |
 | Outgoing webhook calls to one spoke | 1,000/s / 5,000 per cached target per pod, shared by capability discovery, functional RBAC probes, fallback SARs, pod and namespace reads | client-go waits for tokens or fails against the request deadline. Set both [`spec.qps` and `spec.burst`](./cluster-config.md#client-configuration) to override. |
 | Live reads on the hub | Without an explicit `kubernetes.context`, controller-runtime sets unset QPS to `-1` (no client throttle). Explicit context loading keeps client-go defaults of 5/s / 10 when unset. | Client-side waits when limited; Kubernetes API Priority and Fairness, network and server capacity still apply in either case. |
@@ -106,7 +107,14 @@ two spoke calls per decision would use 1,000 tokens/s at 500 decisions/s.
 New replicas start with fresh buckets and cold caches. Two pods double
 the theoretical admission budget only when traffic reaches both.
 
-Neither limit authenticates callers. Restrict both routes and prefer the
+The concurrency limit bounds accepted raw bodies to `64 × 1 MiB = 64 MiB`
+at a time, **not** total memory. Buffer growth, decoded requests, caches,
+connections and HTTP/TLS overhead cost extra. It does not limit open sockets.
+At 100 ms average handler time, 64 slots can sustain at most about 640 SARs/s
+per pod, even with spare tokens. One source can occupy all slots. Limit
+connections and slow uploads upstream and watch for 429s in listener logs.
+
+These limits do not authenticate callers. Restrict both routes and prefer the
 [dedicated mTLS listener](./webhook-setup.md#dedicated-mtls-listener).
 It uses the TCP peer IP; the main listener honors only configured trusted
 proxies. Size ingress limits independently. Bound retries and back off with

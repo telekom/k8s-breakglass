@@ -19,7 +19,7 @@ Main listener
   Static assets                         -> no API limiter
   Other API requests                    -> 20/s per IP -> endpoint-specific limits
   Registered SAR POSTs                  --+
-Dedicated webhook listener                +-> shared SAR limiter: 1,000/s per IP
+Dedicated webhook listener                +-> 1,000 SARs/s per IP -> 64 in flight per pod
   Registered SAR POSTs                  --+
 ```
 
@@ -30,7 +30,7 @@ Ordinary API requests must pass both the **global per-IP limiter** (20 req/s, bu
 - **Auth-optional endpoints** (e.g., `/api/config`, `/api/identity-provider`): Global limiter → Authenticated limiter (10 req/s unauthenticated, 50 req/s authenticated)
 - **Auth-required API routes** (e.g., `/api/sessions`): Global limiter → Authenticated limiter (50 req/s per user)
 
-SAR POSTs use **only the SAR limiter**. Neither budget consumes the other's tokens.
+SAR POSTs use the SAR token bucket and a separate concurrency limit, not the ordinary API budget.
 The exception matches the registered method and Gin route template, not a URL prefix.
 Other methods, lookalike paths and the disabled-on-main 404 routes retain the global limit.
 
@@ -105,6 +105,15 @@ for outbound client budgets, shared source IPs and scaling limits.
 | Entry MaxAge | 5 minutes |
 
 **Source:** `ratelimit.DefaultSARConfig()`
+
+Each webhook controller also admits **64 concurrent SARs total** across
+both listeners, both aliases, all clusters and all IPs. A slot covers the
+body read (up to 1 MiB) and the whole authorization call. If all slots are
+busy, the handler returns `429 Too Many Requests` without queuing or reading
+the body, even for an IP with tokens remaining. This request still spends a
+token. The error message is `Too many concurrent SubjectAccessReviews, please
+try again later`. HTTP/1 connections are closed on this rejection so a slow
+upload cannot delay the response.
 
 ## Response Format
 
@@ -216,6 +225,8 @@ See [Security Best Practices](./security-best-practices.md#rate-limiting) for co
 2. **Shared NAT/proxy:** Multiple users behind the same NAT share a single rate limit bucket. Consider configuring `trustedProxies` and ensuring your proxy forwards `X-Forwarded-For`.
 
 3. **Automated tooling:** Scripts or CI/CD pipelines making rapid API calls. Consider adding delays between requests or authenticating for higher limits.
+
+4. **Concurrent SARs:** One slow source or a delayed hub or spoke can occupy all 64 slots. Check listener logs for 429s and compare live-read latency and traffic distribution across replicas. A different IP does not bypass the concurrency limit.
 
 ### Verifying rate limiter behavior
 

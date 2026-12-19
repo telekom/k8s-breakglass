@@ -39,6 +39,44 @@ In the same read-only job:
   request comparison comments render their own diff images in
   `Projections pull request`.
 
+## Interactive catalogue
+
+[Open the Projections catalogue](https://telekom.github.io/k8s-breakglass/).
+The root links to `main/` after the first successful main publication and to
+`pr/<number>/` for open previews. Each index identifies the projected commit
+(the merge commit for a PR) and links **every extracted projection, including
+unchanged ones**. Open `<id>.html` to explore a projection, or download the
+original `projections.artifact.json`, `projections/<id>.json` and any
+`verifications/<id>.json` using the paths in the manifest. Changed-versus-base
+views remain in the upstream PR comparison, not a second extraction.
+
+1. On a fresh read-only runner, `catalogue` installs the same pinned,
+   attestation-verified CLI and reads the immutable extraction by artifact ID.
+   The upstream archive reader bounds both compressed and expanded data to
+   32 MiB. The renderer checks the repository, run, attempt, event, revision,
+   IDs, paths and SHA-256 digests. It passes only saved JSON to `projections
+   show --from ... --html` outside the checkout without `--trust`. No HTML
+   from the extractor is published.
+2. CI opens each viewer's compressed payload, compares it with the original
+   document and exercises updates, stale replays and removal against a
+   disposable Git remote. Download `projections-html` from the run for seven
+   days, unzip it and open `index.html` offline. Fork and Dependabot PRs also
+   get this artifact but cannot publish on the shared Pages origin.
+3. Only public, non-fork repositories publish on `main` pushes and eligible
+   same-repository PRs. The separate writer trusts internal branches' workflow
+   and publication script, not extractors or project build steps. It downloads
+   the verified catalogue by ID, checks the current branch or open PR head
+   under the shared Pages lock, replaces just that target on `gh-pages` and
+   rebuilds the index. Configure GitHub Pages to serve `gh-pages` from `/`.
+   CI waits for the actual manifest and index to match and checks every file
+   over HTTPS before linking the deployment from the run summary.
+
+The viewers are self-contained, so each includes its own copy of the
+Inspector. The writer refuses a combined tree over 950 MB rather than
+truncating a catalogue or removing another open preview. Run the closed-PR
+sweep if needed. A failed deployment is not a successful publication: check
+the run's offline artifact and the revision shown on the site.
+
 ## Pull request comparisons and PR comment
 
 After a non-cancelled `Projections` workflow run completes, the
@@ -85,7 +123,9 @@ After a non-cancelled `Projections` workflow run completes, the
    fallback comment without overwriting the older comparison.
    Without a completed comparison, the PR base must still be current.
    It appends rule IDs, outcomes, selection counts and a link to the full
-   summary, never arbitrary diagnostics. It preserves the comparison header
+   summary, never arbitrary diagnostics. It links the complete Pages preview
+   only for successful internal runs whose published manifest still matches
+   the saved extraction byte for byte. It preserves the comparison header
    and images. Without a comparison for the current head, only warnings and
    failures get a separate comment, removed on recovery. It also removes
    obsolete v0.4.0 sticky comments owned by GitHub Actions. Stale runs and
@@ -123,16 +163,18 @@ attestation or SARIF upload.
 - **Additional built-in extractors:** `kubernetes-resources` does not render Kustomize
   overlays or Helm templates (charts are already diffed via `helm-rendered`);
   the repository has no committed OpenAPI specification for `openapi-spec`.
-- **Commit-only README snapshots, `hosted-url`, and Mermaid comments:** No
-  hosted Projections viewer or README snapshot embeds are used, and the
-  built-in PNG diff + HTML viewer + PR Artifacts tab links provide richer
-  diffs than Mermaid comment fallbacks.
+- **Commit-only README snapshots, `hosted-url`, and Mermaid comments:** The
+  upstream hosted service uses `<owner>/<repo>/pull/...` and `commit/...`,
+  not the static Pages layout. Link the verified catalogue directly. The
+  built-in PNG diff, HTML and PR Artifacts tab already provide interactive
+  comparisons without separate README or Mermaid embeds.
 
 ## Preview cleanup and known limits
 
-The `Projections preview cleanup` workflow removes legacy `gh-pages` previews
+The `Projections preview cleanup` workflow removes `gh-pages` previews
 (without creating `gh-pages` when absent) and per-PR `projections-snapshots`
-directories when a same-repository PR closes. Close-time cleanup queues
+directories when a same-repository PR closes. It shares the global Pages
+publication lock so `main/` and other previews survive. Close-time cleanup queues
 behind direct PR comparisons for the same repository and head branch, so a
 publisher already running cannot recreate previews after removal. The
 weekly sweep also covers races with main-push comparison batches.

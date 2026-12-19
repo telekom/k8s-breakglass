@@ -51,6 +51,21 @@ export function summarize(manifest, files) {
   return { lines, issues };
 }
 
+async function catalogueLink(client, run, number, manifest) {
+  if (run.conclusion !== 'success' || run.head_repository.full_name !== client.repository) return '';
+  // A skipped publisher also leaves the workflow green. Never link a previous preview.
+  try {
+    const published = await client.download(`/contents/pr/${number}/${artifactManifest}?ref=gh-pages`,
+      1024 * 1024, { accept: 'application/vnd.github.raw+json' });
+    if (!published.equals(manifest)) return '';
+  } catch (error) {
+    if (error.status === 404) return '';
+    throw error;
+  }
+  const [owner, repo] = client.repository.split('/');
+  return `[All projections and JSON](https://${owner}.github.io/${repo}/pr/${number}/)`;
+}
+
 async function enrich(client, run, server, expectedNumber) {
   if (run.event !== 'pull_request' || run.repository?.full_name !== client.repository || run.conclusion === 'cancelled') return;
   const artifacts = await client.list(`/actions/runs/${run.id}/artifacts?name=projections`, { key: 'artifacts' });
@@ -102,7 +117,10 @@ async function enrich(client, run, server, expectedNumber) {
     const current = comparison ?? fallback;
     const original = comparison?.body.split(marker)[0] ?? `${standalone}\n### Projections for \`${head.slice(0, 8)}\``;
     const link = `[Structural rules](${server}/${client.repository}/actions/runs/${run.id})`;
-    let body = lines.length ? `${original}${marker}#### ${link}\n\n${lines.join('\n')}` : original;
+    const pages = await catalogueLink(client, run, number, files.get(artifactManifest));
+    const links = [link, pages].filter(Boolean).join(' · ');
+    let body = lines.length || pages ? `${original}${marker}#### ${links}\n\n${lines.join('\n')}`.trimEnd() : original;
+    if (body.length > 65536) body = `${original}${marker}${links}`;
     if (body.length > 65536) body = `${original}${marker}${link}`;
     if (body.length <= 65536 && body !== current?.body) {
       await client.request(current ? `/issues/comments/${current.id}` : route, {

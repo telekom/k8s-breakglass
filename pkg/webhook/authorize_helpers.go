@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -171,10 +170,7 @@ func (wc *WebhookController) parseSARRequest(c *gin.Context) (*authorizeState, b
 		c.Status(http.StatusUnprocessableEntity)
 		return nil, false
 	}
-	// restore body for potential downstream reads (not strictly needed here)
-	c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-	// Log raw request body at debug (truncate to 8KB to avoid huge logs)
+	// Don't restore the body: Gin pools contexts and no later phase needs the raw bytes.
 	s.reqLog = system.GetReqLogger(c, wc.log)
 	s.reqLog = system.EnrichReqLoggerWithAuth(c, s.reqLog)
 	s.reqLog.Debugw("SubjectAccessReview request received", "bodySize", len(bodyBytes))

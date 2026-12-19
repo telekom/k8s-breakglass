@@ -2,9 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Removes legacy Pages previews and the per-PR snapshot directory when a PR
-# closes. New comparisons use Projections' pull-request artifacts, which expire
-# after seven days; its shared snapshot branch is still cleaned up here.
+# Remove the complete Pages preview and comparison snapshots when a PR closes.
 #
 # Fork PRs receive a read-only token on pull_request: [closed], and GitHub
 # skips pull_request workflows for a PR with merge conflicts, closing included,
@@ -33,8 +31,12 @@ jobs:
     name: projections preview cleanup
     # Fork PR close events receive a read-only GITHUB_TOKEN; the weekly sweep cleans them up.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    concurrency:
+      group: projections-pages-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: read

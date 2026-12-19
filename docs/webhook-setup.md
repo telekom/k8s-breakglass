@@ -319,8 +319,11 @@ Where `{cluster-name}` must match:
 - The cluster identifier used in `BreakglassSession` resources
 
 Both POST aliases share a 1,000 requests/s, burst-5,000 bucket per client
-IP per replica, including when both listeners serve them. The main API's
-20/s limiter is independent. Check shared egress addresses, gateway limits
+IP per replica, including when both listeners serve them. The same replica
+accepts at most 64 concurrent SARs across **all** IPs and both listeners.
+Saturation returns HTTP 429 before the handler reads the body, without
+waiting for a slot. The main API's 20/s limiter is independent.
+Check shared egress addresses, gateway limits
 and the webhook timeout before sizing the [authorization pool](./performance.md).
 An HTTP 429 triggers error handling, not a SAR denial.
 
