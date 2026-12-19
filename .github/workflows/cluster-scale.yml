@@ -85,11 +85,11 @@ jobs:
               if [[ $rev == base ]]; then src="$PWD/baseline"; fi
               out="$PWD/profiles/$rev/$trial"
               mkdir -p "$out"
-              (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" \
+              (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" CLUSTER_SCALE_REVISION="$rev" \
                 "$RUNNER_TEMP/$rev.test" -test.run '^TestClusterWaves$' -test.v \
                 -test.timeout 5m) | tee "$RUNNER_TEMP/trial.log"
               echo "### Overload checks: $rev trial $trial" >> "$GITHUB_STEP_SUMMARY"
-              grep 'Overload .*HTTP 429' "$RUNNER_TEMP/trial.log" >> "$GITHUB_STEP_SUMMARY"
+              grep -E '^(.*Busy API server:|.*Overload ).*HTTP 429' "$RUNNER_TEMP/trial.log" >> "$GITHUB_STEP_SUMMARY"
               test -s "$out/samples.json"
               go tool pprof -top -nodecount=12 "$out/cpu.pprof" | tee "$out/cpu.txt"
               for profile in "$out"/sar-*.pprof; do
@@ -98,6 +98,7 @@ jobs:
               for metric in inuse_space alloc_space; do
                 go tool pprof -top -nodecount=12 "-$metric" "$out/heap.pprof" | tee "$out/$metric.txt"
               done
+              go tool pprof -top -cum -nodecount=30 -inuse_space "$out/heap-after-sar.pprof" > "$out/heap-after-sar.txt"
             done
           done
         shell: bash

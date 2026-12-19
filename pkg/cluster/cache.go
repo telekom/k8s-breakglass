@@ -15,9 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/clusterconfiglookup"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
+	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
 	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -28,11 +30,15 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/flowcontrol"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // ClientProvider resolves ClusterConfig objects and caches lightweight metadata.
 var ErrClusterConfigNotFound = errors.New("clusterconfig not found")
+
+// ErrWebhookClientBuild distinguishes invalid clients from unavailable REST configs.
+var ErrWebhookClientBuild = errors.New("failed to create webhook client")
 
 // Cache TTL defaults (can be overridden via environment variables)
 var (
@@ -71,15 +77,45 @@ type cachedRESTConfig struct {
 	clusterConfig *breakglassv1alpha1.ClusterConfig
 }
 
-// A full clientset can also serve core requests, but not vice versa.
-type cachedClientset struct {
-	clientset *kubernetes.Clientset
-	core      typedcorev1.CoreV1Interface
-	expiresAt time.Time
+// WebhookClients share a transport and rate budget, never request identities or decisions.
+// Config is an immutable copy for capability discovery with the same budget and invalidation fence.
+type WebhookClients struct {
+	Config        *rest.Config
+	Authorization *authorizationv1client.AuthorizationV1Client
+	Core          typedcorev1.CoreV1Interface
+	provider      *ClientProvider
 }
 
-func (c *cachedClientset) usable(coreOnly bool) bool {
-	return c != nil && (coreOnly || c.clientset != nil) && time.Now().Before(c.expiresAt)
+// WhileCurrent checks the client generation and optionally publishes derived
+// state before invalidation can race it. publish must not block or re-enter the provider.
+func (c *WebhookClients) WhileCurrent(name string, expected *breakglassv1alpha1.ClusterConfig, publish func()) error {
+	if p := c.provider; p != nil {
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		key := p.canonicalKeyLocked(name)
+		current := p.clientsets[key]
+		if current == nil || current.webhook != c || current.source != p.rest[key] {
+			return remoteclient.ErrSuperseded
+		}
+		if cc := current.source.clusterConfig; expected != nil && (expected.UID != cc.UID || expected.Generation != cc.Generation) {
+			return remoteclient.ErrSuperseded
+		}
+	}
+	if publish != nil {
+		publish()
+	}
+	return nil
+}
+
+type cachedClientset struct {
+	clientset *kubernetes.Clientset
+	webhook   *WebhookClients
+	source    *cachedRESTConfig
+}
+
+func (c *cachedClientset) usable(webhook bool) bool {
+	return c != nil && time.Now().Before(c.source.expiresAt) &&
+		((webhook && c.webhook != nil) || (!webhook && c.clientset != nil))
 }
 
 type cachedClusterName struct {
@@ -116,7 +152,7 @@ type ClientProvider struct {
 	// When a spoke becomes unreachable, the circuit opens and requests are rejected immediately
 	// instead of blocking on TCP timeout.
 	circuitBreakers *CircuitBreakerRegistry
-	// One core or full client per canonical cluster, evicted with its REST config.
+	// One entry per canonical cluster, evicted with its REST config.
 	clientsets map[string]*cachedClientset
 	// privilegedInputVersions records the resource versions of every hub-side
 	// object used to build a privileged target client. The target mutation fence
@@ -902,13 +938,61 @@ func NewAuthorizationClient(cfg *rest.Config) (*authorizationv1client.Authorizat
 	return authorizationv1client.NewForConfig(cfg)
 }
 
-// GetCoreV1Client avoids constructing unrelated API clients for namespace and pod reads.
-func (p *ClientProvider) GetCoreV1Client(ctx context.Context, name string) (typedcorev1.CoreV1Interface, error) {
+func (p *ClientProvider) newWebhookClients(key string, rc *rest.Config) (*WebhookClients, error) {
+	if err := validateClientRateLimit(rc); err != nil {
+		return nil, err
+	}
+	cfg := rest.CopyConfig(rc)
+	if cfg.UserAgent == "" {
+		cfg.UserAgent = rest.DefaultKubernetesUserAgent()
+	}
+	if cfg.RateLimiter == nil && cfg.QPS >= 0 {
+		// A newly shared client must not turn client-go's implicit 5/10 into
+		// the effective limit for an entire API server. Respect explicit settings.
+		if cfg.QPS == 0 && cfg.Burst == 0 {
+			budget := ratelimit.DefaultSARConfig()
+			cfg.QPS, cfg.Burst = float32(budget.Rate), budget.Burst
+		} else if cfg.QPS == 0 {
+			cfg.QPS = rest.DefaultQPS
+		}
+		cfg.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(cfg.QPS, cfg.Burst)
+	}
+	clients := &WebhookClients{Config: cfg, provider: p}
+	// client-go waits for a token before dispatch. Rotation during that wait
+	// must not send a queued request with the previous credentials.
+	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return promhttp.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if err := clients.WhileCurrent(key, nil, nil); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, err
+			}
+			return next.RoundTrip(req)
+		})
+	})
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("webhook transport: %w", err)
+	}
+	clients.Authorization, err = authorizationv1client.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("authorization client: %w", err)
+	}
+	clients.Core, err = typedcorev1.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("core client: %w", err)
+	}
+	return clients, nil
+}
+
+// GetWebhookClients keeps the webhook budget independent of general-purpose clientsets.
+func (p *ClientProvider) GetWebhookClients(ctx context.Context, name string) (*WebhookClients, error) {
 	entry, err := p.getClientset(ctx, name, true)
 	if err != nil {
 		return nil, err
 	}
-	return entry.core, nil
+	return entry.webhook, nil
 }
 
 // GetClientset returns a full clientset sharing the REST config's TTL and invalidation.
@@ -920,28 +1004,35 @@ func (p *ClientProvider) GetClientset(ctx context.Context, name string) (*kubern
 	return entry.clientset, nil
 }
 
-func (p *ClientProvider) getClientset(ctx context.Context, name string, coreOnly bool) (*cachedClientset, error) {
+func (p *ClientProvider) getClientset(ctx context.Context, name string, webhook bool) (*cachedClientset, error) {
 	if name == "" {
 		return nil, fmt.Errorf("cluster name must not be empty")
 	}
 
 	// Resolve and read under one lock so an invalidated alias cannot hit its old client.
 	p.mu.RLock()
-	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry.usable(coreOnly) {
+	key := p.canonicalKeyLocked(name)
+	if entry := p.clientsets[key]; entry.usable(webhook) {
 		p.mu.RUnlock()
+		if webhook {
+			if err := p.checkCircuit(key); err != nil {
+				return nil, err
+			}
+			metrics.ClusterCacheHits.WithLabelValues(name).Inc()
+		}
 		return entry, nil
 	}
 	p.mu.RUnlock()
 
 	// Share one retry across invalidation during the Secret read and client construction.
-	cs, err := p.buildClientset(ctx, name, coreOnly)
+	cs, err := p.buildClientset(ctx, name, webhook)
 	if errors.Is(err, remoteclient.ErrSuperseded) && ctx.Err() == nil {
-		return p.buildClientset(ctx, name, coreOnly)
+		return p.buildClientset(ctx, name, webhook)
 	}
 	return cs, err
 }
 
-func (p *ClientProvider) buildClientset(ctx context.Context, name string, coreOnly bool) (*cachedClientset, error) {
+func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhook bool) (*cachedClientset, error) {
 	// GetRESTConfig handles its own locking; we call it outside our lock.
 	rc, err := p.GetRESTConfig(ctx, name)
 	if err != nil {
@@ -949,39 +1040,46 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, coreOn
 	}
 
 	p.mu.RLock()
-	if entry := p.clientsets[p.canonicalKeyLocked(name)]; entry.usable(coreOnly) {
+	key := p.canonicalKeyLocked(name)
+	if entry := p.clientsets[key]; entry.usable(webhook) {
 		p.mu.RUnlock()
 		return entry, nil
 	}
 	p.mu.RUnlock()
 
 	entry := &cachedClientset{}
-	if coreOnly {
-		if err = validateClientRateLimit(rc); err == nil {
-			entry.core, err = typedcorev1.NewForConfig(rc)
+	if webhook {
+		entry.webhook, err = p.newWebhookClients(key, rc)
+		if err != nil {
+			return nil, fmt.Errorf("%w for cluster %s: %w", ErrWebhookClientBuild, name, err)
 		}
 	} else {
 		entry.clientset, err = kubernetes.NewForConfig(rc)
-		if err == nil {
-			entry.core = entry.clientset.CoreV1()
+		if err != nil {
+			return nil, fmt.Errorf("create clientset for cluster %s: %w", name, err)
 		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("create clientset for cluster %s: %w", name, err)
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	key := p.canonicalKeyLocked(name)
+	key = p.canonicalKeyLocked(name)
 	// Rotation or a new namesake can invalidate the input during construction.
 	current := p.rest[key]
 	if current == nil || current != p.rest[name] || current.config != rc || !strings.Contains(key, "/") {
 		return nil, fmt.Errorf("cluster %s: REST config changed while creating clientset: %w", name, remoteclient.ErrSuperseded)
 	}
-	if cached := p.clientsets[key]; cached.usable(coreOnly) {
-		return cached, nil
+	if cached := p.clientsets[key]; cached != nil && cached.source == current {
+		if cached.usable(webhook) {
+			return cached, nil
+		}
+		// Publish a new immutable entry without resetting the other client's bucket.
+		if webhook {
+			entry.clientset = cached.clientset
+		} else {
+			entry.webhook = cached.webhook
+		}
 	}
-	entry.expiresAt = current.expiresAt
+	entry.source = current
 	p.clientsets[key] = entry
 	return entry, nil
 }

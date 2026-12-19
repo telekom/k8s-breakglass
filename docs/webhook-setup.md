@@ -318,6 +318,12 @@ Where `{cluster-name}` must match:
 - A `ClusterConfig` resource name in the hub cluster
 - The cluster identifier used in `BreakglassSession` resources
 
+Both POST aliases share a 1,000 requests/s, burst-5,000 bucket per client
+IP per replica, including when both listeners serve them. The main API's
+20/s limiter is independent. Check shared egress addresses, gateway limits
+and the webhook timeout before sizing the [authorization pool](./performance.md).
+An HTTP 429 triggers error handling, not a SAR denial.
+
 Notes on matching behavior
 
 - The `{cluster-name}` path segment is used by the webhook to determine which managed cluster the request targets. The webhook will match this value against the following, in order of relevance:
@@ -341,6 +347,9 @@ discover approved sessions by cluster and user.
 Authorization selection normally uses the indexed shared cache. If that cache
 has not observed a newly approved session yet, the selection path refreshes
 from the live API reader before deciding that no session exists.
+A recent negative lookup can suppress a repeat live miss for one second;
+it does not suppress a newly visible eligible session. A warm spoke client
+does not cache a decision. Session-derived allows still require live checks.
 
 ### Transport authentication
 

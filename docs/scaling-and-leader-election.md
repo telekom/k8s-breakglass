@@ -189,6 +189,12 @@ breakglass-controller \
 
 ✅ Stateless endpoints scale horizontally
 
+Each API replica runs its own informers, cached spoke clients and rate
+limiters. Leader election does not divide these costs. Both authorization
+POST routes share one 1,000/s, burst-5,000 budget per source IP on a pod;
+another pod helps only if it receives traffic. Check request distribution,
+ready endpoints and hub capacity during [scale-out and cooldown](./performance.md#size-and-scale-the-authorization-pool).
+
 ### Pattern 3: Multiple Replicas - All Components Without Leader Election (unsafe)
 
 ```bash

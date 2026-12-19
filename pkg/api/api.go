@@ -210,16 +210,17 @@ func NewServer(log *zap.Logger, cfg config.Config,
 	// handler panicked.
 	engine.Use(accessLog(log), recoverPanics(log))
 
-	// Basic per-IP rate limiter for public/unauthenticated endpoints
-	// This applies to all requests before authentication (e.g., /api/config, /api/identity-provider)
-	// Uses a moderate limit: 20 req/s per IP, burst of 50
-	// Authenticated endpoints have separate, more generous per-user limits applied in their handlers
-	// Static assets are excluded from rate limiting as they are immutable cached resources
 	publicRateLimiter := ratelimit.New(ratelimit.DefaultAPIConfig())
-	engine.Use(publicRateLimiter.MiddlewareWithExclusions([]string{
-		"/assets/", // Static assets (JS, CSS, fonts)
-		"/favicon", // Favicon files
-	}))
+	limitAPI := publicRateLimiter.MiddlewareWithExclusions([]string{"/assets/", "/favicon"})
+	engine.Use(func(c *gin.Context) {
+		// Only the two registered POST routes have the controller's own SAR budget.
+		const route = "/" + webhookBasePath + webhook.AuthorizePath
+		if path := c.FullPath(); c.Request.Method == http.MethodPost && (path == "/api"+route || path == route) {
+			c.Next()
+			return
+		}
+		limitAPI(c)
+	})
 
 	// Configure trusted proxies for X-Forwarded-For headers
 	// Only trust proxies that are explicitly configured (typically the ingress/load balancer)

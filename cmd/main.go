@@ -706,7 +706,7 @@ func registerClusterCacheHandlers(ctx context.Context, cfg *cli.Config, mgr ctrl
 		log.Infow("Cache invalidation handlers disabled via --enable-controllers=false")
 		return nil
 	}
-	if err := cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log); err != nil {
+	if err := cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log, breakglass.ForgetProbeCapability); err != nil {
 		log.Warnw("Failed to register cluster cache invalidation handlers", "error", err)
 		return fmt.Errorf("register cluster cache invalidation handlers: %w", err)
 	}

@@ -85,34 +85,76 @@ spec:
 
 ## Understand overload
 
-The main HTTP listener applies 20 requests/s per source IP (burst 50),
-including SARs. Unauthenticated `/api/config` also has 10/s (burst 20).
-The SAR controller applies 1,000/s (burst 5,000). A
-[dedicated webhook listener](./webhook-setup.md) avoids the browser/API
-middleware; secure it with client authentication and restrict network access.
-Limits are per process, not a fleet-wide quota. Check NAT and proxy settings.
-Back off with jitter on 429s and bound retries. A 429, timeout or malformed
-response is not a denial decision; check the spoke authorizer's failure policy.
+Count **SubjectAccessReviews (SARs) reaching the webhook**, not every request
+to Kubernetes. The former main-listener ceiling of 20/s with a burst of 50
+now applies only to ordinary API traffic. Changing the pod memory limit does
+not change any of these independent budgets:
 
-One repeated missing user/cluster pair can share one live LIST during the
-one-second negative cache interval. Distinct pairs normally require a LIST
-each. Email addresses and `system:serviceaccount:` identities use exact
-session matching. Short human usernames may need additional cluster-wide
-LISTs to find email aliases. At the CI hub client's 200 QPS with 400 initial tokens, 900 such reads
-alone take at least `(900 - 400) / 200 = 2.5 s`. Compare the first 256
-completions with the entire pass: faster early answers can mean more later
-requests wait in the limiter. A short peak is not sustainable throughput.
+| Path | Default rate / burst | Effect of saturation |
+| --- | --- | --- |
+| Incoming SAR POSTs | 1,000/s / 5,000 per source IP per pod, shared by both aliases and listeners | HTTP 429 before evaluating the SAR |
+| Other main API requests, excluding static assets | 20/s / 50 per IP; `/api/config` without authentication also has 10/s / 20 | HTTP 429; authenticated and session creation limits still apply independently |
+| Outgoing webhook calls to one spoke | 1,000/s / 5,000 per cached target per pod, shared by capability discovery, functional RBAC probes, fallback SARs, pod and namespace reads | client-go waits for tokens or fails against the request deadline. Set both [`spec.qps` and `spec.burst`](./cluster-config.md#client-configuration) to override. |
+| Live reads on the hub | Without an explicit `kubernetes.context`, controller-runtime sets unset QPS to `-1` (no client throttle). Explicit context loading keeps client-go defaults of 5/s / 10 when unset. | Client-side waits when limited; Kubernetes API Priority and Fairness, network and server capacity still apply in either case. |
+
+For example, 400 spokes sending two SARs/s each through one NAT address
+use 800 of one pod's 1,000 incoming tokens/s. At three each, 1,200/s drains
+a full bucket in about `5,000 / (1,200 - 1,000) = 25 s` if the pod keeps up.
+Separate addresses have separate incoming buckets, **not** separate CPU or
+hub capacity. Multiple API servers for one spoke share its outgoing bucket:
+two spoke calls per decision would use 1,000 tokens/s at 500 decisions/s.
+New replicas start with fresh buckets and cold caches. Two pods double
+the theoretical admission budget only when traffic reaches both.
+
+Neither limit authenticates callers. Restrict both routes and prefer the
+[dedicated mTLS listener](./webhook-setup.md#dedicated-mtls-listener).
+It uses the TCP peer IP; the main listener honors only configured trusted
+proxies. Size ingress limits independently. Bound retries and back off with
+jitter. A 429, timeout or malformed response is **not** a denial decision;
+check the spoke authorizer's timeout and failure policy.
+
+## What stays warm
+
+| Reused within one replica | What still costs a request |
+| --- | --- |
+| Indexed ClusterConfigs, session discovery, escalation and policy informer data | Live session refresh and final grant and cluster checks protect against expiration, revocation and replacement. No final decision is cached by Breakglass. |
+| One webhook transport and typed clients per canonical target, not per identity. REST config lifetime: 15 min for kubeconfig, 5 min for OIDC, subject to invalidation. | Cold kubeconfig reads fetch the Secret. Rotation, deletion and ClusterConfig spec changes invalidate clients. Status writes refresh the cached object without resetting the budget. OIDC injects current credentials. |
+| Conclusive impersonation capability results for up to 10 min | Auto-detection reads the spoke version and, on supported versions, makes a separate UID-bearing probe. ClusterConfig add, replacement, spec change or deletion clears the verdict on API replicas. Controller reconciliation can clear it earlier. |
+| Concurrent misses for one user/cluster share work. A negative lookup suppresses repeat fallback LISTs for one second. | Distinct pairs typically need distinct live LISTs. Email addresses and `system:serviceaccount:` subjects match exactly; short human names may require additional alias searches. |
+| Request-local impersonation headers and lazy namespace labels | Each functional RBAC probe is live. A required namespace selector reads labels once per decision, not once per pod lifetime. Matching Keycloak approver checks reread credentials even with warm membership. |
+
+An invalidation or privileged rebuild starts a new client budget. After
+waiting for tokens, a queued request checks that its client is still current
+before using the transport. An old probe cannot publish a capability for
+the replacement. Functional RBAC can retry once with fresh clients for the
+same ClusterConfig UID and generation. Another race fails the check. This
+protects against **observed** rotation; it cannot eliminate watch lag or
+recall a request already sent to the spoke.
+
+The API server's own authorization cache is separate. Keep positive caching
+off (`cacheAuthorizedRequests: false` or the [legacy zero TTLs](./webhook-setup.md))
+so a revoked grant cannot remain usable there. Negative decision caching can
+delay new approvals.
 
 ## CI evidence and limits
 
 - **Cluster scale** compares three fresh processes per revision on one
   runner. Inspect the job summary and seven-day `cluster-profiles` artifact:
   manager CPU/heap, separate burst and fleet CPU profiles, allocation,
-  latency and request counts. The default mixed batch uses 400 active
+  latency and request counts. Compare the post-GC `heap-after-sar.pprof`
+  with `heap.pprof` for retained growth including clients, sessions and
+  metrics, not just the largest transient RSS. The default mixed batch uses 400 active
   clusters out of 900 configured, 2,000 distinct users and 2,000 service
-  account subjects. It drives the main HTTP handler with 32 workers. The
-  other scenarios isolate the SAR controller. The overload checks run
-  in-process, not against a deployed endpoint. One loopback API server
+  account subjects. It drives the main HTTP handler with 32 workers twice:
+  first with a deliberately constrained hub client (200 QPS / 400 burst),
+  then with fresh session discovery and the normal unlimited client-side
+  rate for live reads. Both reuse warm spoke clients. At 200 QPS, 900 live
+  LISTs alone take at least `(900 - 400) / 200 = 2.5 s`; 4,400 take 20 s.
+  Compare the first 256 completions with the entire pass: faster early
+  answers can mean more later requests wait. Neither is a sustained rate.
+  Separately, one source sends 1,024 valid SARs across both aliases,
+  followed by [bounded overload and recovery checks](./cluster-config.md#authorization-request-latency).
+  The HTTP tests run in-process, not against a deployed endpoint. One loopback API server
   represents the fleet; these are not 400 control planes, external logins or
   independent network paths.
 - **E2E Bootstrap Smoke** uses a separate API-only Deployment on disposable
@@ -121,7 +163,9 @@ requests wait in the limiter. A short peak is not sustainable throughput.
   checks decisions and revocation on both, then verifies 2 → 1 and denial
   on the survivor. Pending and revoked sessions must produce an explicit
   denial, not a lookup failure, skipped check or evaluation error.
-  The fixture uses 50m requested CPU, a 30% target and
-  60 seconds of downscale stabilization to keep CI bounded. These are not
-  production defaults. This test verifies scaling and consistency, not
+  The fixture requests 50m CPU, targets 30% (15m) and stabilizes scale-in
+  for 60 seconds. During scale-out one client attempts two concurrent SARs
+  every 40 ms (nominally 50/s); approvals must exceed `50 + 20 * elapsed_seconds`, the
+  former burst plus refill. CI logs the actual rate and transition times.
+  These are not production defaults. This test verifies scaling and consistency, not
   linear throughput or a production latency objective.

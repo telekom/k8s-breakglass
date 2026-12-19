@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/flowcontrol"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -820,7 +821,7 @@ func TestRESTConfigCacheTTL_Expiry(t *testing.T) {
 // Race Condition Prevention Tests
 // ============================================================================
 
-func TestCoreClientSharesFullClientsetAndRateChecks(t *testing.T) {
+func TestWebhookClientsShareOneBudgetUntilConfigExpiry(t *testing.T) {
 	ctx := t.Context()
 	p, _ := registryTestProvider(t, mustBuildKubeconfigYAML("https://target.example"))
 	cfg, err := p.GetRESTConfig(ctx, "target")
@@ -828,19 +829,111 @@ func TestCoreClientSharesFullClientsetAndRateChecks(t *testing.T) {
 	invalid := rest.CopyConfig(cfg)
 	invalid.QPS, invalid.Burst = 10, 0
 	p.rest["target"].config = invalid
-	_, err = p.GetCoreV1Client(ctx, "target")
+	_, err = p.GetWebhookClients(ctx, "target")
+	require.ErrorIs(t, err, ErrWebhookClientBuild)
 	require.ErrorContains(t, err, "burst is required")
 
-	p.rest["target"].config = cfg
-	core, err := p.GetCoreV1Client(ctx, "target")
+	explicit := rest.CopyConfig(cfg)
+	explicit.QPS, explicit.Burst = 1, 1
+	p.rest["target"].config = explicit
+	clients, err := p.GetWebhookClients(ctx, "target")
 	require.NoError(t, err)
-	require.Equal(t, "target.example", core.RESTClient().Get().URL().Host)
+	require.Equal(t, "target.example", clients.Core.RESTClient().Get().URL().Host)
 	full, err := p.GetClientset(ctx, "registry/target")
 	require.NoError(t, err)
 	require.Equal(t, "target.example", full.AuthorizationV1().RESTClient().Get().URL().Host)
-	reused, err := p.GetCoreV1Client(ctx, "target")
+	reused, err := p.GetWebhookClients(ctx, "registry/target")
 	require.NoError(t, err)
-	require.Same(t, full.CoreV1(), reused)
+	require.Same(t, clients, reused)
+	require.True(t, clients.Authorization.RESTClient().GetRateLimiter().TryAccept())
+	require.False(t, reused.Core.RESTClient().GetRateLimiter().TryAccept(), "a core read cannot spend a second burst")
+	require.True(t, full.CoreV1().RESTClient().GetRateLimiter().TryAccept(), "non-webhook clients are independent")
+
+	p.rest["target"].expiresAt = time.Now().Add(-time.Second)
+	fresh, err := p.GetWebhookClients(ctx, "target")
+	require.NoError(t, err)
+	require.NotSame(t, clients, fresh)
+	shared, err := p.GetRESTConfig(ctx, "target")
+	require.NoError(t, err)
+	require.Nil(t, shared.RateLimiter, "do not mutate the shared rest.Config")
+	for range 256 {
+		require.True(t, fresh.Authorization.RESTClient().GetRateLimiter().TryAccept())
+	}
+}
+
+func TestConcurrentWebhookAndFullClientPublication(t *testing.T) {
+	p, _ := registryTestProvider(t, mustBuildKubeconfigYAML("https://target.example"))
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	var first atomic.Pointer[WebhookClients]
+	for i := range 32 {
+		wg.Go(func() {
+			if i%2 == 0 {
+				_, err := p.GetClientset(ctx, "registry/target")
+				assert.NoError(t, err)
+			}
+			clients, err := p.GetWebhookClients(ctx, "target")
+			if assert.NoError(t, err) {
+				first.CompareAndSwap(nil, clients)
+				assert.Same(t, first.Load(), clients, "concurrent builds must not split the spoke's budget")
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestWarmWebhookClientsRespectOpenCircuit(t *testing.T) {
+	hub, _ := registryTestProvider(t, mustBuildKubeconfigYAML("https://target.example"))
+	cb := DefaultClusterCircuitBreakerConfig()
+	cb.Enabled, cb.FailureThreshold = true, 1
+	p := NewClientProviderWithCircuitBreaker(hub.k8s, zap.NewNop().Sugar(), cb)
+	_, err := p.GetWebhookClients(t.Context(), "target")
+	require.NoError(t, err)
+	p.RecordFailure("registry/target", &TransientServerError{StatusCode: http.StatusServiceUnavailable})
+	_, err = p.GetWebhookClients(t.Context(), "target")
+	require.ErrorIs(t, err, ErrCircuitOpen)
+}
+
+type rotatingLimiter struct {
+	flowcontrol.RateLimiter
+	rotate func()
+}
+
+func (l rotatingLimiter) Wait(ctx context.Context) error {
+	l.rotate()
+	return l.RateLimiter.Wait(ctx)
+}
+
+func TestWebhookDoesNotDispatchAfterRotationDuringThrottle(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	var dispatched atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dispatched.Add(1) }))
+	defer old.Close()
+	replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"replacement"}}`))
+	}))
+	defer replacement.Close()
+	p, secret := registryTestProvider(t, mustBuildKubeconfigYAML(old.URL))
+	rc, err := p.GetRESTConfig(t.Context(), "target")
+	require.NoError(t, err)
+	cfg := rest.CopyConfig(rc)
+	cfg.RateLimiter = rotatingLimiter{flowcontrol.NewFakeAlwaysRateLimiter(), sync.OnceFunc(func() {
+		secret.Data["value"] = mustBuildKubeconfigYAML(replacement.URL)
+		require.NoError(t, p.k8s.Update(t.Context(), secret))
+		p.InvalidateSecret(secret.Namespace, secret.Name)
+	})}
+	p.rest["target"].config = cfg
+	clients, err := p.GetWebhookClients(t.Context(), "target")
+	require.NoError(t, err)
+	_, err = clients.Authorization.RESTClient().Post().Resource("selfsubjectaccessreviews").Body([]byte("{}")).DoRaw(t.Context())
+	require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+	require.Zero(t, dispatched.Load())
+	fresh, err := p.GetWebhookClients(t.Context(), "registry/target")
+	require.NoError(t, err)
+	ns, err := fresh.Core.Namespaces().Get(t.Context(), "replacement", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "replacement", ns.Name)
 }
 
 func TestGetClientsetRetriesSupersededSecretReadOnce(t *testing.T) {

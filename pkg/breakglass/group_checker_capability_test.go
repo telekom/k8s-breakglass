@@ -298,10 +298,8 @@ func TestCapabilityDetection_TransientFailureIsNotCached(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	got := detectProbeCapability(context.Background(), &rest.Config{Host: srv.URL}, cluster)
-
-	assert.Equal(t, impersonation.SupportUnknown, got.Support,
-		"a transient failure must not settle capability")
+	_, err := CanGroupsDoConstrained(t.Context(), &rest.Config{Host: srv.URL}, nil, probeSAR(), cluster, nil)
+	require.Error(t, err)
 	assert.Equal(t, impersonation.SupportUnknown, probeCapabilities.Get(cluster).Support,
 		"a transient failure must not be CACHED, or a blip pins the spoke for the TTL")
 }

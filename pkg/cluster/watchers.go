@@ -6,6 +6,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"go.uber.org/zap"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientcache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -14,7 +15,7 @@ import (
 // RegisterInvalidationHandlers wires controller-runtime cache event handlers to keep the ClientProvider caches fresh.
 // It watches ClusterConfig and Secret events to invalidate cached ClusterConfigs and REST configs whenever
 // a relevant object changes or is deleted.
-func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provider *ClientProvider, log *zap.SugaredLogger) error {
+func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provider *ClientProvider, log *zap.SugaredLogger, onClusterChange ...func(string)) error {
 	if provider == nil {
 		return fmt.Errorf("client provider is nil")
 	}
@@ -30,6 +31,11 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 	if err != nil {
 		return fmt.Errorf("get ClusterConfig informer: %w", err)
 	}
+	notify := func(name string) {
+		for _, changed := range onClusterChange {
+			changed(name)
+		}
+	}
 	if _, err := ccInformer.AddEventHandler(clientcache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			cfg := extractClusterConfig(obj)
@@ -43,6 +49,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				provider.forgetBareNameLocked(cfg.Name)
 			}
 			provider.mu.Unlock()
+			notify(cfg.Name)
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldCfg := extractClusterConfig(oldObj)
@@ -53,7 +60,20 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 			if oldCfg != nil && oldCfg.ResourceVersion == newCfg.ResourceVersion {
 				return
 			}
+			// A readiness write must refresh the object without resetting client
+			// budgets or invalidating already queued requests.
+			if oldCfg != nil && oldCfg.UID == newCfg.UID && oldCfg.Generation == newCfg.Generation &&
+				newCfg.DeletionTimestamp.IsZero() && apiequality.Semantic.DeepEqual(oldCfg.Spec, newCfg.Spec) {
+				key := cacheKey(newCfg.Namespace, newCfg.Name)
+				provider.mu.Lock()
+				if cached := provider.data[key]; cached != nil && cached.ResourceVersion == oldCfg.ResourceVersion {
+					provider.data[key] = newCfg.DeepCopy()
+				}
+				provider.mu.Unlock()
+				return
+			}
 			provider.Invalidate(newCfg.Namespace, newCfg.Name)
+			notify(newCfg.Name)
 			if log != nil {
 				log.Debugw("ClusterConfig cache invalidated", "cluster", fmt.Sprintf("%s/%s", newCfg.Namespace, newCfg.Name))
 			}
@@ -64,6 +84,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 				return
 			}
 			provider.Invalidate(cfg.Namespace, cfg.Name)
+			notify(cfg.Name)
 			if log != nil {
 				log.Debugw("ClusterConfig cache invalidated due to delete", "cluster", fmt.Sprintf("%s/%s", cfg.Namespace, cfg.Name))
 			}

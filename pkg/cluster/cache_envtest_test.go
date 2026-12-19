@@ -20,6 +20,7 @@ import (
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap/zaptest"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -157,19 +158,39 @@ func TestClientProviderRealAPI(t *testing.T) {
 		namespaces, err := before.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
 		require.NoError(t, err)
 		require.NotEmpty(t, namespaces.Items, "Secret-derived client must actually reach the API server")
-		core, err := provider.GetCoreV1Client(ctx, cacheKey(ns, b.Name))
+		clients, err := provider.GetWebhookClients(ctx, cacheKey(ns, b.Name))
 		require.NoError(t, err)
-		actual, err := core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		actual, err := clients.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
 		require.NoError(t, err)
 		require.Equal(t, ns, actual.Name)
-		bare, err := provider.GetCoreV1Client(ctx, b.Name)
+		review, err := clients.Authorization.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: ns},
+			},
+		}, metav1.CreateOptions{})
 		require.NoError(t, err)
-		require.Same(t, core, bare)
+		require.True(t, review.Status.Allowed)
+		bare, err := provider.GetWebhookClients(ctx, b.Name)
+		require.NoError(t, err)
+		require.Same(t, clients, bare)
+		b.Status.Conditions = []metav1.Condition{{
+			Type: "Ready", Status: metav1.ConditionTrue, Reason: "ValidationSucceeded", LastTransitionTime: metav1.Now(),
+		}}
+		require.NoError(t, live.Status().Update(ctx, b))
+		require.Eventually(t, func() bool {
+			current, err := provider.GetAcrossAllNamespaces(ctx, b.Name)
+			return err == nil && current.ResourceVersion == b.ResourceVersion && len(current.Status.Conditions) == 1
+		}, 10*time.Second, 10*time.Millisecond)
+		afterStatus, err := provider.GetWebhookClients(ctx, b.Name)
+		require.NoError(t, err)
+		require.Same(t, clients, afterStatus, "a status write must not reset the shared budget")
 		require.True(t, provider.IsSecretTracked(ns, secret.Name))
 		secret.Data["value"] = kubeconfig(t, config.Host+"/rotated")
 		require.NoError(t, live.Update(ctx, secret))
 		waitEvicted(t, keys...)
 		require.False(t, provider.IsSecretTracked(ns, secret.Name))
+		_, err = clients.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
 		for _, key := range keys {
 			cfg, err := provider.GetRESTConfig(ctx, key)
 			require.NoError(t, err)
@@ -178,12 +199,15 @@ func TestClientProviderRealAPI(t *testing.T) {
 		after, err := provider.GetClientset(ctx, a.Name)
 		require.NoError(t, err)
 		require.NotSame(t, before, after)
-		rotated, err := provider.GetCoreV1Client(ctx, b.Name)
+		rotated, err := provider.GetWebhookClients(ctx, b.Name)
 		require.NoError(t, err)
-		require.Contains(t, rotated.RESTClient().Get().URL().Path, "/rotated")
+		require.Contains(t, rotated.Core.RESTClient().Get().URL().Path, "/rotated")
+		require.Contains(t, rotated.Authorization.RESTClient().Post().URL().Path, "/rotated")
 		require.NoError(t, live.Delete(ctx, secret))
 		waitEvicted(t, keys...)
 		_, err = provider.GetRESTConfig(ctx, a.Name)
+		require.ErrorContains(t, err, "fetch kubeconfig secret")
+		_, err = provider.GetWebhookClients(ctx, b.Name)
 		require.ErrorContains(t, err, "fetch kubeconfig secret")
 	})
 
@@ -194,6 +218,8 @@ func TestClientProviderRealAPI(t *testing.T) {
 		newCluster(t, left, name, newSecret(t, left, "credentials", config.Host).Name)
 		first, err := provider.GetClientset(ctx, name)
 		require.NoError(t, err)
+		webhook, err := provider.GetWebhookClients(ctx, name)
+		require.NoError(t, err)
 		duplicate := newCluster(t, right, name, newSecret(t, right, "credentials", config.Host).Name)
 		require.Eventually(t, func() bool {
 			_, err := provider.GetClientset(ctx, name)
@@ -201,6 +227,11 @@ func TestClientProviderRealAPI(t *testing.T) {
 		}, 10*time.Second, 10*time.Millisecond)
 		_, err = provider.GetAcrossAllNamespaces(ctx, name)
 		require.ErrorContains(t, err, "multiple ClusterConfigs")
+		_, err = provider.GetWebhookClients(ctx, name)
+		require.ErrorContains(t, err, "multiple ClusterConfigs")
+		namespaced, err := provider.GetWebhookClients(ctx, cacheKey(left, name))
+		require.NoError(t, err)
+		require.Same(t, webhook, namespaced)
 		explicit, err := provider.GetClientset(ctx, cacheKey(left, name))
 		require.NoError(t, err)
 		require.Same(t, first, explicit)
@@ -407,6 +438,11 @@ func TestClientProviderRealAPI(t *testing.T) {
 			t.Helper()
 			cfg, err := provider.GetRESTConfig(ctx, cc.Name)
 			require.NoError(t, err)
+			clients, err := provider.GetWebhookClients(ctx, cc.Name)
+			require.NoError(t, err)
+			injected, err := clients.Authorization.RESTClient().Get().AbsPath("/spoke").DoRaw(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "Bearer "+expected, string(injected))
 			httpClient, err := rest.HTTPClientFor(cfg)
 			require.NoError(t, err)
 			response, err := httpClient.Get(server.URL + "/spoke")

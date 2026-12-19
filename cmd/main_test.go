@@ -13,9 +13,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 	"github.com/telekom/k8s-breakglass/pkg/cli"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
+	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,6 +62,19 @@ func TestAPIOnlyInvalidatesWarmClusterAlias(t *testing.T) {
 	found, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
 	require.NoError(t, err)
 	require.Equal(t, first.Namespace, found.Namespace)
+
+	capabilities := breakglass.ProbeCapabilityCache()
+	t.Cleanup(func() { breakglass.ForgetProbeCapability(first.Name) })
+	capabilities.RecordConfigured(first.Name, impersonation.SupportNo, impersonation.ModeLegacy)
+	statusOnly := first.DeepCopy()
+	statusOnly.ResourceVersion = "status-update"
+	informer.Update(first, statusOnly)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get(first.Name).Support)
+	next := statusOnly.DeepCopy()
+	next.Generation++
+	next.ResourceVersion = "spec-update"
+	informer.Update(statusOnly, next)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get(first.Name).Support)
 
 	mgr.informers.Error = errors.New("watch unavailable")
 	require.ErrorIs(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log), mgr.informers.Error)

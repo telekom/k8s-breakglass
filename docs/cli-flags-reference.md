@@ -789,6 +789,8 @@ When **enabled** (default):
 #### `--disable-session-rate-limit`
 
 Disable per-user rate limiting on session creation (`POST /api/breakglassSessions`).
+This does not change the [authorization webhook limit](./rate-limiting.md#sar-webhook-limiter)
+of 1,000 requests/s per source IP (burst 5,000) or any outbound Kubernetes client rate.
 
 | Property | Value |
 |----------|-------|

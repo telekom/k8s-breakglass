@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -321,7 +322,7 @@ type WebhookController struct {
 	config                  config.Config
 	sesManager              *breakglass.SessionManager
 	escalManager            *escalation.EscalationManager
-	canDoFn                 breakglass.CanGroupsDoFunction
+	canDoFn                 breakglass.CanGroupsDoFunction // optional override for tests
 	ccProvider              *cluster.ClientProvider
 	denyEval                *policy.Evaluator
 	podFetchFn              PodFetchFunction                                                      // optional override for testing
@@ -899,9 +900,12 @@ func (*WebhookController) BasePath() string {
 	return "breakglass/webhook"
 }
 
+// AuthorizePath is the Gin route template, not a URL prefix.
+const AuthorizePath = "/authorize/:cluster_name"
+
 func (wc *WebhookController) Register(rg *gin.RouterGroup) error {
 	wc.log.With("path", "breakglass/webhook").Info("Registering webhook controller routes")
-	rg.POST("/authorize/:cluster_name", wc.handleAuthorize)
+	rg.POST(AuthorizePath, wc.handleAuthorize)
 	wc.log.Debug("Webhook controller routes registered successfully")
 	return nil
 }
@@ -1477,7 +1481,6 @@ func NewWebhookController(log *zap.SugaredLogger,
 		config:       cfg,
 		sesManager:   sesManager,
 		escalManager: escalManager,
-		canDoFn:      breakglass.CanGroupsDo,
 		ccProvider:   ccProvider,
 		denyEval:     denyEval,
 		// Per-IP rate limiter for SAR requests: 1000 req/s per IP, burst of 5000
@@ -1695,11 +1698,21 @@ func dedupeStrings(in []string) []string {
 // the request path uses authorizeViaSessionsWithCandidates so every independent
 // winner can be revalidated by the final live fence.
 func (wc *WebhookController) authorizeViaSessions(ctx context.Context, rc *rest.Config, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string) {
-	allowed, group, name, impersonated, _ := wc.authorizeViaSessionsWithCandidates(ctx, rc, sessions, incoming, clusterName, reqLog...)
+	if rc == nil {
+		return false, "", "", ""
+	}
+	authClient, err := cluster.NewAuthorizationClient(rc)
+	if err != nil {
+		if wc.log != nil {
+			wc.log.With("error", err).Error("failed creating clientset for session SAR")
+		}
+		return false, "", "", ""
+	}
+	allowed, group, name, impersonated, _ := wc.authorizeViaSessionsWithCandidates(ctx, authClient.SubjectAccessReviews(), sessions, incoming, clusterName, reqLog...)
 	return allowed, group, name, impersonated
 }
 
-func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Context, rc *rest.Config, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string, []sessionAuthorizationCandidate) {
+func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Context, sarClient authorizationv1client.SubjectAccessReviewInterface, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string, []sessionAuthorizationCandidate) {
 	// Resolve logger once to avoid repeated if/else chains.
 	log := wc.log
 	if len(reqLog) > 0 && reqLog[0] != nil {
@@ -1708,14 +1721,6 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 	if len(sessions) == 0 || (incoming.Spec.ResourceAttributes == nil && incoming.Spec.NonResourceAttributes == nil) {
 		return false, "", "", "", nil
 	}
-	authClient, err := cluster.NewAuthorizationClient(rc)
-	if err != nil {
-		if log != nil {
-			log.With("error", err).Error("failed creating clientset for session SAR")
-		}
-		return false, "", "", "", nil
-	}
-	sarClient := authClient.SubjectAccessReviews()
 	var firstGroup, firstName, firstImpersonated string
 	var candidates []sessionAuthorizationCandidate
 	for _, s := range sessions {
@@ -1920,11 +1925,11 @@ func (wc *WebhookController) fetchPodFromCluster(ctx context.Context, clusterNam
 	if wc.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
 	}
-	core, err := wc.ccProvider.GetCoreV1Client(ctx, clusterName)
+	clients, err := wc.ccProvider.GetWebhookClients(ctx, clusterName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	pod, err := core.Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := clients.Core.Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pod %s/%s from cluster %s: %w", namespace, name, clusterName, err)
 	}
@@ -1942,11 +1947,11 @@ func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterNa
 	if wc.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
 	}
-	core, err := wc.ccProvider.GetCoreV1Client(ctx, clusterName)
+	clients, err := wc.ccProvider.GetWebhookClients(ctx, clusterName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	ns, err := core.Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	ns, err := clients.Core.Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get namespace %s from cluster %s: %w", namespace, clusterName, err)
 	}

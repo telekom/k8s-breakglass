@@ -19,9 +19,10 @@ artifact retention.
 
 In the same read-only job:
 
-- `authorization-flow` uses `go-request-flows` for the Gin webhook and its
-  calls into the session, escalation, cluster, policy, configuration and audit
-  packages. The route is relative to the API mount point. The
+- `authorization-flow` uses `go-request-flows` for the Gin API and webhook
+  routes and their calls into rate limiting, impersonation, session,
+  escalation, cluster, policy, configuration and audit packages. Dynamic
+  router prefixes may appear as expressions instead of concrete paths. The
   architecture diagram is a static comparison, not a runtime trace. It can
   include multiple interface implementations and stops at the package filter.
 - After extraction, `node --test .github/scripts/projections-pr-comment.test.mjs`

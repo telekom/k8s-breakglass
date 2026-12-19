@@ -14,11 +14,12 @@ function trials(...peaks) {
     clusters, peakKiB: peak * 1024, heapBytes: 20 * 1024 ** 2,
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
     secretGETs: 0, lookupUsec: clusters * 1000,
-    afterSARKiB: peak * 1024,
-    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy', 'selector', 'mixed'].map(name => {
-      const fleet = ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector', 'mixed'].includes(name);
-      return [name, { requests: name === 'mixed' ? clusters * 11 : fleet ? clusters : name === 'burst' ? 1800 : 100,
-        workers: name === 'mixed' ? 32 : fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
+    afterSARKiB: peak * 1024, afterSARHeapBytes: 30 * 1024 ** 2,
+    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy', 'selector', 'mixed', 'mixedDefault'].map(name => {
+      const mixed = name === 'mixed' || name === 'mixedDefault';
+      const fleet = mixed || ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector'].includes(name);
+      return [name, { requests: mixed ? clusters * 11 : fleet ? clusters : name === 'burst' ? 1800 : 100,
+        workers: mixed ? 32 : fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
         wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0,
         first256Usec: fleet ? 256000 : 0, first256P50Usec: fleet ? 1000 : 0, first256P95Usec: fleet ? 2000 : 0,
         cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
@@ -31,12 +32,22 @@ test('compare high-cardinality traffic and the post-authorization peak only for 
   const head = trials(100, 100, 100);
   for (const trial of head) {
     trial[3].authorization.mixed.wallUsec *= 2;
+    trial[3].authorization.mixedDefault.wallUsec /= 2;
     trial[3].afterSARKiB *= 2;
+    trial[3].afterSARHeapBytes *= 2;
   }
   const result = compare(base, head);
-  assert.match(result.comment, /Mixed users and service accounts .*3300\.00 \| 1650\.00/);
+  assert.match(result.comment, /Mixed users and service accounts \(200 QPS\).*3300\.00 \| 1650\.00/);
+  assert.match(result.comment, /Mixed users and service accounts \(default hub reads\).*3300\.00 \| 6600\.00/);
   assert.match(result.comment, /Peak RSS through authorization and overload .*100\.00 \| 200\.00/);
+  assert.match(result.comment, /Live heap after authorization and overload .*30\.00 \| 60\.00/);
+  delete head[0][3].afterSARHeapBytes;
+  assert.throws(() => compare(base, head), /Invalid authorization heap/);
+  head[0][3].afterSARHeapBytes = head[1][3].afterSARHeapBytes;
   head[0][3].authorization.mixed.requests--;
+  assert.throws(() => compare(base, head), /Invalid authorization sample/);
+  head[0][3].authorization.mixed.requests++;
+  delete head[0][3].authorization.mixedDefault;
   assert.throws(() => compare(base, head), /Invalid authorization sample/);
   head[0][3].afterSARKiB = 1;
   assert.throws(() => compare(base, head), /Invalid authorization RSS/);

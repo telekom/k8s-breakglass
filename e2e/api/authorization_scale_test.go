@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/e2e/helpers"
+	"golang.org/x/sync/errgroup"
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -121,16 +122,27 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 		var peak int32
 		interval := 2 * time.Second
 		if load {
-			interval = 60 * time.Millisecond // below the main listener's 20 requests/s per IP
+			interval = 40 * time.Millisecond
 		}
 		err := wait.PollUntilContextTimeout(ctx, interval, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
 			if load {
-				result, err := api.SendSAR(ctx, nil, s.Cluster, review)
-				if err != nil {
+				// Target 50/s with bounded concurrency even on a slow port-forward.
+				var results [2]*authorizationv1.SubjectAccessReview
+				var batch errgroup.Group
+				for i := range results {
+					batch.Go(func() error {
+						result, err := api.SendSAR(ctx, nil, s.Cluster, review)
+						results[i] = result
+						return err
+					})
+				}
+				if err := batch.Wait(); err != nil {
 					return false, err
 				}
-				checkDecision("scale-out", result, true)
-				requests++
+				for _, result := range results {
+					checkDecision("scale-out", result, true)
+					requests++
+				}
 			}
 			if time.Now().Before(nextCheck) {
 				return false, nil
@@ -174,8 +186,13 @@ func TestAuthorizationAutoscaling(t *testing.T) {
 			pods = slices.Compact(pods)
 			return len(pods) == int(want), nil
 		})
-		t.Logf("Authorization HPA: want=%d ready=%v peak CPU=%d%% requests=%d elapsed=%s", want, pods, peak, requests, time.Since(start))
+		elapsed := time.Since(start)
+		t.Logf("Authorization HPA: want=%d ready=%v peak CPU=%d%% requests=%d elapsed=%s approved/s=%.2f",
+			want, pods, peak, requests, elapsed, float64(requests)/elapsed.Seconds())
 		require.NoError(t, err)
+		if load {
+			require.Greater(t, requests, 50+int(20*elapsed.Seconds()), "actual approvals must exceed the former 20/s + 50 burst")
+		}
 		return pods
 	}
 

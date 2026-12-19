@@ -2681,9 +2681,6 @@ func TestNewWebhookController(t *testing.T) {
 	if wc.denyEval != denyEval {
 		t.Error("deny evaluator not set correctly")
 	}
-	if wc.canDoFn == nil {
-		t.Error("canDoFn should be set to default implementation")
-	}
 }
 
 // TestWebhookController_BasePath tests the BasePath method
@@ -2768,11 +2765,6 @@ func TestWebhookController_SetCanDoFn(t *testing.T) {
 	escalMgr := &escalation.EscalationManager{Client: cli}
 
 	wc := NewWebhookController(logger.Sugar(), config.Config{}, sesMgr, escalMgr, nil, nil)
-
-	// canDoFn is set to a default by NewWebhookController
-	if wc.canDoFn == nil {
-		t.Error("expected canDoFn to be set by default")
-	}
 
 	called := false
 	customFn := func(_ context.Context, _ *rest.Config, _ []string, _ authorizationv1.SubjectAccessReview, _ string) (bool, error) {

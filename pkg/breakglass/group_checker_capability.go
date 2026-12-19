@@ -44,8 +44,8 @@ func capabilityDetectionSpec() authorizationv1.SelfSubjectAccessReviewSpec {
 	}
 }
 
-// detectProbeCapability determines, and caches, whether a spoke can really do
-// constrained impersonation.
+// detectProbeCapability determines whether a spoke can really do constrained
+// impersonation. The caller publishes only if the spoke generation is current.
 //
 // # Why the obvious probe does not work
 //
@@ -103,16 +103,14 @@ func capabilityDetectionSpec() authorizationv1.SelfSubjectAccessReviewSpec {
 // retiring a legacy grant requires an explicit manual verification and an operator
 // assertion, and never keys off the gauge alone.
 //
-// A transient failure is never allowed to pin a spoke: an unreadable version or an
-// error that is not a clean authorization denial yields an UNCACHED
-// SupportUnknown, so the next request tries again. Unknown still attempts the
-// constrained path and falls back, i.e. exactly today's behaviour.
+// A transient failure of the UID probe yields an uncached SupportUnknown.
+// An unreadable server version instead selects the conservative legacy mode.
 func detectProbeCapability(
 	ctx context.Context,
 	rc *rest.Config,
 	clustername string,
 ) impersonation.Capability {
-	serverVersion, hint := probeVersionHint(rc)
+	serverVersion, hint := probeVersionHint(ctx, rc)
 
 	// Signal 1: a spoke whose release predates the feature is settled without a
 	// probe. An unparseable or unreadable version deliberately lands here too, via
@@ -124,7 +122,6 @@ func detectProbeCapability(
 			DetectedVia:   "version-floor",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		zap.S().Infow(
 			"Spoke cannot support constrained impersonation; using legacy impersonation. "+
 				"This is expected below Kubernetes 1.35 and whenever the spoke's version cannot be read.",
@@ -143,7 +140,6 @@ func detectProbeCapability(
 			DetectedVia:   "capability-probe",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		zap.S().Infow("Constrained impersonation confirmed on spoke",
 			"cluster", clustername, "serverVersion", serverVersion)
 		return entry
@@ -158,7 +154,6 @@ func detectProbeCapability(
 			DetectedVia:   "capability-probe",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		return entry
 
 	case isAuthorizationDenial(err):
@@ -168,7 +163,6 @@ func detectProbeCapability(
 			DetectedVia:   "capability-probe-denied",
 			ServerVersion: serverVersion,
 		}
-		probeCapabilities.Set(clustername, entry)
 		zap.S().Infow(
 			"Constrained impersonation is not usable on this spoke; using legacy impersonation. "+
 				"Expected when the ConstrainedImpersonation feature gate is disabled, or before "+
@@ -219,12 +213,12 @@ func runCapabilityProbe(ctx context.Context, rc *rest.Config) (bool, error) {
 // hint. A version that cannot be read yields SupportNo, matching VersionHint's
 // documented "assume unsupported" contract: the spoke then keeps the legacy
 // behaviour it already has.
-func probeVersionHint(rc *rest.Config) (string, impersonation.Support) {
+func probeVersionHint(ctx context.Context, rc *rest.Config) (string, impersonation.Support) {
 	dc, err := discovery.NewDiscoveryClientForConfig(rc)
 	if err != nil {
 		return "", impersonation.SupportNo
 	}
-	version, err := dc.ServerVersion()
+	version, err := dc.ServerVersionWithContext(ctx)
 	if err != nil || version == nil {
 		return "", impersonation.SupportNo
 	}

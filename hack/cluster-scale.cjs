@@ -26,7 +26,8 @@ const scenarios = [
   ['rbac', 'Fleet session RBAC deny', 16],
   ['policy', 'Fleet namespace policy deny', 16],
   ['selector', 'Fleet label selector deny', 16],
-  ['mixed', 'Mixed users and service accounts', 32],
+  ['mixed', 'Mixed users and service accounts (200 QPS)', 32],
+  ['mixedDefault', 'Mixed users and service accounts (default hub reads)', 32],
 ];
 
 // The privileged reporter must never interpolate PR-supplied strings.
@@ -85,13 +86,18 @@ function compare(base, head) {
     if (!Number.isSafeInteger(afterSARKiB) || afterSARKiB < peakKiB) throw Error('Invalid authorization RSS');
     return afterSARKiB;
   });
+  row('Live heap after authorization and overload', MiB, 'MiB', 8, samples => {
+    const { afterSARHeapBytes } = samples[3];
+    if (!Number.isSafeInteger(afterSARHeapBytes) || afterSARHeapBytes <= 0) throw Error('Invalid authorization heap');
+    return afterSARHeapBytes;
+  });
   const active = Math.min(400, size * 3);
   lines.push('', `Manager process only; ${size * 6} serial lookups, not full pod usage.`,
-    '', `### Authorization webhook (${size * 3} per fleet pass, 1,800 per burst, ${active * 11} mixed, 100 per other scenario)`,
+    '', `### Authorization webhook (${size * 3} per fleet pass, 1,800 per burst, ${active * 11} per mixed pass, 100 per other scenario)`,
     '', `Mixed: ${active} active clusters, ${active * 5} users, ${active * 5} service accounts, ${active} cross-cluster denials.`,
     '', '| SAR handler | Base | Head | Change |', '| --- | ---: | ---: | ---: |');
   for (const [name, label, concurrency, fixedCount] of scenarios) {
-    const requests = name === 'mixed' ? active * 11 : fixedCount ?? size * 3;
+    const requests = name === 'mixed' || name === 'mixedDefault' ? active * 11 : fixedCount ?? size * 3;
     const initialBurst = !fixedCount && requests >= 256;
     const workers = Math.min(concurrency, requests);
     const sample = samples => samples[3].authorization?.[name];
@@ -128,7 +134,7 @@ function compare(base, head) {
   lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB manager or ≥8 KiB/req SAR allocations, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
   const comment = [`### Cluster scale deviations: 3 × ${size} clusters`, '',
     '| Metric | Base | Head | Change |', '| --- | ---: | ---: | ---: |', ...deviations, '', lines.at(-1), '',
-    `Mixed: ${active} active clusters, ${active * 5} users and ${active * 5} service accounts. Fleet p50/p95 include hub throttling (200 QPS, burst 400). Faster early decisions can increase full-pass queueing; compare the first 256 completions separately.`];
+    `Mixed: ${active} active clusters, ${active * 5} users and ${active * 5} service accounts. Only the default hub reads pass removes the fixture's 200 QPS / 400 burst limiter for live reads. Faster early decisions can increase full-pass queueing; compare the first 256 completions separately.`];
   return { significant: deviations.length > 0, body: lines.join('\n'), comment: comment.join('\n') };
 }
 

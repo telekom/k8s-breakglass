@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/client-go/transport"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -658,6 +659,88 @@ func TestSendAuthorizationResponseDoesNotFenceIndependentRBAC(t *testing.T) {
 	var response SubjectAccessReviewResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	assert.True(t, response.Status.Allowed)
+}
+
+func TestPerformRBACCheckDuringCapabilityDetection(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	for _, change := range []string{"privileged refresh", "new generation"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			started, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			blockFirst := sync.OnceFunc(func() { close(started); <-release })
+			spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/version":
+					fmt.Fprint(w, `{"major":"1","minor":"36","gitVersion":"v1.36.0"}`)
+				case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+					if r.Header.Get(transport.ImpersonateUIDHeader) == breakglass.AuthCheckerProbeUID {
+						blockFirst()
+					}
+					fmt.Fprint(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer spoke.Close()
+			defer resume()
+			raw, err := clientcmd.Write(clientcmdapi.Config{
+				Clusters:       map[string]*clientcmdapi.Cluster{"spoke": {Server: spoke.URL}},
+				AuthInfos:      map[string]*clientcmdapi.AuthInfo{"test": {}},
+				Contexts:       map[string]*clientcmdapi.Context{"test": {Cluster: "spoke", AuthInfo: "test"}},
+				CurrentContext: "test",
+			})
+			require.NoError(t, err)
+			const name = "changing-spoke"
+			t.Cleanup(func() { breakglass.ForgetProbeCapability(name) })
+			cc := &breakglassv1alpha1.ClusterConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "hub", UID: "original", Generation: 1},
+				Spec: breakglassv1alpha1.ClusterConfigSpec{
+					KubeconfigSecretRef: &breakglassv1alpha1.SecretKeyReference{Name: name, Namespace: "hub"},
+				},
+			}
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "hub"}, Data: map[string][]byte{"value": raw}}
+			hub := fake.NewClientBuilder().WithScheme(breakglass.Scheme).WithObjects(cc, secret).Build()
+			p := cluster.NewClientProvider(hub, zap.NewNop().Sugar()).WithLiveReader(hub)
+			wc := &WebhookController{ccProvider: p}
+			s := newTestState(t)
+			s.ctx, s.clusterName, s.clusterCfg = ctx, name, cc
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			done := make(chan bool, 1)
+			go func() { done <- wc.performRBACCheck(c, s) }()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("capability probe did not start")
+			}
+			if change == "privileged refresh" {
+				_, snapshot, err := p.GetRESTConfigForPrivilegedOperation(ctx, name)
+				require.NoError(t, err)
+				defer p.ReleasePrivilegedOperationClusterConfig(snapshot)
+			} else {
+				next := cc.DeepCopy()
+				next.Generation++
+				next.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
+					Support: breakglassv1alpha1.ConstrainedImpersonationDisabled,
+				}
+				require.NoError(t, hub.Update(ctx, next))
+				p.Invalidate(next.Namespace, name)
+				breakglass.ForgetProbeCapability(name)
+				fresh := newTestState(t)
+				fresh.ctx, fresh.clusterName, fresh.clusterCfg = ctx, name, next
+				require.True(t, wc.performRBACCheck(c, fresh))
+				require.True(t, fresh.allowed)
+			}
+			resume()
+			require.Equal(t, change == "privileged refresh", <-done)
+			require.Equal(t, change == "privileged refresh", s.allowed)
+			if change == "new generation" {
+				require.Equal(t, impersonation.SupportNo, breakglass.ProbeCapabilityCache().Get(name).Support)
+			}
+		})
+	}
 }
 
 func TestPerformRBACCheckAttributesSessionGroups(t *testing.T) {
@@ -1550,7 +1633,9 @@ func TestAuthorizeViaSessions_DefersAllowMetricUntilFinalFence(t *testing.T) {
 	// the allow-labelled IDP metric be emitted.
 	ses.Namespace = "default"
 	require.NoError(t, controller.sesManager.Client.Create(context.Background(), &ses))
-	_, _, _, _, candidates := controller.authorizeViaSessionsWithCandidates(context.Background(), rc, []breakglassv1alpha1.BreakglassSession{ses}, sar, "test-cluster")
+	authClient, err := cluster.NewAuthorizationClient(rc)
+	require.NoError(t, err)
+	_, _, _, _, candidates := controller.authorizeViaSessionsWithCandidates(context.Background(), authClient.SubjectAccessReviews(), []breakglassv1alpha1.BreakglassSession{ses}, sar, "test-cluster")
 	state := &authorizeState{
 		ctx: context.Background(), clusterName: "test-cluster", allowed: true, allowSource: "session",
 		allowedSessions: candidates, sessions: []breakglassv1alpha1.BreakglassSession{ses}, reqLog: zap.NewNop().Sugar(),
@@ -2123,9 +2208,6 @@ func TestNewWebhookController_DefaultOptions(t *testing.T) {
 		nil, nil, nil, nil,
 	)
 
-	if wc.canDoFn == nil {
-		t.Fatal("expected canDoFn to have a default (CanGroupsDo)")
-	}
 	if wc.rateLimiter == nil {
 		t.Fatal("expected rateLimiter to be initialized")
 	}

@@ -31,6 +31,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/policy"
 	"github.com/telekom/k8s-breakglass/pkg/system"
 	sharedpatch "github.com/telekom/t-caas-go-library/pkg/patch"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 )
 
 // authorizeState holds mutable state accumulated across the phases of handleAuthorize.
@@ -612,30 +613,48 @@ func (wc *WebhookController) buildDenyPolicyReason(s *authorizeState, pol string
 func (wc *WebhookController) performRBACCheck(c *gin.Context, s *authorizeState) bool {
 	// Perform standard RBAC check against target cluster (not hub) using its kubeconfig
 	s.phases.StartPhase() // Start rbac_check phase
-	var can bool
-	var rbacErr error
+	var clients *cluster.WebhookClients
 	var rbacConfig *rest.Config
+	var rerr error
 	// Log input to RBAC check for easier debugging
 	s.reqLog.Debugw("Invoking RBAC canDoFn",
 		"groupCount", len(s.groups), "resourceAttributes", s.sar.Spec.ResourceAttributes,
 		"cluster", s.clusterName)
 
 	if wc.ccProvider != nil {
-		if rc, rerr := wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName); rerr == nil {
-			rbacConfig = rc
-			can, rbacErr = wc.canDoFn(s.ctx, rc, s.groups, s.sar, s.clusterName)
+		if wc.canDoFn != nil {
+			rbacConfig, rerr = wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName)
 		} else {
+			clients, rerr = wc.ccProvider.GetWebhookClients(s.ctx, s.clusterName)
+		}
+		if rerr != nil && !errors.Is(rerr, cluster.ErrWebhookClientBuild) {
 			// downgrade to info; this will commonly happen if RBAC does not yet allow clusterconfig get
 			s.reqLog.With("error", rerr).Info(
 				"Failed to get REST config for standard RBAC check; using legacy fallback")
 			// Record that session SAR checks will be skipped because we couldn't load REST config
 			s.sessionSARSkipErr = rerr
-			// Still invoke injected canDoFn with nil to allow tests to control behavior
-			can, rbacErr = wc.canDoFn(s.ctx, nil, s.groups, s.sar, s.clusterName)
 		}
-	} else {
-		can, rbacErr = wc.canDoFn(s.ctx, nil, s.groups, s.sar, s.clusterName)
 	}
+	check := func(groups []string) (bool, error) {
+		if wc.canDoFn != nil {
+			return wc.canDoFn(s.ctx, rbacConfig, groups, s.sar, s.clusterName)
+		}
+		if errors.Is(rerr, cluster.ErrWebhookClientBuild) {
+			return false, rerr
+		}
+		allowed, err := breakglass.CanGroupsDoWithClients(s.ctx, clients, groups, s.sar, s.clusterName, s.clusterCfg)
+		if !errors.Is(err, remoteclient.ErrSuperseded) || s.ctx.Err() != nil {
+			return allowed, err
+		}
+		// A privileged refresh can replace even an unchanged client. Retry
+		// once with fresh credentials, still bound to the original ClusterConfig.
+		clients, err = wc.ccProvider.GetWebhookClients(s.ctx, s.clusterName)
+		if err != nil {
+			return false, err
+		}
+		return breakglass.CanGroupsDoWithClients(s.ctx, clients, groups, s.sar, s.clusterName, s.clusterCfg)
+	}
+	can, rbacErr := check(s.groups)
 	s.phases.EndPhase(PhaseRBAC) // End rbac_check phase
 
 	if rbacErr != nil {
@@ -682,7 +701,7 @@ func (wc *WebhookController) performRBACCheck(c *gin.Context, s *authorizeState)
 				}
 				// A successful probe with exactly this group already proves attribution.
 				if len(s.groups) != 1 || s.groups[0] != session.Spec.GrantedGroup {
-					individual, individualErr := wc.canDoFn(s.ctx, rbacConfig, []string{session.Spec.GrantedGroup}, s.sar, s.clusterName)
+					individual, individualErr := check([]string{session.Spec.GrantedGroup})
 					if individualErr != nil || !individual {
 						continue
 					}
@@ -715,13 +734,13 @@ func (wc *WebhookController) resolveSessionAuthorization(c *gin.Context, s *auth
 	// This handles both resource and non-resource attributes.
 	s.phases.StartPhase() // Start session_sars phase
 	if len(s.sessions) > 0 && wc.ccProvider != nil && (s.sar.Spec.ResourceAttributes != nil || s.sar.Spec.NonResourceAttributes != nil) {
-		if rc, err := wc.ccProvider.GetRESTConfig(s.ctx, s.clusterName); err != nil {
+		if clients, err := wc.ccProvider.GetWebhookClients(s.ctx, s.clusterName); err != nil {
 			s.reqLog.With("error", err.Error()).Warn(
 				"Unable to load target cluster rest.Config for SAR; skipping session SAR checks")
 			// mark that we skipped session SAR checks for diagnostics
 			s.sessionSARSkipErr = err
 		} else if allowedSession, grp, sesName, impersonated, candidates := wc.authorizeViaSessionsWithCandidates(
-			s.ctx, rc, s.sessions, s.sar, s.clusterName, s.reqLog); allowedSession {
+			s.ctx, clients.Authorization.SubjectAccessReviews(), s.sessions, s.sar, s.clusterName, s.reqLog); allowedSession {
 			s.reqLog.With("sessionGroup", system.RedactGroupName(grp), "session", sesName, "impersonationGroup", system.RedactGroupName(impersonated)).
 				Debug("Authorized via breakglass session group on target cluster")
 			s.allowed = true

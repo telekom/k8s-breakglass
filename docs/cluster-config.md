@@ -138,12 +138,17 @@ and then reuse. A 1,800-request no-session burst targets one cluster with
 session LIST and a negative result suppresses live retries for one second.
 Four more fleet passes measure no session across distinct targets, an approved
 session without the requested permission and two namespaced DenyPolicy
-rejections. A final mixed pass uses the main HTTP server middleware with
+rejections. Two mixed passes use the main HTTP server middleware with
 32 workers and one simulated API server address per active cluster. On up to
 400 targets, each sees five users (one approved), five Kubernetes service
 account identities and one operator approved only on another target. These
 are SAR subjects, not accounts provisioned in an external identity service.
-Default: 12,100 decisions per trial, 72,600 per comparison.
+The first pass uses the fixture's 200 QPS / 400 burst hub reader. The second
+reuses the warm spoke clients but starts a fresh session manager with the
+default controller-runtime live hub reader budget (QPS `-1`, no client-side
+throttle). CI requires zero kubeconfig Secret GETs during the repeat fleet,
+same-key burst and both mixed passes. Default: 14 scenarios, 16,500 timed
+decisions per trial, 99,000 per paired comparison.
 Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
 fleet pass and the burst. They exclude warmup and the inter-batch wait.
 All targets have individual ClusterConfigs and Secrets but point to the same
@@ -158,12 +163,18 @@ policy denials request a ConfigMap (namespace name pattern) and a Service
 CI runs the selector first so both revisions build namespace clients before
 the pattern pass, rather than moving that cost into the selector measurement.
 
-RBAC and capability probes build only the client-go authorization client.
-Namespace and pod reads share a cached core/v1 client instead of building
-every Kubernetes API client on the first read. A caller needing the full
-clientset upgrades that same cache entry. Both use the REST config's expiry,
-invalidation and rate-limit settings. Namespace labels are not cached across
-decisions.
+The webhook caches one authorization/v1 and core/v1 client pair per
+canonical target, with a shared HTTP transport and [rate budget](#client-configuration).
+Bare and qualified names for a unique target reuse that pair. A general
+clientset can coexist without replacing it. Both expire with the underlying
+REST configuration. Readiness updates refresh the ClusterConfig without
+resetting clients. After a token wait, a superseded client cannot dispatch
+the queued request. A functional probe can retry once with fresh credentials
+for the same ClusterConfig UID and generation. Functional probes set
+impersonation headers on individual requests, not on the cached client.
+The UID-bearing capability check stays separate but shares the same budget.
+Its result cannot overwrite a replacement client's verdict. Neither
+authorization decisions nor namespace labels are cached across requests.
 For a single granted group the same successful probe also identifies the
 session; combined grants still require individual checks for attribution.
 The webhook still probes RBAC with no granted groups. It skips the second
@@ -182,8 +193,8 @@ the final wave's `authorization` object in `samples.json`. The summary and
 PR comment compare medians across three trials, not pooled percentiles. Batch
 throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
-limit is 1,000/s with a 5,000-request burst. The main listener additionally
-applies 20/s with a burst of 50 per IP. At 200 hub QPS with a fresh
+limit is 1,000/s with a 5,000-request burst on either listener, independent
+of the ordinary API limit. At 200 hub QPS with a fresh
 400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
 passes with at least 256 requests, CI also reports throughput and p50/p95
 for the first 256 completions. They can exhaust the initial budget when a
@@ -197,12 +208,19 @@ fixture, not the API server or etcd.
 Real network latency, API throttling and external identity-provider misses
 can change the result.
 
-Each trial also sends three fixed, in-process bursts (1,024 public configuration
-reads, 256 approved SARs on the main listener and 8,000 malformed SARs through
-the webhook controller). CI checks each status, the token budgets,
-HTTP 429 responses, service to a second client and recovery for the original
-client. These are not timed authorization decisions. The second RSS peak
-includes all phases through these bursts, not just onboarding.
+Separately, one simulated API server sends 1,024 valid SARs across the two
+main-listener routes (256 allows, 768 denials). The head must serve all
+of them beyond the former 20/s, burst-50 ceiling; CI reports 429s separately
+on an older base. Three overload cases send 1,024 public configuration
+reads, 8,192 main-listener SARs (256 valid, 7,936 malformed) and 8,000
+malformed requests through the isolated webhook controller. Each must
+throttle within its token budget, serve a second source during throttling
+and recover for the original source within two seconds. These 18,240
+requests per trial, plus control probes, are outside the timed scenarios.
+The second RSS peak includes all phases through these bursts. CI also
+records the live heap after GC with the provider still reachable
+(`afterSARHeapBytes` and `heap-after-sar.pprof`). The increase over
+onboarding includes session, routing and metric state as well as clients.
 
 The separate **Cluster scale comment**
 workflow uses the default branch's reporting code to update one PR comment
@@ -937,9 +955,19 @@ location: "eu-west-1"               # Region/location
 ### Client Configuration
 
 ```yaml
-qps: 100    # Maximum queries per second to target cluster
-burst: 200  # Maximum burst capacity for API calls
+qps: 100    # Example sustained client rate to this spoke
+burst: 200  # Example initial token capacity
 ```
+
+Set both fields together. A positive `qps` without `burst` fails client
+construction; `burst` alone keeps client-go's 5 QPS. With neither field
+set, the webhook uses 1,000 QPS and a burst of 5,000 for the shared
+authorization and core clients. A new probe no longer gets a fresh bucket.
+One decision can spend several tokens. Low explicit limits can therefore
+increase latency or exhaust the request deadline. General-purpose clients
+keep separate limits (client-go defaults of 5 QPS / 10 burst when unset).
+These fields do not configure inbound SARs or hub traffic, and do not
+enforce an aggregate cluster quota across replicas.
 
 ### Identity Provider Restrictions
 
@@ -1702,11 +1730,11 @@ If you notice slow API calls:
    kubectl get clusterconfig <name> -o jsonpath='{.spec.qps}'
    ```
 
-2. **Increase burst capacity if needed:**
+2. **Set both values based on measured outbound demand and spoke capacity:**
    ```yaml
    spec:
-     qps: 200    # Increase from default
-     burst: 400  # Increase from default
+     qps: 200
+     burst: 400
    ```
 
 3. **Monitor actual usage:**
