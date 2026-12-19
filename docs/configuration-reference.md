@@ -1161,7 +1161,7 @@ Breakglass implements multi-tier rate limiting to protect against DoS attacks wh
    - On auth-optional endpoints (e.g., `/api/config`), the middleware extracts user identity from the JWT `email` claim with fallback to `sub` (subject)
    - Behind proxies, ensure `trustedProxies` is configured correctly for accurate IP detection
 
-4. **Inbound and outbound limits differ.** The inbound defaults are defined in `pkg/ratelimit/ratelimit.go`, not `config.yaml`. `ClusterConfig.spec.qps` and `spec.burst` control outbound spoke clients, not HTTP admission. See [hub and spoke budgets](./performance.md#understand-overload) before setting either.
+4. **Inbound and outbound limits are independent.** `pkg/ratelimit/ratelimit.go` defines HTTP admission per source IP. `pkg/cluster/cache.go` defines separate webhook client defaults per spoke. Both start at 1,000/s with burst 5,000 for authorization. `ClusterConfig.spec.qps` and `spec.burst` control outbound spoke clients, not HTTP admission. See [hub and spoke budgets](./performance.md#understand-overload).
 
 5. **Memory management:** Rate limiter entries are automatically cleaned up. Unused per-IP entries expire after 5 minutes; per-user entries expire after 10 minutes. Cleanup runs every 60 seconds.
 

@@ -166,6 +166,7 @@ These defaults provide a good balance between responsiveness and stability. The 
 
 ```bash
 breakglass-controller \
+  --breakglass-namespace=breakglass-system \
   --enable-api=true \
   --enable-cleanup=true \
   --enable-webhooks=true
@@ -178,6 +179,7 @@ breakglass-controller \
 ```bash
 # All replicas in this separate API Deployment
 breakglass-controller \
+  --breakglass-namespace=breakglass-system \
   --enable-frontend=false \
   --enable-api=true \
   --enable-controllers=false \
@@ -186,6 +188,14 @@ breakglass-controller \
   --enable-leader-election=false \
   --enable-webhooks=false
 ```
+
+`--enable-api` serves REST and SAR authorization, including the optional
+dedicated SAR listener. `--enable-webhooks` controls CRD admission instead.
+`--enable-frontend=false` does not remove assets from the shared API server.
+Expose only the [dedicated listener](./webhook-setup.md#dedicated-mtls-listener)
+to spokes that need only authorization.
+These pods must not compete for the controller's lease. Keep
+`artifacts.enabled: false` here because artifact collection requires controllers.
 
 Each API pod loads and watches [AuditConfigs](./audit-config.md) for its
 own requests. Give it cluster-wide `get`, `list` and `watch` on AuditConfigs,
@@ -206,6 +216,7 @@ ready endpoints and hub capacity during [scale-out and cooldown](./performance.m
 
 ```bash
 breakglass-controller \
+  --breakglass-namespace=breakglass-system \
   --enable-leader-election=false \
   --enable-frontend=true \
   --enable-api=true \
@@ -219,6 +230,7 @@ breakglass-controller \
 
 ```bash
 breakglass-controller \
+  --breakglass-namespace=breakglass-system \
   --enable-frontend=true \
   --enable-api=true \
   --enable-cleanup=true \

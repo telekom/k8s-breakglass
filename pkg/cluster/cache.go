@@ -20,7 +20,6 @@ import (
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/clusterconfiglookup"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
-	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
 	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
@@ -1001,6 +1000,12 @@ type webhookTransport struct {
 	client *http.Client
 }
 
+// Outbound calls per spoke, independent of inbound SAR admission per source IP.
+const (
+	defaultWebhookClientQPS   = 1000
+	defaultWebhookClientBurst = 5000
+)
+
 func newWebhookTransport(rc *rest.Config) (*webhookTransport, error) {
 	if err := validateClientRateLimit(rc); err != nil {
 		return nil, err
@@ -1013,8 +1018,7 @@ func newWebhookTransport(rc *rest.Config) (*webhookTransport, error) {
 		// A newly shared client must not turn client-go's implicit 5/10 into
 		// the effective limit for an entire API server. Respect explicit settings.
 		if cfg.QPS == 0 && cfg.Burst == 0 {
-			budget := ratelimit.DefaultSARConfig()
-			cfg.QPS, cfg.Burst = float32(budget.Rate), budget.Burst
+			cfg.QPS, cfg.Burst = defaultWebhookClientQPS, defaultWebhookClientBurst
 		} else if cfg.QPS == 0 {
 			cfg.QPS = rest.DefaultQPS
 		}

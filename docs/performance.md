@@ -36,11 +36,13 @@ sum(rate(breakglass_webhook_session_sar_errors_total[5m]))
 1. Keep a controller deployment for reconciliation, cleanup and admission.
    Put [API-only replicas](./scaling-and-leader-election.md#pattern-2-multiple-replicas---api-only-currently-safe)
    behind a separate Service with a selector unique to this pool. Use the
-   same config, identity trust and hub permissions on each. Keep `get`, `list`
+   same identity trust and hub permissions on each. Keep `get`, `list`
    and `watch` on ClusterConfigs, Secrets and AuditConfigs. Route only to ready
    pods; the manager's `/readyz` checks informer sync and, on API-only pods,
    whether local audit configuration is available. Do not send CRD admission
-   to this Service. Keep features requiring controllers on the controller pool.
+   to this Service. Use `--enable-api=true` for SARs, including on a dedicated
+   listener. Leave `artifacts.enabled: false` on API-only pods; it requires
+   `--enable-controllers=true`.
 2. Measure sustainable per-pod requests/s at your p95 objective with the
    expected identity mix. For example, at **measured** 100/s per pod, 240/s
    demand and one spare pod, start with `ceil(240/100) + 1 = 4`. This is an

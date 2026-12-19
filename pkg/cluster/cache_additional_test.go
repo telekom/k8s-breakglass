@@ -864,8 +864,10 @@ func TestWebhookClientsShareOneBudgetUntilConfigExpiry(t *testing.T) {
 	shared, err := p.GetRESTConfig(ctx, "target")
 	require.NoError(t, err)
 	require.Nil(t, shared.RateLimiter, "do not mutate the shared rest.Config")
-	for range 256 {
+	// A fresh default budget covers 2,500 decisions needing both a probe and a core read.
+	for range 2500 {
 		require.True(t, fresh.Authorization.RESTClient().GetRateLimiter().TryAccept())
+		require.True(t, fresh.Core.RESTClient().GetRateLimiter().TryAccept())
 	}
 }
 

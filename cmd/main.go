@@ -100,12 +100,16 @@ func main() {
 //	  --enable-api=false \
 //	  --enable-controllers=false \
 //	  --enable-cleanup=false \
+//	  --leader-elect-id=breakglass-admission \
 //	  --webhooks-metrics-bind-address=0.0.0.0:8083
 //
 // 3. API-ONLY INSTANCE (frontend, REST API, SAR webhook):
 //
 //	Runs API endpoints (Session/Escalation), web UI, and SAR authorization webhook.
 //	breakglass-controller \
+//	  --enable-api=true \
+//	  --enable-controllers=false \
+//	  --enable-leader-election=false \
 //	  --enable-webhooks=false \
 //	  --enable-cleanup=false \
 //	  --breakglass-namespace=breakglass-system
@@ -132,7 +136,8 @@ func main() {
 // COMPONENT ARCHITECTURE
 // ======================
 //
-//	Frontend/API/SAR:      Gin HTTP server (port 8080) - runs if enable-frontend or enable-api
+//	Shared HTTP server:    Frontend and public routes (port 8080) - enable-frontend or enable-api
+//	REST API and SAR:      API controllers and optional dedicated SAR listener - enable-api
 //	Validating Webhooks:   controller-runtime webhook server (port 9443) - runs if enable-webhooks
 //	Cleanup Routine:       background goroutine - runs if enable-cleanup
 //

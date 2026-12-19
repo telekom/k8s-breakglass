@@ -684,15 +684,17 @@ done
 
 ## Controller Configuration Flags
 
-The breakglass controller supports 40+ configuration flags for customizing deployment behavior. All flags are optional and have sensible defaults.
+Set `--breakglass-namespace` or `BREAKGLASS_NAMESPACE` for any process
+running the API, controllers or cleanup.
 
 ### Quick Flag Reference
 
 | Flag | Default | Purpose |
 |------|---------|---------|
 | `--enable-leader-election` | `true` | Enable Kubernetes-native leader election for multi-replica deployments |
-| `--enable-frontend` | `true` | Enable web UI endpoints |
-| `--enable-api` | `true` | Enable REST API endpoints |
+| `--enable-frontend` | `true` | Run the shared HTTP server even if `--enable-api=false` |
+| `--enable-api` | `true` | Enable REST endpoints and SubjectAccessReview (SAR) authorization |
+| `--enable-controllers` | `true` | Enable controllers, cluster checks and escalation status updates |
 | `--enable-cleanup` | `true` | Enable background session cleanup routine |
 | `--enable-webhooks` | `true` | Enable validating webhooks for CRDs |
 | `--webhook-bind-address` | `0.0.0.0:9443` | Address for webhook server |
@@ -709,6 +711,7 @@ Flags can be set via:
 ```bash
 breakglass-controller \
   --enable-leader-election=true \
+  --breakglass-namespace=breakglass-system \
   --webhook-bind-address=0.0.0.0:9443 \
   --config-path=/etc/breakglass/config.yaml
 ```
@@ -716,6 +719,7 @@ breakglass-controller \
 2. **Environment variables**:
 ```bash
 export ENABLE_LEADER_ELECTION=true
+export BREAKGLASS_NAMESPACE=breakglass-system
 export WEBHOOK_BIND_ADDRESS=0.0.0.0:9443
 export BREAKGLASS_CONFIG_PATH=/etc/breakglass/config.yaml
 breakglass-controller
@@ -762,26 +766,34 @@ breakglass-controller \
   --pod-namespace=breakglass-system
 ```
 
-**Webhook-Only Instance**:
+**CRD admission only (no SAR authorization)**:
 ```bash
 breakglass-controller \
   --enable-frontend=false \
   --enable-api=false \
   --enable-controllers=false \
   --enable-cleanup=false \
+  --leader-elect-id=breakglass-admission \
   --enable-webhooks=true \
   --webhook-bind-address=0.0.0.0:9443
 ```
 
-**API-Only Instance**:
+**API and SAR authorization (shared HTTP server with frontend)**:
 ```bash
 breakglass-controller \
   --enable-frontend=true \
   --enable-api=true \
+  --enable-controllers=false \
+  --enable-leader-election=false \
   --enable-cleanup=false \
   --enable-webhooks=false \
   --breakglass-namespace=breakglass-system
 ```
+
+Use a separate Deployment for this role. Keep `artifacts.enabled: false` on
+these pods; artifact collection requires controllers. See the
+[scaling guide](./performance.md#size-and-scale-the-authorization-pool) for
+audit, watch permissions and readiness.
 
 **Email Notifications (Optional)**:
 
