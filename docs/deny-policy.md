@@ -359,13 +359,17 @@ falling through to RBAC or breakglass session authorization.
 
 For `impersonationRules`, `namespaces` matches only the impersonated
 ServiceAccount's namespace, never the target resource's namespace. The
-validating webhook rejects `actionVerbs` combined with non-empty `namespaces`
-(patterns or `selectorTerms`) on create and update. For a stored mixed rule,
+DenyPolicy CRD rejects new combinations of `actionVerbs` and non-empty
+`namespaces` (`patterns` or `selectorTerms`) even with the validating
+webhook disabled. The webhook enforces the same rule on create and update.
+An empty filter is allowed. Updating the CRD does not rewrite stored rules.
+For a stored mixed rule,
 the authorization webhook denies actions matching its scope, mode, verb,
 resource and API group without reading namespace labels. Other actions and
 identity checks are unaffected by this rule.
 
-Before upgrading, remove `namespaces` to retain the action denial. Only add
+Before upgrading, remove `namespaces` to retain the action denial. Apply
+the updated DenyPolicy CRD before rolling out the controller. Only add
 a separate `serviceaccounts` identity rule with `namespaces` if you also want
 to deny those identities. The two rules deny independently, not as an
 intersection.

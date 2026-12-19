@@ -102,6 +102,7 @@ type DenyRule struct {
 // cluster does not do impersonation".
 //
 // +kubebuilder:validation:XValidation:rule="!(has(self.actionVerbs) && size(self.actionVerbs) > 0 && has(self.identities) && size(self.identities) > 0)",message="identities and actionVerbs cannot be combined in one rule: the API server evaluates identity and action checks as separate authorization requests, so a rule requiring both would never match. Write two rules."
+// +kubebuilder:validation:XValidation:rule="!has(self.actionVerbs) || size(self.actionVerbs) == 0 || !has(self.namespaces) || ((!has(self.namespaces.patterns) || size(self.namespaces.patterns) == 0) && (!has(self.namespaces.selectorTerms) || size(self.namespaces.selectorTerms) == 0))",message="namespaces and actionVerbs cannot be combined: namespaces select ServiceAccount identities, not action targets"
 type ImpersonationDenyRule struct {
 	// modes restricts the rule to specific impersonation modes.
 	// Valid values: user-info, serviceaccount, arbitrary-node, associated-node, legacy.
@@ -151,9 +152,8 @@ type ImpersonationDenyRule struct {
 	// match any. If empty, the rule does not consider action checks at all unless
 	// no other action-specific field is set.
 	//
-	// Cannot be combined with identities: the API server issues the identity and
-	// action checks as two separate authorization requests, so no single request
-	// carries both an impersonation target and an underlying verb.
+	// Cannot be combined with identities or a non-empty namespaces filter.
+	// The API server checks the identity and the action in separate requests.
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
 	ActionVerbs []string `json:"actionVerbs,omitempty"`

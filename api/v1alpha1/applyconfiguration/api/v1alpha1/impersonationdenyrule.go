@@ -54,9 +54,8 @@ type ImpersonationDenyRuleApplyConfiguration struct {
 	// match any. If empty, the rule does not consider action checks at all unless
 	// no other action-specific field is set.
 	//
-	// Cannot be combined with identities: the API server issues the identity and
-	// action checks as two separate authorization requests, so no single request
-	// carries both an impersonation target and an underlying verb.
+	// Cannot be combined with identities or a non-empty namespaces filter.
+	// The API server checks the identity and the action in separate requests.
 	ActionVerbs []string `json:"actionVerbs,omitempty"`
 	// targetResources restricts action checks to the resources being acted on
 	// under impersonation (the target request's own resources). Supports "*".

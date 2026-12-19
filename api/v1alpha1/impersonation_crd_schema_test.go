@@ -435,6 +435,10 @@ func TestCRDSchema_ImpersonationRulesAccepted(t *testing.T) {
 			TargetResources: []string{"secrets"},
 			TargetAPIGroups: []string{""},
 		}}},
+		{"empty namespace filter on an action", []ImpersonationDenyRule{{
+			ActionVerbs: []string{"get"},
+			Namespaces:  &NamespaceFilter{},
+		}}},
 		{"deny node impersonation", []ImpersonationDenyRule{{
 			Modes:             []ImpersonationMode{ImpersonationModeArbitraryNode, ImpersonationModeAssociatedNode},
 			IdentityResources: []string{"nodes"},
@@ -480,6 +484,24 @@ func TestCRDSchema_ImpersonationRulesRejected(t *testing.T) {
 				ActionVerbs: []string{"get"},
 			}},
 			"separate authorization requests",
+		},
+		{
+			"namespace pattern with actionVerbs",
+			[]ImpersonationDenyRule{{
+				ActionVerbs: []string{"get"},
+				Namespaces:  &NamespaceFilter{Patterns: []string{"*"}},
+			}},
+			"namespaces and actionVerbs cannot be combined",
+		},
+		{
+			"namespace selector with actionVerbs",
+			[]ImpersonationDenyRule{{
+				ActionVerbs: []string{"*"},
+				Namespaces: &NamespaceFilter{SelectorTerms: []NamespaceSelectorTerm{{
+					MatchLabels: map[string]string{"env": "prod"},
+				}}},
+			}},
+			"namespaces and actionVerbs cannot be combined",
 		},
 		{
 			"unknown identity resource",
