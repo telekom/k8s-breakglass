@@ -63,7 +63,12 @@ async function catalogueLink(client, run, number, manifest) {
     throw error;
   }
   const [owner, repo] = client.repository.split('/');
-  return `[All projections and JSON](https://${owner}.github.io/${repo}/pr/${number}/)`;
+  const url = `https://${owner}.github.io/${repo}/pr/${number}/`;
+  // A successful branch update can precede (or outlive) the Pages build.
+  // Do not forward the API client's credentials to the public origin.
+  const pages = gitHub({ repository: client.repository });
+  const live = await pages.download(`${url}${artifactManifest}?run=${run.id}-${run.run_attempt}`, 1024 * 1024).catch(() => null);
+  return live?.equals(manifest) ? `[All projections, diffs and JSON](${url})` : '';
 }
 
 async function enrich(client, run, server, expectedNumber) {
@@ -75,8 +80,11 @@ async function enrich(client, run, server, expectedNumber) {
   const files = new Map(unzip(archive, limit));
   if (!files.has(artifactManifest)) return;
   const manifest = JSON.parse(files.get(artifactManifest));
-  if (manifestProblem(manifest, { kind: 'pull-request', repository: client.repository, run: run.id, head: run.head_sha }) ||
-      manifest.run.attempt !== run.run_attempt) return;
+  if (manifestProblem(manifest, { kind: 'pull-request', repository: client.repository, run: run.id, head: run.head_sha })) return;
+  // Re-running failed downstream jobs reuses the successful extraction from the same run.
+  const attempt = manifest.run.attempt;
+  if (!Number.isSafeInteger(attempt) || attempt < 1 || !Number.isSafeInteger(run.run_attempt) ||
+      attempt > run.run_attempt || (attempt !== run.run_attempt && run.conclusion !== 'success')) return;
   const { number, head, revision } = manifest.subject;
   if (number !== expectedNumber) return;
   const isCurrentPull = pull =>
@@ -112,12 +120,13 @@ async function enrich(client, run, server, expectedNumber) {
     state = undefined;
   }
   const expectedBase = state && state.base !== 'missing' ? state.base : (await client.request('/git/ref/heads/main')).object.sha;
-  if (expectedBase !== base) return;
+  const pages = comparison || issues ? await catalogueLink(client, run, number, files.get(artifactManifest)) : '';
+  // A verified preview names its own merge parent even if main advanced without a push baseline.
+  if (expectedBase !== base && !(state?.base === 'missing' && pages)) return;
   if (comparison || issues) {
     const current = comparison ?? fallback;
     const original = comparison?.body.split(marker)[0] ?? `${standalone}\n### Projections for \`${head.slice(0, 8)}\``;
     const link = `[Structural rules](${server}/${client.repository}/actions/runs/${run.id})`;
-    const pages = await catalogueLink(client, run, number, files.get(artifactManifest));
     const links = [link, pages].filter(Boolean).join(' · ');
     let body = lines.length || pages ? `${original}${marker}#### ${links}\n\n${lines.join('\n')}`.trimEnd() : original;
     if (body.length > 65536) body = `${original}${marker}${links}`;

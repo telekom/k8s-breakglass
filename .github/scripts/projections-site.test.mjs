@@ -10,21 +10,27 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { artifactManifest, sha256 } from '../../.projections/packages/integrations/github-action/src/lib.mjs';
-import { renderSite } from './projections-site.mjs';
+import { readComparisons, renderSite } from './projections-site.mjs';
 
 const site = process.env.SITE_DIR;
 const manifest = JSON.parse(readFileSync(join(site, artifactManifest)));
+const index = readFileSync(join(site, 'index.html'), 'utf8');
+const entries = manifest.projections.filter(p => p.status === 'extracted');
+const batch = manifest.subject.number && readComparisons(process.env.COMPARISON_DIR);
 const links = html => [...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
 
+function viewer(href) {
+  const html = readFileSync(join(site, href), 'utf8');
+  const payload = JSON.parse(html.match(/<script type="application\/json" id="projections-export">([^<]+)<\/script>/)[1]);
+  return JSON.parse(gunzipSync(Buffer.from(payload.document, 'base64')));
+}
+
 test('every extraction opens its own interactive document and the original data from the index', () => {
-  const hrefs = links(readFileSync(join(site, 'index.html'), 'utf8'));
+  const hrefs = links(index);
   assert.ok(hrefs.includes(artifactManifest));
-  const entries = manifest.projections.filter(p => p.status === 'extracted');
   const views = new Set();
-  for (const href of hrefs.filter(h => h.endsWith('.html'))) {
-    const html = readFileSync(join(site, href), 'utf8');
-    const payload = JSON.parse(html.match(/<script type="application\/json" id="projections-export">([^<]+)<\/script>/)[1]);
-    const doc = JSON.parse(gunzipSync(Buffer.from(payload.document, 'base64')));
+  for (const href of hrefs.filter(h => h.endsWith('.html') && !/^[^/]+\.compare\.html$/i.test(h))) {
+    const doc = viewer(href);
     const entry = entries.find(p => p.id === doc.projection.id);
     assert.deepEqual(doc, JSON.parse(readFileSync(join(site, entry.path))), entry.id);
     views.add(entry.id);
@@ -37,6 +43,49 @@ test('every extraction opens its own interactive document and the original data 
     }
     assert.ok(views.has(entry.id), entry.id);
   }
+});
+
+test('only real changes get interactive diffs and JSON for the actual first parent and merge', () => {
+  const hrefs = links(index);
+  const diffs = hrefs.filter(h => /^[^/]+\.compare\.html$/i.test(h));
+  if (!batch) return assert.deepEqual(diffs, []);
+  const parent = execFileSync('git', ['rev-parse', 'HEAD^1'], { encoding: 'utf8' }).trim();
+  assert.ok(hrefs.includes(`https://github.com/${process.env.GITHUB_REPOSITORY}/commit/${parent}`));
+  const expected = [];
+  for (const { id } of entries) {
+    const item = batch.results.find(r => r.id === id);
+    const row = index.split('\n').find(line => line.includes(`>${id}</a>`));
+    const html = `${id}.compare.html`;
+    const path = `comparisons/${id}.json`;
+    if (item.status !== 'changed') {
+      assert.ok(row.includes(item.status === 'head-only' ? 'New' : 'Unchanged'), id);
+      assert.ok(!hrefs.includes(html) && !hrefs.includes(path), id);
+      continue;
+    }
+    expected.push(html);
+    assert.ok(links(row).includes(html) && links(row).includes(path), id);
+    const doc = viewer(html);
+    assert.equal(doc.format, 'projections.comparison');
+    assert.equal(doc.before.provenance.revision.commit, parent);
+    assert.equal(doc.after.provenance.revision.commit, manifest.subject.revision);
+    assert.equal(doc.after.projection.id, id);
+    assert.ok(doc.comparison.changes.some(c => c.status !== 'unchanged' || ['declared', 'split', 'merge'].includes(c.correspondence)));
+    assert.deepEqual(doc, item.comparison, id);
+    assert.deepEqual(doc, JSON.parse(readFileSync(join(site, path))), id);
+  }
+  assert.deepEqual(diffs, expected);
+});
+
+test('reject an unrelated merge parent or missing comparison before rendering', { skip: !batch?.results.some(r => r.comparison) }, () => {
+  const item = batch.results.find(r => r.comparison);
+  const entry = entries.find(e => e.id === item.id);
+  const files = new Map([[artifactManifest, Buffer.from(JSON.stringify({ ...manifest, projections: [entry] }))]]);
+  for (const ref of [entry, entry.verification].filter(Boolean)) files.set(ref.path, readFileSync(join(site, ref.path)));
+  const expected = { ...manifest.subject, repository: process.env.GITHUB_REPOSITORY, run: manifest.run.id,
+    attempt: manifest.run.attempt, parent: manifest.subject.revision };
+  assert.throws(() => renderSite(files, expected, null, null, batch), /mismatched comparison/);
+  expected.parent = item.comparison.before.provenance.revision.commit;
+  assert.throws(() => renderSite(files, expected, null, null, { ...batch, results: [] }), /Missing/);
 });
 
 test('reject an unrelated run, a changed document or a substituted path before rendering', () => {
@@ -87,5 +136,10 @@ test('publishing and removing one preview preserves the live main and other prev
   pages('remove', '7');
   assert.deepEqual(links(read('index.html')), ['main/', 'pr/23/']);
   assert.equal(read('main/index.html'), read('pr/23/index.html'));
+  for (const path of paths.filter(path => path.endsWith('.compare.html'))) {
+    assert.ok(links(read('pr/23/index.html')).includes(path));
+    assert.equal(execFileSync('git', ['-C', origin, 'rev-parse', `gh-pages:pr/23/${path}`], { encoding: 'utf8' }),
+      execFileSync('git', ['-C', origin, 'hash-object', join(site, path)], { encoding: 'utf8' }));
+  }
   assert.equal(execFileSync('git', ['-C', origin, 'ls-tree', 'gh-pages', 'pr/7']).length, 0);
 });

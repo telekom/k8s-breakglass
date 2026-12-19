@@ -38,7 +38,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[Node-maintenance runbook](./node-maintenance.md)** - Controller-approved node evidence and bounded repair
 - **[Diagnostic artifact collector](../utils/images/diagnostic-artifact-collector/README.md)** - Crashdump and summary evidence collection
 - **[CI Logs and Artifacts](./ci-logs.md)** - Retrieve CI logs and artifacts with gh CLI
-- **[Projections CI](./projections-ci.md)** - [Browse all interactive views and JSON](https://telekom.github.io/k8s-breakglass/), pull request comparisons, and trusted reporting
+- **[Projections CI](./projections-ci.md)** - [Browse interactive views, PR diffs and JSON](https://telekom.github.io/k8s-breakglass/), structural checks and trusted reporting
 
 ## Identity & Authentication
 

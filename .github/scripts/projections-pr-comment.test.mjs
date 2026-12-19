@@ -49,7 +49,7 @@ function fixture(t) {
       return execFileSync('zip', ['-q', '-r', '-', 'projections.artifact.json', 'verifications'], { cwd: dir });
     },
   };
-  function save(enforcement = 'pass', number = 5) {
+  function save(enforcement = 'pass', number = 5, attempt = 1) {
     const path = 'verifications/deps.json';
     const data = JSON.stringify({ format: 'projections.verification', projection: 'deps', enforcement,
       results: [{ rule: 'api-only', enforcement, selected: 90, error: '@team <untrusted>' }] });
@@ -57,7 +57,7 @@ function fixture(t) {
     const sha256 = createHash('sha256').update(data).digest('hex');
     writeFileSync(join(dir, 'projections.artifact.json'), JSON.stringify({
       format: 'projections.artifact', version: 1, repository: { owner: 'org', name: 'project' },
-      run: { id: 42, attempt: 1 }, subject: { kind: 'pull-request', number, head, base: 'e'.repeat(40), revision: 'c'.repeat(40) },
+      run: { id: 42, attempt }, subject: { kind: 'pull-request', number, head, base: 'e'.repeat(40), revision: 'c'.repeat(40) },
       projections: [{ id: 'deps', verification: { enforcement, path, sha256 } }],
     }));
   }
@@ -202,6 +202,12 @@ test('link only the successful same-repository preview for the exact published e
   comments.push({ user: bot, body: comparison, id: 1 });
   const download = client.download;
   let published;
+  let live;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.match(url, /^https:\/\/org\.github\.io\/project\/pr\/5\/projections\.artifact\.json\?run=42-/);
+    assert.equal(new Headers(options.headers).has('authorization'), false);
+    return live ? new Response(live) : new Response('', { status: 404 });
+  });
   client.download = async route => {
     if (route.startsWith('/actions/')) return download();
     assert.equal(route, '/contents/pr/5/projections.artifact.json?ref=gh-pages');
@@ -217,11 +223,34 @@ test('link only the successful same-repository preview for the exact published e
   await execute({ ...internal, conclusion: 'failure' });
   pull.head.repo = run.head_repository;
   await execute({ ...run, conclusion: 'success' });
-  assert.equal(writes.length, 4);
-  for (const [, , body] of writes) assert.doesNotMatch(body, /github\.io/);
   pull.head.repo = repo;
   await execute(internal);
-  assert.ok(writes.at(-1)[2].includes('[All projections and JSON](https://org.github.io/project/pr/5/)'));
+  live = Buffer.from('{}');
+  await execute(internal);
+  assert.equal(writes.length, 6);
+  for (const [, , body] of writes) assert.doesNotMatch(body, /github\.io/);
+  live = published;
+  await execute({ ...internal, run_attempt: 2 });
+  assert.ok(writes.at(-1)[2].includes('[All projections, diffs and JSON](https://org.github.io/project/pr/5/)'));
+  assert.match(writes.at(-1)[2], /`api-only`: \*\*pass\*\*/);
+  comments[0].body = comparison.replace(base, 'missing');
+  const request = client.request;
+  client.request = (route, options) => route === '/git/ref/heads/main' ? { object: { sha: 'd'.repeat(40) } } : request(route, options);
+  await execute(internal);
+  assert.equal(writes.length, 8);
+  assert.ok(writes.at(-1)[2].startsWith(comments[0].body));
+  assert.match(writes.at(-1)[2], /github\.io/);
+});
+
+test('do not reuse future or invalid extractions, or stale ones in failed reruns', async t => {
+  const { save, comments, writes, execute } = fixture(t);
+  comments.push({ user: bot, body: comparison, id: 1 });
+  await execute({ ...run, run_attempt: 2, conclusion: 'failure' });
+  for (const attempt of [0, -1, 1.5, '1', 3]) {
+    save('pass', 5, attempt);
+    await execute({ ...run, run_attempt: 2, conclusion: 'success' });
+  }
+  assert.deepEqual(writes, []);
 });
 
 test('missing merge revisions leave comments untouched; unrelated API errors propagate', async t => {

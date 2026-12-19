@@ -47,14 +47,35 @@ The root links to `main/` after the first successful main publication and to
 (the merge commit for a PR) and links **every extracted projection, including
 unchanged ones**. Open `<id>.html` to explore a projection, or download the
 original `projections.artifact.json`, `projections/<id>.json` and any
-`verifications/<id>.json` using the paths in the manifest. Changed-versus-base
-views remain in the upstream PR comparison, not a second extraction.
+`verifications/<id>.json` using the paths in the manifest.
+
+On a PR, choose **Diff** beside a changed projection to open the interactive
+`<id>.compare.html`, or **Diff JSON** to download `comparisons/<id>.json`.
+Counts are the native comparator's reviewable changes. **Unchanged** and
+**New** projections keep their current view without an invented diff. A
+projection named `index` or ending in `.compare` has its current viewer
+under `projections/` to avoid colliding with an index or a diff.
+
+The read-only job runs `projections compare --all --definition base
+--artifact <extraction-directory> --trust HEAD^1..HEAD`. This compares the
+actual first parent of GitHub's merge against the merge, even if the event's
+base SHA is stale or no `main` artifact exists. The CLI reuses matching
+extractions and computes missing sides on the runner, without a GitHub
+token. This adds baseline extraction work, and a definition change can
+require a second merge extraction: the diff uses the **base definition on
+both sides**, while the current view uses the merge definition. New
+definitions have no base version. The native `projections-diffs` batch is
+retained for seven days. This preview does not replace the trusted
+default-branch comparison described below.
 
 1. On a fresh read-only runner, `catalogue` installs the same pinned,
-   attestation-verified CLI and reads the immutable extraction by artifact ID.
-   The upstream archive reader bounds both compressed and expanded data to
-   32 MiB. The renderer checks the repository, run, attempt, event, revision,
-   IDs, paths and SHA-256 digests. It passes only saved JSON to `projections
+   attestation-verified CLI and reads the immutable artifacts by ID.
+   The upstream archive reader bounds compressed and expanded data to
+   32 MiB for extractions and 96 MiB for comparisons (both sides and changes).
+   The renderer checks the repository, run, attempt, event, revision, IDs,
+   paths and SHA-256 digests. For PRs it independently checks both merge
+   parents, the revision pair and definition identity of each comparison.
+   Missing or invalid comparisons fail the check. It passes only saved JSON to `projections
    show --from ... --html` outside the checkout without `--trust`. No HTML
    from the extractor is published.
 2. CI opens each viewer's compressed payload, compares it with the original
@@ -68,8 +89,11 @@ views remain in the upstream PR comparison, not a second extraction.
    the verified catalogue by ID, checks the current branch or open PR head
    under the shared Pages lock, replaces just that target on `gh-pages` and
    rebuilds the index. Configure GitHub Pages to serve `gh-pages` from `/`.
-   CI waits for the actual manifest and index to match and checks every file
-   over HTTPS before linking the deployment from the run summary.
+   CI polls for the actual manifest and index to match for four minutes and
+   checks every file over HTTPS before linking the deployment from the run
+   summary. A delayed or disabled Pages build produces a warning and points
+   to the offline artifact. Extraction, enforcement, rendering, branch
+   publication and broken links on a confirmed deployment still fail CI.
 
 The viewers are self-contained, so each includes its own copy of the
 Inspector. The writer refuses a combined tree over 950 MB rather than
@@ -112,7 +136,9 @@ After a non-cancelled `Projections` workflow run completes, the
    `base=missing` body. Upstream v0.8.0 shows rule details in the extraction
    summary and annotations, not in the comparison comment.
    This job binds the run and PR number to the planned target and checks the
-   run, PR, head, manifest and verification hashes.
+   run, PR, head, manifest and verification hashes. A successful rerun of
+   downstream jobs may reuse an earlier extraction from the same run.
+   A failed rerun cannot reuse a previous attempt's results.
    It matches the comparison against the merge commit's first parent from
    GitHub, not the potentially older PR event base. A later push to `main`
    does not suppress a matching result.
@@ -121,11 +147,13 @@ After a non-cancelled `Projections` workflow run completes, the
    head with no new comparison treats the older comparison as absent so
    warnings and failures still post (and recovery removes) the standalone
    fallback comment without overwriting the older comparison.
-   Without a completed comparison, the PR base must still be current.
+   Without a completed comparison, the PR base must still be current,
+   except when the current head's `base=missing` comment can link to its
+   verified preview, which names the exact first parent.
    It appends rule IDs, outcomes, selection counts and a link to the full
    summary, never arbitrary diagnostics. It links the complete Pages preview
-   only for successful internal runs whose published manifest still matches
-   the saved extraction byte for byte. It preserves the comparison header
+   only for successful internal runs whose manifest on both `gh-pages`
+   and the live site matches the saved extraction byte for byte. It preserves the comparison header
    and images. Without a comparison for the current head, only warnings and
    failures get a separate comment, removed on recovery. It also removes
    obsolete v0.4.0 sticky comments owned by GitHub Actions. Stale runs and
@@ -190,5 +218,6 @@ head commit, while `Projections` itself remains a required PR check.
 `main`, and `githubnext/projections@v0.8.0` only supports `pull_request` and
 `push` events (not `workflow_dispatch`, while PR comparison resolution looks up
 `event=push` runs). A PR whose merge base is a Dependabot auto-merged commit
-will therefore report that no `main` baseline exists for that commit until the
-next `push` event on `main`.
+will therefore report that no `main` baseline exists for that commit in the
+upstream comparison. The catalogue's first-parent diffs do not require a
+`push` run.
