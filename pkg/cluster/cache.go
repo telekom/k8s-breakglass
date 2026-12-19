@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,6 +31,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/transport"
 	"k8s.io/client-go/util/flowcontrol"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -109,8 +111,10 @@ func DoWebhookRequest[T any](ctx context.Context, name string, clients *WebhookC
 	if err != nil {
 		return result, err
 	}
-	// A kubeconfig Secret can change the server URL or TLS routing name without a ClusterConfig update.
+	// A Secret can change the endpoint or its trust anchors without a ClusterConfig update.
 	if clients.Config.Host != fresh.Config.Host || clients.Config.ServerName != fresh.Config.ServerName ||
+		clients.Config.Insecure != fresh.Config.Insecure || clients.Config.CAFile != fresh.Config.CAFile ||
+		!bytes.Equal(clients.Config.CAData, fresh.Config.CAData) ||
 		!sameClientInputs(clients.source.clusterConfig, fresh.source.clusterConfig) {
 		return result, remoteclient.ErrSuperseded
 	}
@@ -1014,7 +1018,8 @@ const (
 	defaultWebhookClientBurst = 5000
 )
 
-func newWebhookTransport(rc *rest.Config) (*webhookTransport, error) {
+func newWebhookTransport(source *cachedRESTConfig) (*webhookTransport, error) {
+	rc := source.config
 	if err := validateClientRateLimit(rc); err != nil {
 		return nil, err
 	}
@@ -1031,6 +1036,11 @@ func newWebhookTransport(rc *rest.Config) (*webhookTransport, error) {
 			cfg.QPS = rest.DefaultQPS
 		}
 		cfg.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(cfg.QPS, cfg.Burst)
+	}
+	// OIDC needs per-name wrappers around the injector. Its TLS transport is
+	// shared by client-go (no custom proxy or dialer), unlike some kubeconfigs.
+	if source.authType == breakglassv1alpha1.ClusterAuthTypeOIDC {
+		return &webhookTransport{config: cfg}, nil
 	}
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
@@ -1059,18 +1069,29 @@ func (p *ClientProvider) newWebhookClients(name string, base *webhookTransport) 
 			return next.RoundTrip(req)
 		})
 	}
-	cfg.Wrap(fence)
-	httpClient := *base.client
-	if httpClient.Transport == nil {
-		httpClient.Transport = http.DefaultTransport
-	}
-	httpClient.Transport = fence(httpClient.Transport)
+	var httpClient *http.Client
 	var err error
-	clients.Authorization, err = authorizationv1client.NewForConfigAndClient(cfg, &httpClient)
+	if base.client == nil {
+		// Check before token acquisition and again after a potentially blocking refresh.
+		cfg.WrapTransport = transport.Wrappers(fence, cfg.WrapTransport, fence)
+		httpClient, err = rest.HTTPClientFor(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("webhook transport: %w", err)
+		}
+	} else {
+		cfg.Wrap(fence)
+		shared := *base.client
+		if shared.Transport == nil {
+			shared.Transport = http.DefaultTransport
+		}
+		shared.Transport = fence(shared.Transport)
+		httpClient = &shared
+	}
+	clients.Authorization, err = authorizationv1client.NewForConfigAndClient(cfg, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("authorization client: %w", err)
 	}
-	clients.Core, err = typedcorev1.NewForConfigAndClient(cfg, &httpClient)
+	clients.Core, err = typedcorev1.NewForConfigAndClient(cfg, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("core client: %w", err)
 	}
@@ -1145,7 +1166,8 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 func (p *ClientProvider) clientsetForConfig(name string, rc *rest.Config, webhook bool) (*cachedClientset, error) {
 	p.mu.RLock()
 	key := p.canonicalKeyLocked(name)
-	if current := p.rest[name]; current == nil || current != p.rest[key] || current.config != rc {
+	source := p.rest[name]
+	if source == nil || source != p.rest[key] || source.config != rc {
 		p.mu.RUnlock()
 		return nil, remoteclient.ErrSuperseded
 	}
@@ -1165,7 +1187,7 @@ func (p *ClientProvider) clientsetForConfig(name string, rc *rest.Config, webhoo
 			transport = previous.transport
 		}
 		if transport == nil {
-			transport, err = newWebhookTransport(rc)
+			transport, err = newWebhookTransport(source)
 		}
 		if err == nil {
 			clients, err = p.newWebhookClients(name, transport)

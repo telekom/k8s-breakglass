@@ -1063,7 +1063,7 @@ func TestWebhookBareAliasRetryPreservesOriginalTarget(t *testing.T) {
 
 func TestWebhookRetryDuringKubeconfigRotation(t *testing.T) {
 	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
-	for _, change := range []string{"token only", "server", "base path", "TLS server name"} {
+	for _, change := range []string{"token only", "server", "base path", "TLS server name", "CA bundle", "TLS verification"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			var dispatched atomic.Int32
@@ -1079,7 +1079,11 @@ func TestWebhookRetryDuringKubeconfigRotation(t *testing.T) {
 			require.NoError(t, err)
 			active := kube.Contexts[kube.CurrentContext]
 			server, auth := kube.Clusters[active.Cluster], kube.AuthInfos[active.AuthInfo]
-			server.CertificateAuthorityData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: spoke.Certificate().Raw})
+			if change == "TLS verification" {
+				server.InsecureSkipTLSVerify = true
+			} else {
+				server.CertificateAuthorityData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: spoke.Certificate().Raw})
+			}
 			auth.Token = "refreshed"
 			updated, err := clientcmd.Write(*kube)
 			require.NoError(t, err)
@@ -1094,6 +1098,10 @@ func TestWebhookRetryDuringKubeconfigRotation(t *testing.T) {
 				server.Server += "/original"
 			case "TLS server name":
 				server.TLSServerName = "original.example"
+			case "CA bundle":
+				_, _, server.CertificateAuthorityData = generateTestCACert(t)
+			case "TLS verification":
+				server.InsecureSkipTLSVerify = false
 			}
 			initial, err := clientcmd.Write(*kube)
 			require.NoError(t, err)
@@ -1115,7 +1123,7 @@ func TestWebhookRetryDuringKubeconfigRotation(t *testing.T) {
 			resp, err := DoWebhookRequest(ctx, "target", clients, review)
 			if change != "token only" {
 				require.ErrorIs(t, err, remoteclient.ErrSuperseded)
-				require.Zero(t, dispatched.Load(), "a queued SAR must not follow a changed endpoint")
+				require.Zero(t, dispatched.Load(), "a queued SAR must not follow a changed endpoint or TLS trust")
 				fresh, refreshErr := p.GetWebhookClients(ctx, "target")
 				require.NoError(t, refreshErr)
 				resp, err = review(fresh)

@@ -193,15 +193,18 @@ on first use of each name form (bare or namespace-qualified), not per caller.
 A general clientset can coexist with those clients. All expire with the
 underlying REST configuration. Readiness updates refresh the ClusterConfig without
 resetting clients, including when first resolving a bare name after a
-qualified lookup. After a token wait, the webhook checks the original name
-as well as the client. An observed duplicate blocks a queued bare-name
-request, but a qualified request for the same target can still proceed.
+qualified lookup. The webhook checks the original name and client after
+rate limiting and, for OIDC, again after token acquisition. An observed
+duplicate blocks a queued bare-name request, but a qualified request for
+the same target can still proceed. An OIDC grant that finishes after
+credential invalidation cannot refill the replacement client's cache.
 A functional probe, session SAR, pod GET or namespace
 GET can retry that operation once with fresh credentials while the request
 is active and the ClusterConfig UID, generation and spec are unchanged.
-The kubeconfig Secret can redirect the client without changing the
-ClusterConfig. A changed server URL, gateway path or TLS server name
-therefore stops the retry before dispatch to the new endpoint.
+A Secret can change the endpoint or server trust without changing the
+ClusterConfig. A different server URL, gateway path, TLS server name,
+verification mode or CA bundle stops the retry. CA bytes must match
+exactly; even reordering the same certificates requires a new request.
 Earlier successful session probes are not repeated. Functional probes set
 impersonation headers on individual requests, not on the cached client.
 The UID-bearing capability check stays separate but shares the same budget.

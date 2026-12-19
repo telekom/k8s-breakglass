@@ -30,6 +30,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 )
 
 // TokenRefreshBuffer is the duration before expiry when we proactively refresh tokens
@@ -226,13 +227,17 @@ type tokenInjectorRoundTripper struct {
 	clusterName string
 	oidc        *breakglassv1alpha1.OIDCAuthConfig
 	namespace   string
+	entry       *cachedToken
 }
 
 // RoundTrip implements http.RoundTripper, injecting fresh bearer tokens on each request.
 func (t *tokenInjectorRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Get fresh token (uses cache with automatic refresh)
-	token, err := t.provider.getToken(req.Context(), t.clusterName, t.oidc, t.namespace)
+	token, err := t.provider.getTokenFor(req.Context(), t.clusterName, t.oidc, t.namespace, t.entry)
 	if err != nil && !errors.Is(err, ErrDegradedAuth) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, fmt.Errorf("failed to get OIDC token for cluster %s: %w", t.clusterName, err)
 	}
 
@@ -245,6 +250,7 @@ func (t *tokenInjectorRoundTripper) RoundTrip(req *http.Request) (*http.Response
 
 // createTokenInjector returns a transport wrapper that injects fresh OIDC tokens.
 func (p *OIDCTokenProvider) createTokenInjector(clusterName string, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string) func(rt http.RoundTripper) http.RoundTripper {
+	entry := p.tokenEntry(namespace, clusterName)
 	return func(rt http.RoundTripper) http.RoundTripper {
 		return &tokenInjectorRoundTripper{
 			delegate:    rt,
@@ -252,6 +258,7 @@ func (p *OIDCTokenProvider) createTokenInjector(clusterName string, oidc *breakg
 			clusterName: clusterName,
 			oidc:        oidc,
 			namespace:   namespace,
+			entry:       entry,
 		}
 	}
 }
@@ -386,27 +393,47 @@ func (p *OIDCTokenProvider) ResolvedSecretRefs(namespace, clusterName string) []
 	return refs
 }
 
-// getToken retrieves a valid token, refreshing if necessary using refresh tokens when available.
-// Flow: cache → refresh(cached RT) → refresh(secret RT) → evaluate fallback → token_exchange/client_credentials
+// The entry identifies one credential generation, even before its first grant succeeds.
+func (p *OIDCTokenProvider) tokenEntry(namespace, clusterName string) *cachedToken {
+	key := tokenCacheKey(namespace, clusterName)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.tokens[key] == nil {
+		p.tokens[key] = &cachedToken{}
+	}
+	return p.tokens[key]
+}
+
 func (p *OIDCTokenProvider) getToken(ctx context.Context, clusterName string, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string) (string, error) {
-	cacheKey := tokenCacheKey(namespace, clusterName)
+	return p.getTokenFor(ctx, clusterName, oidc, namespace, p.tokenEntry(namespace, clusterName))
+}
+
+// Flow: cache → refresh(cached RT) → refresh(secret RT) → evaluate fallback → token_exchange/client_credentials
+func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string, entry *cachedToken) (string, error) {
+	key := tokenCacheKey(namespace, clusterName)
 	p.mu.RLock()
-	cached, ok := p.tokens[cacheKey]
+	current := p.tokens[key] == entry
+	cached := *entry
 	p.mu.RUnlock()
+	if !current {
+		return "", remoteclient.ErrSuperseded
+	}
 
 	// Return cached token if still valid (with buffer for proactive refresh)
-	if ok && time.Now().Add(TokenRefreshBuffer).Before(cached.expiresAt) {
+	if time.Now().Add(TokenRefreshBuffer).Before(cached.expiresAt) {
 		p.log.Debugw("Using cached token", "cluster", clusterName, "namespace", namespace, "expiresAt", cached.expiresAt)
 		return cached.accessToken, nil
 	}
 
 	// Step 1: Try to refresh using cached refresh token if available
-	if ok && cached.refreshToken != "" {
+	if cached.refreshToken != "" {
 		p.log.Debugw("Attempting token refresh from cache", "cluster", clusterName, "namespace", namespace)
 		oldRT := cached.refreshToken
 		token, err := p.refreshToken(ctx, oidc, oldRT)
 		if err == nil {
-			p.cacheTokenWithNamespace(namespace, clusterName, token)
+			if !p.publishToken(key, entry, token) {
+				return "", remoteclient.ErrSuperseded
+			}
 			p.persistRotatedRefreshToken(ctx, oidc, namespace, token.RefreshToken, oldRT)
 			p.log.Debugw("Token refreshed successfully from cache", "cluster", clusterName, "namespace", namespace, "expiresIn", token.ExpiresIn)
 			return token.AccessToken, nil
@@ -418,7 +445,9 @@ func (p *OIDCTokenProvider) getToken(ctx context.Context, clusterName string, oi
 	if oidc.RefreshTokenSecretRef != nil {
 		token, err := p.refreshTokenFromSecret(ctx, oidc, namespace)
 		if err == nil {
-			p.cacheTokenWithNamespace(namespace, clusterName, token)
+			if !p.publishToken(key, entry, token) {
+				return "", remoteclient.ErrSuperseded
+			}
 			// Best-effort persist: read the seed token we used so we can detect rotation.
 			// If readBestRefreshToken picked the rotated key, token.RefreshToken should
 			// equal it and persistRotatedRefreshToken will no-op.
@@ -434,7 +463,9 @@ func (p *OIDCTokenProvider) getToken(ctx context.Context, clusterName string, oi
 
 		token, fallbackErr := p.evaluateFallback(ctx, clusterName, oidc, namespace, err)
 		if token != nil {
-			p.cacheTokenWithNamespace(namespace, clusterName, token)
+			if !p.publishToken(key, entry, token) {
+				return "", remoteclient.ErrSuperseded
+			}
 			if errors.Is(fallbackErr, ErrDegradedAuth) {
 				// Degraded auth: token is valid but using fallback credentials.
 				// Propagate ErrDegradedAuth so callers (e.g., checker via
@@ -469,7 +500,9 @@ func (p *OIDCTokenProvider) getToken(ctx context.Context, clusterName string, oi
 	}
 
 	// Cache the token (including refresh token if provided)
-	p.cacheTokenWithNamespace(namespace, clusterName, token)
+	if !p.publishToken(key, entry, token) {
+		return "", remoteclient.ErrSuperseded
+	}
 
 	p.log.Debugw("Acquired OIDC token", "cluster", clusterName, "namespace", namespace, "expiresIn", token.ExpiresIn, "hasRefreshToken", token.RefreshToken != "")
 	return token.AccessToken, nil
@@ -671,19 +704,23 @@ func isInvalidGrantError(err error) bool {
 		strings.Contains(errStr, "Refresh token expired")
 }
 
-// cacheTokenWithNamespace stores a token in the cache using a namespaced key.
-// This ensures tokens from ClusterConfigs with the same name in different namespaces
-// are cached separately.
-func (p *OIDCTokenProvider) cacheTokenWithNamespace(namespace, clusterName string, token *tokenResponse) {
-	cacheKey := tokenCacheKey(namespace, clusterName)
-	expiresAt := time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
+// Invalidation detaches the entry. An in-flight grant must not recreate or overwrite it.
+func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse) bool {
 	p.mu.Lock()
-	p.tokens[cacheKey] = &cachedToken{
+	defer p.mu.Unlock()
+	if p.tokens[key] != entry {
+		return false
+	}
+	*entry = cachedToken{
 		accessToken:  token.AccessToken,
 		refreshToken: token.RefreshToken,
-		expiresAt:    expiresAt,
+		expiresAt:    time.Now().Add(time.Duration(token.ExpiresIn) * time.Second),
 	}
-	p.mu.Unlock()
+	return true
+}
+
+func (p *OIDCTokenProvider) cacheTokenWithNamespace(namespace, clusterName string, token *tokenResponse) {
+	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token)
 }
 
 // Deprecated: cacheToken stores a token in the cache using an empty namespace.

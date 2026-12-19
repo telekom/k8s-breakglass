@@ -25,16 +25,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 	"go.uber.org/zap"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -506,6 +510,140 @@ func TestOIDCTokenProvider_RefreshToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "refreshed-access-token", token2)
 	assert.Equal(t, 2, tokenCallCount) // One more call for refresh
+}
+
+func TestWebhookInvalidationDuringOIDCRefresh(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	for _, scenario := range []string{"duplicate_sar", "duplicate_discovery", "secret_rotation"} {
+		t.Run(scenario, func(t *testing.T) {
+			rotate := scenario == "secret_rotation"
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			refreshing, release := make(chan struct{}), make(chan struct{})
+			var tokens, dispatched atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(oidcDiscovery{TokenEndpoint: "http://" + r.Host + "/token"})
+			})
+			mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+				switch tokens.Add(1) {
+				case 1:
+					// Preflight succeeds inside the proactive refresh window.
+					_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "initial", RefreshToken: "seed", ExpiresIn: 1})
+				case 2:
+					assert.Equal(t, "refresh_token", r.PostFormValue("grant_type"))
+					assert.Equal(t, "seed", r.PostFormValue("refresh_token"))
+					assert.Equal(t, "test", r.PostFormValue("client_secret"))
+					close(refreshing)
+					select {
+					case <-release:
+						_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "fresh", ExpiresIn: 3600})
+					case <-ctx.Done():
+					}
+				case 3:
+					assert.True(t, rotate)
+					assert.Equal(t, "client_credentials", r.PostFormValue("grant_type"))
+					assert.Equal(t, "rotated", r.PostFormValue("client_secret"))
+					_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "replacement", ExpiresIn: 3600})
+				default:
+					http.Error(w, "unexpected token request", http.StatusBadRequest)
+				}
+			})
+			idp := httptest.NewServer(mux)
+			t.Cleanup(idp.Close)
+			spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				dispatched.Add(1)
+				if rotate {
+					assert.Equal(t, "Bearer replacement", r.Header.Get("Authorization"))
+				} else {
+					assert.Equal(t, "Bearer fresh", r.Header.Get("Authorization"))
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/version":
+					_, _ = w.Write([]byte(`{"gitVersion":"v1.36.0"}`))
+				case "/apis/authorization.k8s.io/v1/subjectaccessreviews":
+					_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":true}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(spoke.Close)
+
+			cc := clusterConfig("hub", "target")
+			cc.Spec = breakglassv1alpha1.ClusterConfigSpec{
+				AuthType: breakglassv1alpha1.ClusterAuthTypeOIDC,
+				OIDCAuth: &breakglassv1alpha1.OIDCAuthConfig{
+					IssuerURL: idp.URL, ClientID: "test", Server: spoke.URL,
+					ClientSecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: "hub", Name: "oidc", Key: "secret"},
+				},
+			}
+			p := newAmbiguityTestProvider(t, cc)
+			if scenario == "duplicate_sar" {
+				cfg := testConfig()
+				cfg.FailureThreshold, cfg.OpenDuration = 1, time.Nanosecond
+				p.circuitBreakers = NewCircuitBreakerRegistry(cfg, p.log)
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "oidc"},
+				Data:       map[string][]byte{"secret": []byte("test")},
+			}
+			require.NoError(t, p.k8s.Create(ctx, secret))
+			bare, err := p.GetWebhookClients(ctx, "target")
+			require.NoError(t, err)
+			require.Equal(t, int32(1), tokens.Load())
+			qualified, err := p.GetWebhookClients(ctx, "hub/target")
+			require.NoError(t, err)
+			if scenario == "duplicate_sar" {
+				// The blocked SAR takes the only half-open slot. The qualified probe needs it back.
+				p.RecordFailure("hub/target", &TransientServerError{StatusCode: http.StatusServiceUnavailable})
+			}
+			call := func(c *WebhookClients) error {
+				if scenario == "duplicate_discovery" {
+					dc, err := discovery.NewDiscoveryClientForConfig(c.Config)
+					if err != nil {
+						return err
+					}
+					_, err = dc.ServerVersionWithContext(ctx)
+					return err
+				}
+				_, err := c.Authorization.SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{}, metav1.CreateOptions{})
+				return err
+			}
+			result := make(chan error, 1)
+			go func() { result <- call(bare) }()
+			select {
+			case <-refreshing:
+			case err := <-result:
+				t.Fatalf("request finished before refresh: %v", err)
+			case <-ctx.Done():
+				t.Fatal("token refresh never started")
+			}
+			if rotate {
+				secret.Data["secret"] = []byte("rotated")
+				require.NoError(t, p.k8s.Update(ctx, secret))
+				p.InvalidateOIDCSecrets(secret.Namespace, secret.Name)
+				// Populate the replacement before the old grant finishes.
+				qualified, err = p.GetWebhookClients(ctx, "hub/target")
+				require.NoError(t, err)
+				require.Equal(t, int32(3), tokens.Load())
+			} else {
+				require.NoError(t, p.k8s.Create(ctx, clusterConfig("other", "target")))
+				_, err = p.GetInNamespace(ctx, "other", "target")
+				require.NoError(t, err)
+			}
+			close(release)
+			select {
+			case err := <-result:
+				require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+			case <-ctx.Done():
+				t.Fatal("request did not finish after refresh")
+			}
+			require.Zero(t, dispatched.Load())
+			require.NoError(t, call(qualified))
+			require.Equal(t, int32(1), dispatched.Load())
+		})
+	}
 }
 
 func TestOIDCTokenProvider_ClientCredentialsFlow_BoundsTokenResponse(t *testing.T) {

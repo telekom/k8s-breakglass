@@ -170,9 +170,13 @@ API-only replicas.
 
 Credential or target invalidation and privileged rebuilds start a new client
 budget. Bare and namespace-qualified names get separate typed clients on
-first use, but share the budget and transport. After waiting for tokens,
-each request checks expiry and invalidation for its original name. A duplicate
-name blocks bare-name dispatch without evicting qualified clients.
+first use, but share the budget and connection pool. Each request checks
+expiry and invalidation for its original name after rate limiting. OIDC
+adds one more check after acquiring the bearer token, with no additional
+Secret read on a warm hit. An in-flight refresh cannot repopulate an
+invalidated token cache. A duplicate name blocks bare-name dispatch without
+evicting qualified clients. A superseded half-open probe releases its slot
+without counting as a spoke success or failure.
 This check does not take the provider lock. Capability publication locks only
 the affected client. A new client checks the cached verdict's ClusterConfig
 UID and generation before reuse, even if the eviction callback is still pending.
@@ -182,9 +186,11 @@ for another spoke.
 
 A superseded RBAC probe, session SAR, pod or namespace read can retry
 once while the request is active. The ClusterConfig UID, generation and
-spec, resolved API server URL (including any gateway path) and TLS server
-name must still match. Credential-only rotation can retry; a changed
-endpoint requires a new request. Ordinary denials and network errors do
+spec, resolved API server URL (including any gateway path), TLS server
+name, verification mode and CA trust must still match. Credential-only
+rotation can retry; a changed endpoint or CA bundle requires a new request.
+The CA comparison is byte-for-byte, even for formatting changes, and runs
+only on supersession. Ordinary denials and network errors do
 not trigger this retry. Required namespace selectors
 deny access if the lookup still fails, including ServiceAccount impersonation.
 An unlabeled namespace is different from a failed read. This

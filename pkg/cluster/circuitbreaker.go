@@ -252,7 +252,14 @@ func (cb *clusterBreaker) RecordFailure(epoch int64, err error) {
 		return
 	}
 	if !IsTransientError(err) {
-		// Non-transient errors (auth, not-found) should not trip the breaker
+		// A superseded probe says nothing about spoke health but still owns a slot.
+		if cb.State() == CircuitHalfOpen {
+			cb.mu.Lock()
+			if cb.State() == CircuitHalfOpen && cb.generation.Load() == epoch && cb.halfOpenRequests.Load() > 0 {
+				cb.halfOpenRequests.Add(-1)
+			}
+			cb.mu.Unlock()
+		}
 		return
 	}
 
