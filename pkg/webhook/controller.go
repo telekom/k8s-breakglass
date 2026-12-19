@@ -19,7 +19,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -1708,11 +1707,11 @@ func (wc *WebhookController) authorizeViaSessions(ctx context.Context, rc *rest.
 		}
 		return false, "", "", ""
 	}
-	allowed, group, name, impersonated, _ := wc.authorizeViaSessionsWithCandidates(ctx, authClient.SubjectAccessReviews(), sessions, incoming, clusterName, reqLog...)
+	allowed, group, name, impersonated, _ := wc.authorizeViaSessionsWithCandidates(ctx, &cluster.WebhookClients{Authorization: authClient}, nil, sessions, incoming, clusterName, reqLog...)
 	return allowed, group, name, impersonated
 }
 
-func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Context, sarClient authorizationv1client.SubjectAccessReviewInterface, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string, []sessionAuthorizationCandidate) {
+func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Context, clients *cluster.WebhookClients, expected *breakglassv1alpha1.ClusterConfig, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string, []sessionAuthorizationCandidate) {
 	// Resolve logger once to avoid repeated if/else chains.
 	log := wc.log
 	if len(reqLog) > 0 && reqLog[0] != nil {
@@ -1833,7 +1832,13 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 			if log != nil {
 				log.Debugw("Creating SubjectAccessReview for session impersonation", "group", system.RedactGroupName(g), "session", s.Name)
 			}
-			resp, err := sarClient.Create(ctx, sar, metav1.CreateOptions{})
+			resp, err := cluster.DoWebhookRequest(ctx, clusterName, clients, func(current *cluster.WebhookClients) (*authorizationv1.SubjectAccessReview, error) {
+				if err := current.WhileCurrent(clusterName, expected, nil); err != nil {
+					return nil, err
+				}
+				clients = current
+				return current.Authorization.SubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
+			})
 			if err != nil {
 				if log != nil {
 					log.With("error", err, "group", system.RedactGroupName(g)).Warn("session SAR error")
@@ -1929,7 +1934,9 @@ func (wc *WebhookController) fetchPodFromCluster(ctx context.Context, clusterNam
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	pod, err := clients.Core.Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := cluster.DoWebhookRequest(ctx, clusterName, clients, func(current *cluster.WebhookClients) (*corev1.Pod, error) {
+		return current.Core.Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pod %s/%s from cluster %s: %w", namespace, name, clusterName, err)
 	}
@@ -1951,7 +1958,9 @@ func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterNa
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	ns, err := clients.Core.Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	ns, err := cluster.DoWebhookRequest(ctx, clusterName, clients, func(current *cluster.WebhookClients) (*corev1.Namespace, error) {
+		return current.Core.Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get namespace %s from cluster %s: %w", namespace, clusterName, err)
 	}

@@ -84,6 +84,24 @@ type WebhookClients struct {
 	Authorization *authorizationv1client.AuthorizationV1Client
 	Core          typedcorev1.CoreV1Interface
 	provider      *ClientProvider
+	target        *breakglassv1alpha1.ClusterConfig
+}
+
+// DoWebhookRequest retries a superseded read or authorization probe once.
+// Reacquire by the original alias, never switching to a different target.
+func DoWebhookRequest[T any](ctx context.Context, name string, clients *WebhookClients, request func(*WebhookClients) (T, error)) (T, error) {
+	result, err := request(clients)
+	if !errors.Is(err, remoteclient.ErrSuperseded) || ctx.Err() != nil || clients == nil || clients.provider == nil {
+		return result, err
+	}
+	fresh, err := clients.provider.GetWebhookClients(ctx, name)
+	if err != nil {
+		return result, err
+	}
+	if !sameClientInputs(clients.target, fresh.target) {
+		return result, remoteclient.ErrSuperseded
+	}
+	return request(fresh)
 }
 
 // WhileCurrent checks the client generation and optionally publishes derived
@@ -553,6 +571,12 @@ func (p *ClientProvider) GetInNamespace(ctx context.Context, namespace, name str
 	return p.getInNamespaceLocked(ctx, namespace, name)
 }
 
+func sameClientInputs(old, current *breakglassv1alpha1.ClusterConfig) bool {
+	return old.UID == current.UID && old.Generation == current.Generation &&
+		old.DeletionTimestamp.IsZero() && current.DeletionTimestamp.IsZero() &&
+		apiequality.Semantic.DeepEqual(old.Spec, current.Spec)
+}
+
 // getAcrossAllNamespacesLocked is the lock-held variant of GetAcrossAllNamespaces.
 // Caller MUST hold p.mu as a write lock (Lock, not RLock) before calling this method,
 // as this function may modify p.data when caching results.
@@ -565,7 +589,7 @@ func (p *ClientProvider) getAcrossAllNamespacesLocked(ctx context.Context, name 
 		return nil, err
 	}
 	key := cacheKey(found.Namespace, found.Name)
-	if old := p.data[key]; old != nil && (old.UID != found.UID || old.ResourceVersion != found.ResourceVersion) {
+	if old := p.data[key]; old != nil && !sameClientInputs(old, found) {
 		// The index can observe a replacement before our informer handler does.
 		p.evictClusterLocked(key)
 	}
@@ -1078,6 +1102,9 @@ func (p *ClientProvider) buildClientset(ctx context.Context, name string, webhoo
 		} else {
 			entry.webhook = cached.webhook
 		}
+	}
+	if webhook {
+		entry.webhook.target = current.clusterConfig
 	}
 	entry.source = current
 	p.clientsets[key] = entry

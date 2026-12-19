@@ -31,7 +31,6 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/policy"
 	"github.com/telekom/k8s-breakglass/pkg/system"
 	sharedpatch "github.com/telekom/t-caas-go-library/pkg/patch"
-	"github.com/telekom/t-caas-go-library/pkg/remoteclient"
 )
 
 // authorizeState holds mutable state accumulated across the phases of handleAuthorize.
@@ -86,6 +85,7 @@ type authorizeState struct {
 	// impersonationWarnedLegacy records that the spoke's legacyFallback policy is
 	// Warn and this request used the legacy path.
 	impersonationWarnedLegacy bool
+	loadPolicyLabels          func() (map[string]string, error)
 
 	// Decision state (filled progressively)
 	allowed                bool
@@ -426,9 +426,9 @@ func (wc *WebhookController) evaluateDenyPolicies(c *gin.Context, s *authorizeSt
 		PodSecurityOverrideApproved: podSecurityOverrideApproved,
 	}
 
-	// Share one live lookup across global and session selectors, never across requests.
-	var loadLabels func() (map[string]string, error)
-	if act.Namespace != "" {
+	// All policy phases of this SAR refer to the same namespace.
+	loadLabels := s.loadPolicyLabels
+	if loadLabels == nil && act.Namespace != "" {
 		loadLabels = sync.OnceValues(func() (map[string]string, error) {
 			labels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, ra.Namespace)
 			if err != nil {
@@ -642,17 +642,10 @@ func (wc *WebhookController) performRBACCheck(c *gin.Context, s *authorizeState)
 		if errors.Is(rerr, cluster.ErrWebhookClientBuild) {
 			return false, rerr
 		}
-		allowed, err := breakglass.CanGroupsDoWithClients(s.ctx, clients, groups, s.sar, s.clusterName, s.clusterCfg)
-		if !errors.Is(err, remoteclient.ErrSuperseded) || s.ctx.Err() != nil {
-			return allowed, err
-		}
-		// A privileged refresh can replace even an unchanged client. Retry
-		// once with fresh credentials, still bound to the original ClusterConfig.
-		clients, err = wc.ccProvider.GetWebhookClients(s.ctx, s.clusterName)
-		if err != nil {
-			return false, err
-		}
-		return breakglass.CanGroupsDoWithClients(s.ctx, clients, groups, s.sar, s.clusterName, s.clusterCfg)
+		return cluster.DoWebhookRequest(s.ctx, s.clusterName, clients, func(current *cluster.WebhookClients) (bool, error) {
+			clients = current
+			return breakglass.CanGroupsDoWithClients(s.ctx, current, groups, s.sar, s.clusterName, s.clusterCfg)
+		})
 	}
 	can, rbacErr := check(s.groups)
 	s.phases.EndPhase(PhaseRBAC) // End rbac_check phase
@@ -740,7 +733,7 @@ func (wc *WebhookController) resolveSessionAuthorization(c *gin.Context, s *auth
 			// mark that we skipped session SAR checks for diagnostics
 			s.sessionSARSkipErr = err
 		} else if allowedSession, grp, sesName, impersonated, candidates := wc.authorizeViaSessionsWithCandidates(
-			s.ctx, clients.Authorization.SubjectAccessReviews(), s.sessions, s.sar, s.clusterName, s.reqLog); allowedSession {
+			s.ctx, clients, s.clusterCfg, s.sessions, s.sar, s.clusterName, s.reqLog); allowedSession {
 			s.reqLog.With("sessionGroup", system.RedactGroupName(grp), "session", sesName, "impersonationGroup", system.RedactGroupName(impersonated)).
 				Debug("Authorized via breakglass session group on target cluster")
 			s.allowed = true

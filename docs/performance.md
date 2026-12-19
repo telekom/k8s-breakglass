@@ -126,8 +126,12 @@ check the spoke authorizer's timeout and failure policy.
 An invalidation or privileged rebuild starts a new client budget. After
 waiting for tokens, a queued request checks that its client is still current
 before using the transport. An old probe cannot publish a capability for
-the replacement. Functional RBAC can retry once with fresh clients for the
-same ClusterConfig UID and generation. Another race fails the check. This
+the replacement. A functional RBAC probe, session SAR, pod or namespace
+read rejected as superseded can retry once while the request is active,
+only for the same ClusterConfig UID, generation and spec. Ordinary denials
+and network errors do not trigger this retry. Required namespace selectors
+deny access if the lookup still fails, including ServiceAccount impersonation.
+An unlabeled namespace is different from a failed read. This
 protects against **observed** rotation; it cannot eliminate watch lag or
 recall a request already sent to the spoke.
 

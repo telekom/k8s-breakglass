@@ -929,11 +929,46 @@ func TestWebhookDoesNotDispatchAfterRotationDuringThrottle(t *testing.T) {
 	_, err = clients.Authorization.RESTClient().Post().Resource("selfsubjectaccessreviews").Body([]byte("{}")).DoRaw(t.Context())
 	require.ErrorIs(t, err, remoteclient.ErrSuperseded)
 	require.Zero(t, dispatched.Load())
-	fresh, err := p.GetWebhookClients(t.Context(), "registry/target")
-	require.NoError(t, err)
-	ns, err := fresh.Core.Namespaces().Get(t.Context(), "replacement", metav1.GetOptions{})
+	ns, err := DoWebhookRequest(t.Context(), "target", clients, func(current *WebhookClients) (*corev1.Namespace, error) {
+		return current.Core.Namespaces().Get(t.Context(), "replacement", metav1.GetOptions{})
+	})
 	require.NoError(t, err)
 	require.Equal(t, "replacement", ns.Name)
+	require.Zero(t, dispatched.Load())
+}
+
+func TestWebhookReadRetryBound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cancel   bool
+		attempts int
+	}{
+		{"both clients superseded", false, 2},
+		{"canceled before reacquisition", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			p, _ := registryTestProvider(t, mustBuildKubeconfigYAML("https://target.example"))
+			clients, err := p.GetWebhookClients(ctx, "target")
+			require.NoError(t, err)
+			calls := 0
+			_, err = DoWebhookRequest(ctx, "target", clients, func(current *WebhookClients) (*corev1.Pod, error) {
+				calls++
+				if calls > 1 {
+					require.NotSame(t, clients, current)
+				}
+				p.Invalidate("registry", "target")
+				pod, err := current.Core.Pods("default").Get(ctx, "test", metav1.GetOptions{})
+				if tc.cancel {
+					cancel()
+				}
+				return pod, err
+			})
+			require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+			require.Equal(t, tc.attempts, calls)
+		})
+	}
 }
 
 func TestGetClientsetRetriesSupersededSecretReadOnce(t *testing.T) {

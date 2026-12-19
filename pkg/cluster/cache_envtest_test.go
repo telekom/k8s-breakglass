@@ -147,6 +147,37 @@ func TestClientProviderRealAPI(t *testing.T) {
 		require.Nil(t, snapshot)
 	})
 
+	t.Run("first bare lookup sees a status write before the watcher", func(t *testing.T) {
+		ns := newNamespace(t, "remote-alias")
+		cc := newCluster(t, ns, "alias-target", newSecret(t, ns, "credentials", config.Host).Name)
+		// A live index without event handlers makes the order deterministic.
+		p := NewClientProvider(live, zaptest.NewLogger(t).Sugar())
+		explicit, err := p.GetWebhookClients(ctx, cacheKey(ns, cc.Name))
+		require.NoError(t, err)
+		cc.Status.ObservedGeneration = cc.Generation
+		require.NoError(t, live.Status().Update(ctx, cc))
+		bare, err := p.GetWebhookClients(ctx, cc.Name)
+		require.NoError(t, err)
+		require.Same(t, explicit, bare, "proving uniqueness must not reset the budget")
+		current, err := p.GetAcrossAllNamespaces(ctx, cc.Name)
+		require.NoError(t, err)
+		require.Equal(t, cc.ResourceVersion, current.ResourceVersion)
+		require.Equal(t, cc.Generation, current.Status.ObservedGeneration)
+		_, err = explicit.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.NoError(t, err)
+
+		p = NewClientProvider(live, zaptest.NewLogger(t).Sugar())
+		explicit, err = p.GetWebhookClients(ctx, cacheKey(ns, cc.Name))
+		require.NoError(t, err)
+		cc.Spec.Tenant = "changed"
+		require.NoError(t, live.Update(ctx, cc))
+		bare, err = p.GetWebhookClients(ctx, cc.Name)
+		require.NoError(t, err)
+		require.NotSame(t, explicit, bare)
+		_, err = explicit.Core.Namespaces().Get(ctx, ns, metav1.GetOptions{})
+		require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+	})
+
 	t.Run("Secret rotation fans out and removes bare aliases and clientsets", func(t *testing.T) {
 		ns := newNamespace(t, "remote-fanout")
 		secret := newSecret(t, ns, "shared", config.Host)

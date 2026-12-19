@@ -7,6 +7,7 @@ package webhook
 import (
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -238,12 +239,15 @@ func (wc *WebhookController) evaluateImpersonationDenyPolicies(
 	// where namespace labels can matter.
 	if act.IdentityNamespace != "" &&
 		act.IdentityResource == impersonation.ResourceServiceAccounts {
-		if labels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, act.IdentityNamespace); err != nil {
-			s.reqLog.Debugw("Failed to fetch namespace labels for impersonation DenyPolicy evaluation",
-				"error", err.Error(), "namespace", act.IdentityNamespace)
-		} else {
-			act.NamespaceLabels = labels
-		}
+		s.loadPolicyLabels = sync.OnceValues(func() (map[string]string, error) {
+			labels, err := wc.fetchNamespaceLabels(s.ctx, s.clusterName, req.Target.Namespace)
+			if err != nil {
+				s.reqLog.Debugw("Failed to fetch namespace labels for impersonation DenyPolicy evaluation",
+					"error", err.Error(), "namespace", req.Target.Namespace)
+			}
+			return labels, err
+		})
+		act.LoadNamespaceLabels = s.loadPolicyLabels
 	}
 
 	scopes := []struct {

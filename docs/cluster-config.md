@@ -168,9 +168,12 @@ canonical target, with a shared HTTP transport and [rate budget](#client-configu
 Bare and qualified names for a unique target reuse that pair. A general
 clientset can coexist without replacing it. Both expire with the underlying
 REST configuration. Readiness updates refresh the ClusterConfig without
-resetting clients. After a token wait, a superseded client cannot dispatch
-the queued request. A functional probe can retry once with fresh credentials
-for the same ClusterConfig UID and generation. Functional probes set
+resetting clients, including when first resolving a bare name after a
+qualified lookup. After a token wait, a superseded client cannot dispatch
+the queued request. A functional probe, session SAR, pod GET or namespace
+GET can retry that operation once with fresh credentials while the request
+is active and the ClusterConfig UID, generation and spec are unchanged.
+Earlier successful session probes are not repeated. Functional probes set
 impersonation headers on individual requests, not on the cached client.
 The UID-bearing capability check stays separate but shares the same budget.
 Its result cannot overwrite a replacement client's verdict. Neither

@@ -6,7 +6,6 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"go.uber.org/zap"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientcache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -62,8 +61,7 @@ func RegisterInvalidationHandlers(ctx context.Context, mgr ctrl.Manager, provide
 			}
 			// A readiness write must refresh the object without resetting client
 			// budgets or invalidating already queued requests.
-			if oldCfg != nil && oldCfg.UID == newCfg.UID && oldCfg.Generation == newCfg.Generation &&
-				newCfg.DeletionTimestamp.IsZero() && apiequality.Semantic.DeepEqual(oldCfg.Spec, newCfg.Spec) {
+			if oldCfg != nil && sameClientInputs(oldCfg, newCfg) {
 				key := cacheKey(newCfg.Namespace, newCfg.Name)
 				provider.mu.Lock()
 				if cached := provider.data[key]; cached != nil && cached.ResourceVersion == oldCfg.ResourceVersion {

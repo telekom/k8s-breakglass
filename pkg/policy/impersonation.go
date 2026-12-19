@@ -47,6 +47,8 @@ type ImpersonationAction struct {
 	// NamespaceLabels are the labels of IdentityNamespace, when available, for
 	// NamespaceFilter selector-term evaluation.
 	NamespaceLabels map[string]string
+	// LoadNamespaceLabels resolves missing labels only for a relevant selector.
+	LoadNamespaceLabels func() (map[string]string, error)
 
 	// ClusterID, Tenant and Session scope the action for DenyPolicy.appliesTo.
 	ClusterID string
@@ -70,7 +72,11 @@ func (e *Evaluator) MatchImpersonation(ctx context.Context, act ImpersonationAct
 			continue
 		}
 		for i, rule := range pol.Spec.ImpersonationRules {
-			if impersonationRuleMatches(rule, act) {
+			matched, err := impersonationRuleMatches(rule, act)
+			if err != nil {
+				return false, "", "", fmt.Errorf("evaluate impersonation policy %s: %w", pol.Name, err)
+			}
+			if matched {
 				reason := rule.Reason
 				if reason == "" {
 					reason = defaultImpersonationDenyReason(act)
@@ -98,7 +104,35 @@ func (e *Evaluator) MatchImpersonation(ctx context.Context, act ImpersonationAct
 //
 // An empty rule matches everything, which is the documented way to write "no
 // impersonation on this cluster at all".
-func impersonationRuleMatches(r breakglassv1alpha1.ImpersonationDenyRule, act ImpersonationAction) bool {
+func impersonationRuleMatches(r breakglassv1alpha1.ImpersonationDenyRule, act ImpersonationAction) (bool, error) {
+	if !impersonationTargetMatches(r, act) {
+		return false, nil
+	}
+	if r.Namespaces.IsEmpty() || act.Verb.Kind == impersonation.VerbKindAction {
+		return true, nil
+	}
+	matcher := utils.NewNamespaceMatcher(r.Namespaces)
+	if matcher.Matches(act.IdentityNamespace) {
+		return true, nil
+	}
+	if !matcher.RequiresNamespaceLabels() || act.IdentityResource != impersonation.ResourceServiceAccounts {
+		return false, nil
+	}
+	labels := act.NamespaceLabels
+	if labels == nil {
+		if act.IdentityNamespace == "" || act.LoadNamespaceLabels == nil {
+			return false, fmt.Errorf("namespace labels unavailable for service account %q", act.Identity)
+		}
+		var err error
+		labels, err = act.LoadNamespaceLabels()
+		if err != nil {
+			return false, fmt.Errorf("load namespace labels for %s: %w", act.IdentityNamespace, err)
+		}
+	}
+	return matcher.MatchesWithLabels(act.IdentityNamespace, labels), nil
+}
+
+func impersonationTargetMatches(r breakglassv1alpha1.ImpersonationDenyRule, act ImpersonationAction) bool {
 	// Malformed impersonation verbs carry no trustworthy mode or target, so only a
 	// rule that constrains nothing can meaningfully match them. Anything narrower
 	// would be evaluating fields parsed out of a verb we already know is bogus.
@@ -157,22 +191,6 @@ func impersonationRuleMatches(r breakglassv1alpha1.ImpersonationDenyRule, act Im
 
 	if len(r.ExtraKeys) > 0 && !matchAny(r.ExtraKeys, act.ExtraKey) {
 		return false
-	}
-
-	if !r.Namespaces.IsEmpty() {
-		nsMatcher := utils.NewNamespaceMatcher(r.Namespaces)
-		if act.NamespaceLabels != nil {
-			if !nsMatcher.MatchesWithLabels(act.IdentityNamespace, act.NamespaceLabels) {
-				return false
-			}
-		} else {
-			if r.Namespaces.HasSelectorTerms() && !r.Namespaces.HasPatterns() {
-				return false
-			}
-			if !nsMatcher.Matches(act.IdentityNamespace) {
-				return false
-			}
-		}
 	}
 
 	return true

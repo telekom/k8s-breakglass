@@ -26,10 +26,10 @@ In the same read-only job:
   architecture diagram is a static comparison, not a runtime trace. It can
   include multiple interface implementations and stops at the package filter.
 - After extraction, `node --test .github/scripts/projections-pr-comment.test.mjs`
-  exercises comment updates and cleanup with simulated GitHub responses and
-  renders rules from the real saved extraction. Both jobs use the GitHub,
-  archive and PR helpers from the same pinned Projections revision. Update
-  both sparse checkouts alongside the Action and reusable workflow.
+  exercises comment updates, per-PR planning and cleanup with simulated GitHub
+  responses and renders rules from the real saved extraction. All sparse
+  checkouts of the GitHub, archive and PR helpers use the same pinned
+  Projections revision; update them alongside the Action and reusable workflow.
 - Every projection defining `.github/projections/<id>/rules.yaml` (or
   `rules.yml`) is discovered automatically and verified with
   `projections check -p <id> --trust --no-render` so all `rules.test.yaml`
@@ -57,24 +57,42 @@ After a non-cancelled `Projections` workflow run completes, the
    posts or updates the sticky `<!-- projections:pull-request-comparison -->`
    comment with diff images, interactive viewer/artifact links, collapsible text
    change lists, and unchanged-projection summaries.
-2. **`enrich-comment` job** runs `.github/scripts/projections-pr-comment.mjs`
-   from the default branch with read access to contents and Actions and
-   write access to PR comments. Upstream v0.8.0 shows rule details in the
-   extraction summary and annotations, not in the comparison comment.
-   This job checks the run, PR, head, manifest and verification hashes.
+2. **`plan-enrich` job** runs `.github/scripts/projections-pr-comment.mjs plan`
+   from the default branch with read-only permissions (`actions: read`,
+   `contents: read`, `pull-requests: read`). For a pull request run it resolves
+   the single associated PR (including fork PRs via GitHub's open-PR head
+   association); for a `main` push run it discovers only the PR runs that
+   produced `projections-comparison-<run>` artifacts in this workflow run.
+3. **`enrich-comment` job** fans out per planned PR with read access to
+   contents and Actions and write access to PR comments, running
+   `.github/scripts/projections-pr-comment.mjs enrich` under the **same per-PR
+   concurrency group** as upstream v0.8.0's comparison comment job
+   (`projections-pull-request-comment-<repo>-<number>`,
+   `cancel-in-progress: false`, `queue: max`). Sharing this group serializes
+   PR-completion and `main`-push comparison writes with enrichment so an
+   earlier run cannot overwrite a newly published comparison with a stale
+   `base=missing` body. Upstream v0.8.0 shows rule details in the extraction
+   summary and annotations, not in the comparison comment.
+   This job binds the run and PR number to the planned target and checks the
+   run, PR, head, manifest and verification hashes.
    It matches the comparison against the merge commit's first parent from
    GitHub, not the potentially older PR event base. A later push to `main`
    does not suppress a matching result.
+   If an existing sticky comparison belongs to a different head, enrichment
+   rechecks the live PR head: stale runs exit without writing, while an active
+   head with no new comparison treats the older comparison as absent so
+   warnings and failures still post (and recovery removes) the standalone
+   fallback comment without overwriting the older comparison.
    Without a completed comparison, the PR base must still be current.
    It appends rule IDs, outcomes, selection counts and a link to the full
    summary, never arbitrary diagnostics. It preserves the comparison header
-   and images. Without a comparison, only warnings and failures get a separate
-   comment, removed on recovery. It also removes obsolete v0.4.0 sticky
-   comments owned by GitHub Actions. A base push revisits only PR runs with
-   comparison artifacts in this workflow. Stale runs and archives larger
-   than 32 MiB are skipped; the upstream comparison still stands. Missing
-   merge revisions (404/422) leave comments unchanged. If the summary would
-   exceed the 65,536-character comment limit, only the link is added if it fits.
+   and images. Without a comparison for the current head, only warnings and
+   failures get a separate comment, removed on recovery. It also removes
+   obsolete v0.4.0 sticky comments owned by GitHub Actions. Stale runs and
+   archives larger than 32 MiB are skipped; the upstream comparison still
+   stands. Missing merge revisions (404/422) leave comments unchanged. If the
+   summary would exceed the 65,536-character comment limit, only the link is
+   added if it fits.
 
 ## Main branch reporting
 

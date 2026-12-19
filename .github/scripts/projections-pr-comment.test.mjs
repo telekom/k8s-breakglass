@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { summarize, sync } from './projections-pr-comment.mjs';
+import { enrichTarget, plan, summarize } from './projections-pr-comment.mjs';
 
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -16,6 +16,7 @@ const bot = { login: 'github-actions[bot]' };
 const comparison = `<!-- projections:pull-request-comparison -->\n<!-- projections:compared head=${head} base=${base} -->\n![diff](image.png)`;
 const legacy = '<!-- projections:sticky-comment -->';
 const repo = { full_name: 'org/project' };
+const pushTrigger = { event: 'push', workflow_id: 7, repository: repo, head_repository: repo, head_branch: 'main', conclusion: 'success' };
 const run = {
   repository: repo, head_repository: { full_name: 'fork/project' }, head_branch: 'topic',
   id: 42, run_attempt: 1, workflow_id: 7, event: 'pull_request', head_sha: head, pull_requests: [],
@@ -61,14 +62,19 @@ function fixture(t) {
     }));
   }
   save();
-  return { client, dir, pull, comments, writes, save, execute: (trigger = run) => sync(client, trigger, 99, 'https://github.com') };
+  async function execute(trigger = run) {
+    for (const target of await plan(client, trigger, 99)) {
+      await enrichTarget(client, trigger, target, 'https://github.com');
+    }
+  }
+  return { client, dir, pull, comments, writes, save, execute };
 }
 
 test('base push enriches only the compared fork PR and preserves upstream images and state on retries', async t => {
   const { comments, writes, execute, pull } = fixture(t);
   pull.base.sha = 'd'.repeat(40);
   comments.push({ user: bot, body: comparison, id: 1 }, { user: bot, body: legacy, id: 2 }, { user: { login: 'other' }, body: legacy, id: 3 });
-  await execute({ event: 'push', workflow_id: 7 });
+  await execute(pushTrigger);
   assert.deepEqual(writes.map(w => w.slice(0, 2)), [['PATCH', '/issues/comments/1'], ['DELETE', '/issues/comments/2']]);
   const body = writes[0][2];
   assert.ok(body.startsWith(comparison));
@@ -91,6 +97,91 @@ test('warn without a diff posts once, then recovery removes the fallback', async
   await execute();
   assert.deepEqual(writes[1].slice(0, 2), ['DELETE', '/issues/comments/4']);
   assert.equal(writes.length, 2);
+});
+
+test('older sticky comparison does not suppress fallback on warn or fail and is never overwritten', async t => {
+  const { comments, writes, save, execute } = fixture(t);
+  const previousHead = 'f'.repeat(40);
+  const olderComparison = comparison.replace(head, previousHead);
+  comments.push({ user: bot, body: olderComparison, id: 1 });
+  save('warn');
+  await execute();
+  assert.deepEqual(writes.map(w => w.slice(0, 2)), [['POST', '/issues/5/comments']]);
+  assert.match(writes[0][2], /<!-- projections:structural-rules-only -->/);
+  assert.match(writes[0][2], new RegExp(`Projections for \`${head.slice(0, 8)}\``));
+  assert.match(writes[0][2], /`api-only`: \*\*warn\*\* \(90 selected\)/);
+  comments.push({ user: bot, id: 4, body: writes[0][2] });
+  await execute();
+  assert.equal(writes.length, 1);
+  save('fail');
+  await execute();
+  assert.deepEqual(writes[1].slice(0, 2), ['PATCH', '/issues/comments/4']);
+  assert.match(writes[1][2], /`api-only`: \*\*fail\*\* \(90 selected\)/);
+  comments[1].body = writes[1][2];
+  save('pass');
+  await execute();
+  assert.deepEqual(writes[2].slice(0, 2), ['DELETE', '/issues/comments/4']);
+  assert.equal(writes.length, 3);
+  assert.equal(comments[0].body, olderComparison);
+});
+
+test('live PR head recheck suppresses writes when the PR moves on before fallback', async t => {
+  const { client, comments, writes, save, execute, pull } = fixture(t);
+  const newerHead = '9'.repeat(40);
+  comments.push({ user: bot, body: comparison.replace(head, newerHead), id: 1 });
+  save('fail');
+  const request = client.request;
+  let pullReads = 0;
+  client.request = async (route, options) => {
+    if (route === '/pulls/5') {
+      pullReads++;
+      if (pullReads === 2) return { ...pull, head: { ...pull.head, sha: newerHead } };
+    }
+    return request(route, options);
+  };
+  await execute();
+  assert.equal(pullReads, 2);
+  assert.deepEqual(writes, []);
+});
+
+test('plan fans out per compared PR for main pushes and enrichTarget binds writes to the planned PR', async t => {
+  const { client, comments, writes, execute } = fixture(t);
+  const sameRepoRun = {
+    repository: repo, head_repository: repo, head_branch: 'fix',
+    id: 43, run_attempt: 1, workflow_id: 7, event: 'pull_request', head_sha: 'd'.repeat(40), pull_requests: [{ number: 8 }],
+  };
+  const otherWorkflowRun = { ...sameRepoRun, id: 44, workflow_id: 99, pull_requests: [{ number: 9 }] };
+  const list = client.list;
+  const request = client.request;
+  client.list = async (route, options) => {
+    if (route === '/actions/runs/99/artifacts') {
+      return [
+        { name: 'projections-comparison-43' },
+        { name: 'projections-comparison-42' },
+        { name: 'projections-comparison-42-html' },
+        { name: 'projections-comparison-41', expired: true },
+        { name: 'projections-comparison-44' },
+      ];
+    }
+    return list(route, options);
+  };
+  client.request = async (route, options) => {
+    if (route === '/actions/runs/43') return sameRepoRun;
+    if (route === '/actions/runs/44') return otherWorkflowRun;
+    return request(route, options);
+  };
+  assert.deepEqual(await plan(client, pushTrigger, 99), [{ run: 42, number: 5 }, { run: 43, number: 8 }]);
+  assert.deepEqual(await plan(client, run, 99), [{ run: 42, number: 5 }]);
+  assert.deepEqual(await plan(client, { ...pushTrigger, head_branch: 'release' }, 99), []);
+  assert.deepEqual(await plan(client, { ...pushTrigger, conclusion: 'cancelled' }, 99), []);
+  comments.push({ user: bot, body: comparison, id: 1 });
+  await enrichTarget(client, pushTrigger, { run: 42, number: 8 }, 'https://github.com');
+  await enrichTarget(client, run, { run: 43, number: 5 }, 'https://github.com');
+  assert.deepEqual(writes, []);
+  await enrichTarget(client, pushTrigger, { run: 42, number: 5 }, 'https://github.com');
+  assert.deepEqual(writes.map(w => w.slice(0, 2)), [['PATCH', '/issues/comments/1']]);
+  await execute({ ...pushTrigger, head_branch: 'other' });
+  assert.equal(writes.length, 1);
 });
 
 test('preserve the comparison and fall back to a link only if it fits', async t => {

@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
 // SPDX-License-Identifier: Apache-2.0
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { gitHub } from '../../.projections/packages/integrations/github-action/src/github.mjs';
 import { artifactManifest, artifactPath, projectionId, sha256 } from '../../.projections/packages/integrations/github-action/src/lib.mjs';
 import { comparisonMarker, shownState } from '../../.projections/packages/integrations/github-action/src/pull-request/comment.mjs';
 import { manifestProblem, mergeParents } from '../../.projections/packages/integrations/github-action/src/pull-request/lib.mjs';
-import { runPullRequest } from '../../.projections/packages/integrations/github-action/src/run-pull-request.mjs';
+import { associatedPullRequests, runPullRequest } from '../../.projections/packages/integrations/github-action/src/run-pull-request.mjs';
 import { unzip } from '../../.projections/packages/integrations/github-action/src/zip.mjs';
 
 const limit = 32 * 1024 * 1024;
@@ -51,8 +51,8 @@ export function summarize(manifest, files) {
   return { lines, issues };
 }
 
-export async function enrich(client, run, server) {
-  if (run.event !== 'pull_request' || run.repository.full_name !== client.repository || run.conclusion === 'cancelled') return;
+async function enrich(client, run, server, expectedNumber) {
+  if (run.event !== 'pull_request' || run.repository?.full_name !== client.repository || run.conclusion === 'cancelled') return;
   const artifacts = await client.list(`/actions/runs/${run.id}/artifacts?name=projections`, { key: 'artifacts' });
   const [artifact] = artifacts.filter(a => a.name === 'projections' && !a.expired).sort((a, b) => b.id - a.id);
   if (!artifact || artifact.size_in_bytes > limit) return;
@@ -63,9 +63,17 @@ export async function enrich(client, run, server) {
   if (manifestProblem(manifest, { kind: 'pull-request', repository: client.repository, run: run.id, head: run.head_sha }) ||
       manifest.run.attempt !== run.run_attempt) return;
   const { number, head, revision } = manifest.subject;
+  if (number !== expectedNumber) return;
+  const isCurrentPull = pull =>
+    pull?.state === 'open' &&
+    pull.head?.sha === head &&
+    pull.base?.repo?.full_name === client.repository &&
+    pull.base?.ref === 'main' &&
+    pull.head?.ref === run.head_branch &&
+    Boolean(run.head_repository?.full_name) &&
+    pull.head?.repo?.full_name === run.head_repository.full_name;
   const { pull } = await runPullRequest(client.request, run, number);
-  if (pull?.state !== 'open' || pull.head.sha !== head ||
-      pull.base.repo.full_name !== client.repository || pull.head.ref !== run.head_branch) return;
+  if (!isCurrentPull(pull)) return;
   // Match the upstream comparison's merge parent even if main moved during extraction.
   let base;
   try {
@@ -74,15 +82,20 @@ export async function enrich(client, run, server) {
     if ([404, 422].includes(error.status)) return;
     throw error;
   }
-  if (!base || pull.base.ref !== 'main') return;
+  if (!base) return;
   const { lines, issues } = summarize(manifest, files);
   const route = `/issues/${number}/comments`;
   const bots = (await client.list(route)).filter(c => c.user?.login === 'github-actions[bot]');
-  const comparison = bots.find(c => c.body.startsWith(comparisonMarker));
-  const fallback = bots.find(c => c.body.startsWith(standalone));
+  let comparison = bots.find(c => c.body?.startsWith(comparisonMarker));
+  const fallback = bots.find(c => c.body?.startsWith(standalone));
   const remove = c => client.request(`/issues/comments/${c.id}`, { method: 'DELETE' });
-  const state = shownState(comparison?.body);
-  if (comparison && state?.head !== head) return;
+  let state = shownState(comparison?.body);
+  if (comparison && state?.head !== head) {
+    // Leave the older comparison intact, but let this head report new findings.
+    if (!isCurrentPull(await client.request(`/pulls/${number}`))) return;
+    comparison = undefined;
+    state = undefined;
+  }
   const expectedBase = state && state.base !== 'missing' ? state.base : (await client.request('/git/ref/heads/main')).object.sha;
   if (expectedBase !== base) return;
   if (comparison || issues) {
@@ -98,25 +111,70 @@ export async function enrich(client, run, server) {
     }
   }
   if (fallback && (comparison || !issues)) await remove(fallback);
-  for (const comment of bots.filter(c => c.body.startsWith(legacy))) await remove(comment);
+  for (const comment of bots.filter(c => c.body?.startsWith(legacy))) await remove(comment);
 }
 
-export async function sync(client, trigger, comparisonRun, server) {
-  if (trigger.event === 'pull_request') return enrich(client, trigger, server);
-  if (trigger.event !== 'push') return;
+async function resolveTarget(client, run) {
+  if (run?.event !== 'pull_request' || run.repository?.full_name !== client.repository ||
+      run.conclusion === 'cancelled' || !run.head_repository?.full_name || !run.head_branch) return undefined;
+  if (!Number.isSafeInteger(run.id) || run.id < 1) return undefined;
+  const numbers = await associatedPullRequests(client.request, run);
+  if (numbers.length !== 1 || !Number.isSafeInteger(numbers[0]) || numbers[0] < 1) return undefined;
+  return { run: run.id, number: numbers[0] };
+}
+
+export async function plan(client, trigger, comparisonRun) {
+  if (trigger.event === 'pull_request') {
+    const target = await resolveTarget(client, trigger);
+    return target ? [target] : [];
+  }
+  if (trigger.event !== 'push' || trigger.repository?.full_name !== client.repository ||
+      trigger.head_repository?.full_name !== client.repository || trigger.head_branch !== 'main' ||
+      trigger.conclusion === 'cancelled') return [];
   // Use the comparisons the upstream workflow actually produced, not every open PR.
   const artifacts = await client.list(`/actions/runs/${comparisonRun}/artifacts`, { key: 'artifacts' });
-  for (const { name } of artifacts) {
-    const match = /^projections-comparison-(\d+)$/.exec(name);
+  const targets = new Map();
+  for (const artifact of artifacts) {
+    if (artifact.expired) continue;
+    const match = /^projections-comparison-(\d+)$/.exec(artifact.name);
     if (!match) continue;
     const run = await client.request(`/actions/runs/${match[1]}`);
-    if (run.workflow_id === trigger.workflow_id) await enrich(client, run, server);
+    if (run.workflow_id !== trigger.workflow_id) continue;
+    const target = await resolveTarget(client, run);
+    if (!target) continue;
+    const existing = targets.get(target.number);
+    if (!existing || target.run > existing.run) targets.set(target.number, target);
   }
+  return [...targets.values()].sort((a, b) => a.number - b.number);
+}
+
+export async function enrichTarget(client, trigger, target, server) {
+  const runId = Number(target?.run);
+  const number = Number(target?.number);
+  if (!Number.isSafeInteger(runId) || runId < 1 || !Number.isSafeInteger(number) || number < 1) return;
+  if (trigger.event === 'pull_request') {
+    if (runId !== trigger.id) return;
+    return enrich(client, trigger, server, number);
+  }
+  if (trigger.event !== 'push' || trigger.repository?.full_name !== client.repository ||
+      trigger.head_repository?.full_name !== client.repository || trigger.head_branch !== 'main' ||
+      trigger.conclusion === 'cancelled') return;
+  const run = await client.request(`/actions/runs/${runId}`);
+  if (run.workflow_id !== trigger.workflow_id) return;
+  return enrich(client, run, server, number);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
   const client = gitHub({ api: env.GITHUB_API_URL, repository: env.GITHUB_REPOSITORY, token: env.GH_TOKEN });
-  const { workflow_run } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH));
-  await sync(client, workflow_run, env.GITHUB_RUN_ID, env.GITHUB_SERVER_URL);
+  const { workflow_run } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+  const command = process.argv[2];
+  if (command === 'plan') {
+    const targets = await plan(client, workflow_run, env.GITHUB_RUN_ID);
+    appendFileSync(env.GITHUB_OUTPUT, `targets=${JSON.stringify(targets)}\n`);
+  } else if (command === 'enrich') {
+    await enrichTarget(client, workflow_run, { run: env.PROJECTIONS_RUN_ID, number: env.PROJECTIONS_PR_NUMBER }, env.GITHUB_SERVER_URL);
+  } else {
+    throw new Error(`Unknown command: ${command}`);
+  }
 }
