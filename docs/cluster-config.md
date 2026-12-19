@@ -18,7 +18,11 @@ The base Deployment requests 256 MiB and limits each controller container to
 512 MiB. The development overlay uses 512 MiB and 1 GiB respectively. These
 are scheduling and enforcement settings, not a guarantee of fleet capacity.
 
-The reconciler watches Secret metadata for rotation and deletion. First
+Controller and API replicas watch ClusterConfigs and Secret metadata, even
+on API/SAR replicas with `--enable-controllers=false`. Keep hub `list` and
+`watch` permissions for both resources and `get` for credential reads.
+Handler registration errors stop startup rather than serving stale aliases.
+Secret updates invalidate clients on rotation and deletion. First
 observations also invalidate tracked clients: a direct read may have loaded
 an earlier revision while the watch was disconnected. It drops
 annotations (which may contain last-applied data) and managed fields from
@@ -124,7 +128,9 @@ and a session with a Keycloak group-based override approval at one and four
 workers. Two further passes send one allow request per cluster each with
 up to 16 concurrent workers, exercising initial RBAC capability detection
 and then reuse. A 1,800-request no-session burst targets one cluster with
-16 workers. Four more fleet passes measure no session, an approved
+16 workers. It reuses one user/cluster pair: concurrent misses share a
+session LIST and a negative result suppresses live retries for one second.
+Four more fleet passes measure no session across distinct targets, an approved
 session without the requested permission and two namespaced DenyPolicy
 rejections. Default: 7,700 decisions per trial, 46,200 per comparison.
 Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
@@ -162,8 +168,12 @@ throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
 limit is 1,000/s with a 5,000-request burst. At 200 hub QPS with a fresh
 400-token burst, 900 live LISTs alone take at least 2.5 seconds. For fleet
-passes with at least 256 requests, CI also reports the rate through the
-first 256 completions, inside that initial budget for session LISTs. The
+passes with at least 256 requests, CI also reports throughput and p50/p95
+for the first 256 completions, inside that initial budget for session LISTs.
+This subset excludes requests still in flight at that point. Full-pass
+p50 and p95 include client throttling: faster early completions can exhaust
+the burst earlier, putting more requests into the queue and increasing
+the median even as initial throughput improves. The
 process counters include profiling, background goroutines and the HTTP
 fixture, not the API server or etcd.
 Real network latency, API throttling and external identity-provider misses

@@ -640,7 +640,8 @@ API and authorization webhook continue to use the shared cache.
 
 When **disabled**:
 - Kubernetes reconcilers do not run
-- Cache invalidation handlers, the ClusterConfig checker, and escalation status updater do not run
+- The ClusterConfig checker and escalation status updater do not run
+- With `--enable-api=true`, ClusterConfig and Secret metadata watches still invalidate cached clients for the API and authorization webhook. Registration failure stops startup. With both API and controllers disabled, these handlers do not run.
 - Shared session-selection field indexes remain registered
 - Useful for API/webhook-only split deployments
 

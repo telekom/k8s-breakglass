@@ -503,6 +503,9 @@ func setupServices(ctx context.Context, cliConfig *cli.Config, cfg config.Config
 	}
 	ccProvider := cluster.NewClientProviderWithCircuitBreaker(escalationManager.Client, log, cbCfg).
 		WithLiveReader(reconcilerMgr.GetAPIReader())
+	if err := registerClusterCacheHandlers(ctx, cliConfig, reconcilerMgr, ccProvider, log); err != nil {
+		return nil, err
+	}
 	denyEval := policy.NewEvaluator(escalationManager.Client, log)
 
 	// Create mail service with hot-reload capability
@@ -697,21 +700,24 @@ type backgroundDeps struct {
 	artifactReconciler *artifactcontroller.Reconciler
 }
 
-// startBackgroundRoutines launches all leader-gated background goroutines: cleanup,
-// cluster cache invalidation, escalation status updater, cluster config checker,
-// leader election, and the reconciler manager.
+// API-only replicas serve SARs and must invalidate cached bare names and credentials too.
+func registerClusterCacheHandlers(ctx context.Context, cfg *cli.Config, mgr ctrl.Manager, provider *cluster.ClientProvider, log *zap.SugaredLogger) error {
+	if !cfg.EnableAPI && !cfg.EnableControllers {
+		log.Infow("Cache invalidation handlers disabled via --enable-controllers=false")
+		return nil
+	}
+	if err := cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log); err != nil {
+		log.Warnw("Failed to register cluster cache invalidation handlers", "error", err)
+		return fmt.Errorf("register cluster cache invalidation handlers: %w", err)
+	}
+	return nil
+}
+
+// startBackgroundRoutines launches the manager, leader election and leader-gated loops.
 func startBackgroundRoutines(ctx context.Context, wg *sync.WaitGroup, errCh chan<- error,
 	leaderElectedCh chan struct{}, deps *backgroundDeps,
 ) {
 	log := deps.log
-
-	if deps.cliConfig.EnableControllers {
-		if err := cluster.RegisterInvalidationHandlers(ctx, deps.reconcilerMgr, deps.ccProvider, log); err != nil {
-			log.Warnw("Failed to register cluster cache invalidation handlers", "error", err)
-		}
-	} else {
-		log.Infow("Cache invalidation handlers disabled via --enable-controllers=false")
-	}
 
 	startLoops := func(leaderCtx context.Context) {
 		if deps.cliConfig.EnableCleanup {

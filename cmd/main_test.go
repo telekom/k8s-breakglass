@@ -11,9 +11,60 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/cli"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+type cacheManager struct {
+	ctrl.Manager
+	informers *informertest.FakeInformers
+}
+
+func (m cacheManager) GetCache() crcache.Cache { return m.informers }
+
+func TestAPIOnlyInvalidatesWarmClusterAlias(t *testing.T) {
+	ctx := t.Context()
+	log := zap.NewNop().Sugar()
+	scheme := runtime.NewScheme()
+	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
+	scheme.AddKnownTypeWithName(corev1.SchemeGroupVersion.WithKind("Secret"), &metav1.PartialObjectMetadata{})
+	mgr := cacheManager{informers: &informertest.FakeInformers{Scheme: scheme}}
+	first := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "one"}}
+	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()
+	provider := cluster.NewClientProvider(hub, log)
+	cfg := &cli.Config{EnableAPI: true, EnableControllers: false}
+	require.NoError(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log))
+	_, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
+	require.NoError(t, err)
+
+	second := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: first.Name, Namespace: "two"}}
+	require.NoError(t, hub.Create(ctx, second))
+	informer, err := mgr.informers.FakeInformerFor(ctx, second)
+	require.NoError(t, err)
+	informer.Add(second)
+	_, err = provider.GetAcrossAllNamespaces(ctx, first.Name)
+	require.ErrorContains(t, err, "multiple ClusterConfigs")
+	require.NoError(t, hub.Delete(ctx, second))
+	informer.Delete(second)
+	found, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
+	require.NoError(t, err)
+	require.Equal(t, first.Namespace, found.Namespace)
+
+	mgr.informers.Error = errors.New("watch unavailable")
+	require.ErrorIs(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log), mgr.informers.Error)
+	require.NoError(t, registerClusterCacheHandlers(ctx, &cli.Config{EnableFrontend: true}, mgr, provider, log))
+}
 
 func TestResolveStringConfig(t *testing.T) {
 	tests := []struct {
