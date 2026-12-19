@@ -300,11 +300,11 @@ func TestRotatedRefreshTokenDoesNotClobberSeed(t *testing.T) {
 	}
 
 	// Seed is readable before rotation.
-	got, err := provider.readBestRefreshToken(ctx, oidc, "default")
+	got, _, err := provider.readBestRefreshToken(ctx, oidc, "default")
 	require.NoError(t, err)
-	assert.Equal(t, seed, got)
+	assert.Equal(t, seed, got.refreshToken)
 
-	provider.persistRotatedRefreshToken(ctx, oidc, "default", rotated, "")
+	provider.persistRotatedRefreshToken(ctx, oidc, "default", rotated, got)
 
 	var secret corev1.Secret
 	require.NoError(t, provider.k8s.Get(ctx,
@@ -314,9 +314,9 @@ func TestRotatedRefreshTokenDoesNotClobberSeed(t *testing.T) {
 	assert.Equal(t, rotated, string(secret.Data["refresh-token-rotated"]))
 
 	// After rotation the freshest token wins on read.
-	got, err = provider.readBestRefreshToken(ctx, oidc, "default")
+	got, _, err = provider.readBestRefreshToken(ctx, oidc, "default")
 	require.NoError(t, err)
-	assert.Equal(t, rotated, got)
+	assert.Equal(t, rotated, got.refreshToken)
 }
 
 // TestTOFUPinMismatchNeverPopulatesCache is the regression test for the race

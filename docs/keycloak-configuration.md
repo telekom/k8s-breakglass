@@ -105,7 +105,7 @@ Create a Keycloak realm with the following settings:
 | **SSO Session Max Lifespan** | `36000` seconds (10 hr) | Default |
 | **Offline Session Idle Timeout** | `2592000` seconds (30 days) | For offline refresh tokens |
 | **Offline Session Max Lifespan** | Disabled | Keep offline tokens valid indefinitely unless revoked |
-| **Revoke Refresh Token** (`revokeRefreshToken`) | `false` (default) | When `false`, Keycloak returns the **same** offline refresh token on every exchange. When `true`, Keycloak issues a **new** token and revokes the previous one. The breakglass controller handles both: the [Automatic Refresh Token Rotation](cluster-config.md#automatic-refresh-token-rotation) feature always persists the returned token via SSA, and the cache-aware pre-check avoids redundant writes. **Do not enable** unless you specifically need single-use tokens — it adds complexity and requires `rotatedRefreshTokenKey` to avoid losing tokens on restart. |
+| **Revoke Refresh Token** (`revokeRefreshToken`) | `false` (default) | When `false`, Keycloak returns the **same** offline refresh token on every exchange. When `true`, Keycloak issues a **new** token and revokes the previous one. **Do not enable** unless you need single-use tokens. Configure [`rotatedRefreshTokenKey`](cluster-config.md#automatic-refresh-token-rotation) and monitor write failures: a consumed token cannot recover a lost replacement. |
 
 The E2E realm JSON is at [`config/dev/resources/breakglass-e2e-realm.json`](../config/dev/resources/breakglass-e2e-realm.json) and uses the default `revokeRefreshToken: false`.
 
@@ -726,7 +726,7 @@ grant_type=refresh_token
 > Because the runtime resolves an omitted `refreshTokenSecretRef.key` to `"token"`, admission rejects `rotatedRefreshTokenKey: token` (and `rotatedRefreshTokenKey: value`) when `refreshTokenSecretRef.key` is unset — otherwise a rotated token would overwrite the seed token in place. When `refreshTokenSecretRef.key` *is* set explicitly, only that key is reserved.
 
 **Side effects**:
-- **Refresh token rotation**: Keycloak's `revokeRefreshToken` realm setting controls whether offline tokens rotate on each use (default: `false` — same token returned). When rotation is enabled, the response contains a new `refresh_token` and the previous one is revoked. The controller handles both scenarios: if `rotatedRefreshTokenKey` is configured, the returned token is always persisted to the Secret via SSA (see [Automatic Refresh Token Rotation](cluster-config.md#automatic-refresh-token-rotation)). Without `rotatedRefreshTokenKey`, the token is cached in-memory only and lost on controller restart.
+- **Refresh token rotation**: With `rotatedRefreshTokenKey`, the controller patches a replacement only when the Secret UID and the token used for the exchange still match. This also applies to one-use tokens consumed during cache invalidation. It skips identical values. Without this option, rotated tokens are held only in memory and lost on restart. See [Automatic Refresh Token Rotation](cluster-config.md#automatic-refresh-token-rotation).
 - **Token expiry detection**: If the refresh token is expired/revoked, Keycloak returns `{"error": "invalid_grant"}`. The controller detects this via `isInvalidGrantError()` which checks for: `invalid_grant`, `Token is not active`, `Session not active`, `Refresh token expired`.
 - **Fallback behavior**: Controlled by `fallbackPolicy` — see [Fallback Policy](#fallback-policy).
 

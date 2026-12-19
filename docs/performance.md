@@ -177,7 +177,16 @@ Secret read on a warm hit. An in-flight refresh cannot repopulate an
 invalidated token cache. A duplicate name blocks bare-name dispatch without
 evicting qualified clients. A superseded half-open probe releases its slot
 without counting as a spoke success or failure.
-This check does not take the provider lock. Capability publication locks only
+
+With [offline token persistence](./cluster-config.md#automatic-refresh-token-rotation),
+a Secret-backed grant reads both token keys in one GET. A cached refresh
+skips this first GET. Persistence costs one live GET and at most one
+version-checked PATCH per attempt (zero writes for an unchanged value).
+On conflict, client-go allows five attempts in total without repeating the
+issuer grant. A replacement for a consumed one-use token can outlive the
+request, but only if the Secret UID and effective token still match.
+
+The dispatch check does not take the provider lock. Capability publication locks only
 the affected client. A new client checks the cached verdict's ClusterConfig
 UID and generation before reuse, even if the eviction callback is still pending.
 This adds no hub read and stores no copy of the spec. Cold OIDC setup can

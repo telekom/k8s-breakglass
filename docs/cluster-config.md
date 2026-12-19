@@ -198,6 +198,8 @@ rate limiting and, for OIDC, again after token acquisition. An observed
 duplicate blocks a queued bare-name request, but a qualified request for
 the same target can still proceed. An OIDC grant that finishes after
 credential invalidation cannot refill the replacement client's cache.
+If the issuer consumed a one-use refresh token, the controller still attempts
+[conditional persistence](#automatic-refresh-token-rotation) of its replacement.
 A functional probe, session SAR, pod GET or namespace
 GET can retry that operation once with fresh credentials while the request
 is active and the ClusterConfig UID, generation and spec are unchanged.
@@ -761,7 +763,7 @@ kubectl create secret generic offline-refresh-token \
 
 When using offline refresh tokens, the controller can **persist the refresh token** returned by the OIDC provider to a dedicated key in the Kubernetes Secret. This ensures the token survives controller restarts and provides a "last known good" marker.
 
-> **Keycloak behaviour:** By default, Keycloak returns the **same** offline refresh token on every exchange (the realm-level `revokeRefreshToken` setting defaults to `false`). With `revokeRefreshToken` enabled, Keycloak issues a **new** token on each use and revokes the previous one. The controller handles both scenarios — the token is always written to the rotated key via SSA, and the cache-aware pre-check prevents redundant API calls when the value is unchanged. See [Keycloak Configuration — Realm Settings](keycloak-configuration.md#realm-configuration) for details.
+> **Keycloak behaviour:** By default, Keycloak returns the **same** offline refresh token on every exchange (`revokeRefreshToken: false`). With `revokeRefreshToken` enabled, Keycloak issues a **new** token on each use and revokes the previous one. See [Keycloak Configuration — Realm Settings](keycloak-configuration.md#realm-configuration).
 
 **Configuration:**
 
@@ -797,21 +799,15 @@ spec:
 
 **How it works:**
 
-1. **Read order:** The controller checks the rotated key first, then falls back to the original key — ensuring the freshest token is always used
-2. **Write on every refresh:** After a successful token exchange, the returned refresh token is always persisted to the rotated key via Server-Side Apply (SSA). This applies even when the OIDC provider returns the same token (e.g. Keycloak with `revokeRefreshToken` disabled). The SSA cache-aware pre-check (`PatchApplyObject`) avoids redundant API calls when the value is unchanged.
-3. **Original key preserved:** The original key (e.g., `refresh-token`) is **never modified** — safe for GitOps tools (Flux, ArgoCD) that manage the seed token
-4. **Best-effort:** Rotation write failures are logged but don't break authentication
+1. **Read order:** One Secret read selects the non-empty rotated key first, otherwise the original seed. A cached refresh token retains the source Secret UID.
+2. **Conditional write:** After a successful exchange, re-read the Secret. Patch only the rotated key if the UID and effective token still match the source. The patch includes `resourceVersion`; conflicts repeat the comparison, not the grant. The first refresh populates the rotated key even if the issuer returns the seed unchanged. An identical stored value requires no write.
+3. **Invalidation:** A late grant cannot repopulate a retired cache entry or authorize the stale request. If the issuer replaced a one-use token, still attempt the conditional write so a fresh client can use the replacement. Never recreate a deleted Secret, update its replacement, or overwrite a newer token.
+4. **Best effort:** The patch leaves the seed, other keys and GitOps labels alone. Persistence failures are logged. A failed write after a one-use grant can require a fresh offline token; do not assume the consumed seed is still usable.
 
 **Requirements:**
 
 - `rotatedRefreshTokenKey` must differ from the key in `refreshTokenSecretRef`. When `refreshTokenSecretRef.key` is omitted, the runtime resolves it to `token`, so admission rejects `rotatedRefreshTokenKey: token` (and `value`) in that case — otherwise the rotated token would overwrite the seed token in place and spoke access would be lost once it expires. Set `refreshTokenSecretRef.key` explicitly to reserve only that one key.
-- The controller needs `update` permission on Secrets in the token's namespace (already granted by default RBAC)
-
-**Annotations added on rotation:**
-
-| Annotation | Description |
-|------------|-------------|
-| `breakglass.t-caas.telekom.com/rotated-at` | RFC 3339 timestamp of the last successful rotation |
+- The controller needs `get` and `patch` on the referenced Secret (already granted by default RBAC).
 
 | Field | Required | Description |
 |-------|----------|-------------|

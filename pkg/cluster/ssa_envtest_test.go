@@ -4,6 +4,7 @@
 package cluster
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,11 +12,13 @@ import (
 	"github.com/telekom/k8s-breakglass/internal/ssatest"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func TestSSAEnvtestRotatedRefreshTokenApplyCountsAndOwnership(t *testing.T) {
+func TestSSAEnvtestRotatedRefreshTokenConcurrentWriters(t *testing.T) {
+	ctx := t.Context()
 	apiClient := ssatest.Start(t)
 	c := &ssatest.CountingClient{Client: apiClient}
 	provider := NewOIDCTokenProvider(c, zap.NewNop().Sugar())
@@ -23,20 +26,57 @@ func TestSSAEnvtestRotatedRefreshTokenApplyCountsAndOwnership(t *testing.T) {
 		RefreshTokenSecretRef:  &breakglassv1alpha1.SecretKeyReference{Name: "rotation", Namespace: "default"},
 		RotatedRefreshTokenKey: "rotated",
 	}
-	provider.persistRotatedRefreshToken(t.Context(), config, "ignored", "first", "")
-	require.EqualValues(t, 1, c.Applies.Load())
-	provider.persistRotatedRefreshToken(t.Context(), config, "ignored", "first", "")
-	require.EqualValues(t, 1, c.Applies.Load())
-	provider.persistRotatedRefreshToken(t.Context(), config, "ignored", "", "")
-	require.EqualValues(t, 1, c.Applies.Load())
-	require.NoError(t, apiClient.Apply(t.Context(), corev1ac.Secret("rotation", "default").
-		WithData(map[string][]byte{"rotated": []byte("foreign"), "original": []byte("preserve")}),
-		client.FieldOwner("competitor"), client.ForceOwnership))
-	provider.persistRotatedRefreshToken(t.Context(), config, "ignored", "second", "")
-	require.EqualValues(t, 2, c.Applies.Load())
-	live := &corev1.Secret{}
-	require.NoError(t, apiClient.Get(t.Context(), client.ObjectKey{Name: "rotation", Namespace: "default"}, live))
-	require.Equal(t, []byte("second"), live.Data["rotated"])
-	require.Equal(t, []byte("preserve"), live.Data["original"])
-	require.Equal(t, "breakglass", live.Labels["app.kubernetes.io/managed-by"])
+	key := client.ObjectKey{Name: "rotation", Namespace: "default"}
+	seed := func() {
+		require.NoError(t, apiClient.Apply(ctx, corev1ac.Secret(key.Name, key.Namespace).
+			WithLabels(map[string]string{"app.kubernetes.io/managed-by": "gitops"}).
+			WithData(map[string][]byte{"token": []byte("seed")}), client.FieldOwner("gitops")))
+	}
+	read := func() (refreshTokenSource, *corev1.Secret) {
+		source, secret, err := provider.readBestRefreshToken(ctx, config, "ignored")
+		require.NoError(t, err)
+		return source, secret
+	}
+	seed()
+	original, _ := read()
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "first", original)
+	first, live := read()
+	require.Equal(t, "first", first.refreshToken)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "first", first)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "", first)
+	require.EqualValues(t, 1, c.Patches.Load())
+
+	// A concurrent rotation between the live read and the patch must win.
+	c.BeforePatch = func(ctx context.Context, _ client.Object) {
+		c.BeforePatch = nil
+		live.Data["rotated"] = []byte("winner")
+		require.NoError(t, apiClient.Update(ctx, live))
+	}
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "late", first)
+	winner, live := read()
+	require.Equal(t, "winner", winner.refreshToken)
+	require.EqualValues(t, 2, c.Patches.Load())
+
+	// An unrelated write conflicts too, but the source is still current.
+	c.BeforePatch = func(ctx context.Context, _ client.Object) {
+		c.BeforePatch = nil
+		live.Data["other"] = []byte("preserve")
+		require.NoError(t, apiClient.Update(ctx, live))
+	}
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "next", winner)
+	next, live := read()
+	require.Equal(t, "next", next.refreshToken)
+	require.EqualValues(t, 4, c.Patches.Load())
+	require.Equal(t, []byte("seed"), live.Data["token"])
+	require.Equal(t, []byte("preserve"), live.Data["other"])
+	require.Equal(t, "gitops", live.Labels["app.kubernetes.io/managed-by"])
+
+	require.NoError(t, apiClient.Delete(ctx, live))
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "late", next)
+	require.True(t, apierrors.IsNotFound(apiClient.Get(ctx, key, &corev1.Secret{})))
+	seed()
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", "late", original)
+	_, replacement := read()
+	require.NotEqual(t, live.UID, replacement.UID)
+	require.NotContains(t, replacement.Data, "rotated")
 }

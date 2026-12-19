@@ -95,9 +95,15 @@ type OIDCTokenProvider struct {
 
 // cachedToken stores a token with its expiry time and refresh token
 type cachedToken struct {
-	accessToken  string
+	accessToken string
+	expiresAt   time.Time
+	refreshTokenSource
+}
+
+// Bind a refresh grant to the Secret it came from without retaining the Secret.
+type refreshTokenSource struct {
 	refreshToken string
-	expiresAt    time.Time
+	secretUID    types.UID
 }
 
 // tokenResponse represents the OIDC token endpoint response
@@ -425,37 +431,36 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 		return cached.accessToken, nil
 	}
 
+	finishRefresh := func(token *tokenResponse, source refreshTokenSource) (string, error) {
+		// The write can trigger our own invalidation. A retired grant cannot
+		// enter the cache, but the issuer may already have consumed its token.
+		published := p.publishToken(key, entry, token, source.secretUID)
+		if published || token.RefreshToken != source.refreshToken {
+			p.persistRotatedRefreshToken(ctx, oidc, namespace, token.RefreshToken, source)
+		}
+		if !published {
+			return "", remoteclient.ErrSuperseded
+		}
+		return token.AccessToken, nil
+	}
+
 	// Step 1: Try to refresh using cached refresh token if available
 	if cached.refreshToken != "" {
 		p.log.Debugw("Attempting token refresh from cache", "cluster", clusterName, "namespace", namespace)
-		oldRT := cached.refreshToken
-		token, err := p.refreshToken(ctx, oidc, oldRT)
+		token, err := p.refreshToken(ctx, oidc, cached.refreshToken)
 		if err == nil {
-			if !p.publishToken(key, entry, token) {
-				return "", remoteclient.ErrSuperseded
-			}
-			p.persistRotatedRefreshToken(ctx, oidc, namespace, token.RefreshToken, oldRT)
 			p.log.Debugw("Token refreshed successfully from cache", "cluster", clusterName, "namespace", namespace, "expiresIn", token.ExpiresIn)
-			return token.AccessToken, nil
+			return finishRefresh(token, cached.refreshTokenSource)
 		}
 		p.log.Warnw("Cached refresh token failed, trying next auth method", "cluster", clusterName, "namespace", namespace, "error", err)
 	}
 
 	// Step 2: Try to refresh using offline refresh token from K8s Secret
 	if oidc.RefreshTokenSecretRef != nil {
-		token, err := p.refreshTokenFromSecret(ctx, oidc, namespace)
+		token, source, err := p.refreshTokenFromSecret(ctx, oidc, namespace)
 		if err == nil {
-			if !p.publishToken(key, entry, token) {
-				return "", remoteclient.ErrSuperseded
-			}
-			// Best-effort persist: read the seed token we used so we can detect rotation.
-			// If readBestRefreshToken picked the rotated key, token.RefreshToken should
-			// equal it and persistRotatedRefreshToken will no-op.
-			if seedRT, seedErr := p.readBestRefreshToken(ctx, oidc, namespace); seedErr == nil {
-				p.persistRotatedRefreshToken(ctx, oidc, namespace, token.RefreshToken, seedRT)
-			}
 			p.log.Debugw("Token refreshed from secret", "cluster", clusterName, "namespace", namespace, "expiresIn", token.ExpiresIn)
-			return token.AccessToken, nil
+			return finishRefresh(token, source)
 		}
 
 		// Refresh from secret failed — evaluate fallback policy
@@ -463,7 +468,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 
 		token, fallbackErr := p.evaluateFallback(ctx, clusterName, oidc, namespace, err)
 		if token != nil {
-			if !p.publishToken(key, entry, token) {
+			if !p.publishToken(key, entry, token, "") {
 				return "", remoteclient.ErrSuperseded
 			}
 			if errors.Is(fallbackErr, ErrDegradedAuth) {
@@ -500,7 +505,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 	}
 
 	// Cache the token (including refresh token if provided)
-	if !p.publishToken(key, entry, token) {
+	if !p.publishToken(key, entry, token, "") {
 		return "", remoteclient.ErrSuperseded
 	}
 
@@ -515,104 +520,77 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 // Read order when rotatedRefreshTokenKey is configured:
 //  1. Try the rotated key first (freshest token from a previous rotation)
 //  2. Fall back to the original key (seed token, e.g. managed by Flux)
-func (p *OIDCTokenProvider) refreshTokenFromSecret(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string) (*tokenResponse, error) {
-	if oidc.RefreshTokenSecretRef == nil {
-		return nil, fmt.Errorf("refreshTokenSecretRef is nil")
+func (p *OIDCTokenProvider) refreshTokenFromSecret(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string) (*tokenResponse, refreshTokenSource, error) {
+	source, _, err := p.readBestRefreshToken(ctx, oidc, namespace)
+	if err != nil {
+		return nil, source, fmt.Errorf("failed to read refresh token from secret: %w", err)
 	}
 
-	// Read the offline refresh token — prefer rotated key if configured and present
-	refreshTok, err := p.readBestRefreshToken(ctx, oidc, namespace)
+	token, err := p.refreshToken(ctx, oidc, source.refreshToken)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read refresh token from secret: %w", err)
-	}
-
-	// Use the existing refreshToken method to exchange it
-	token, err := p.refreshToken(ctx, oidc, refreshTok)
-	if err != nil {
-		// Detect invalid_grant (expired/revoked refresh token)
 		if isInvalidGrantError(err) {
-			return nil, fmt.Errorf("%w: %w", ErrRefreshTokenExpired, err)
+			return nil, source, fmt.Errorf("%w: %w", ErrRefreshTokenExpired, err)
 		}
-		return nil, fmt.Errorf("refresh token exchange failed: %w", err)
+		return nil, source, fmt.Errorf("refresh token exchange failed: %w", err)
 	}
 
-	return token, nil
+	return token, source, nil
 }
 
-// readBestRefreshToken reads the freshest refresh token from the secret.
-// If rotatedRefreshTokenKey is configured, it tries that key first and falls
-// back to the original key.
-func (p *OIDCTokenProvider) readBestRefreshToken(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string) (string, error) {
+// Select the rotated key or seed from a single Secret version.
+func (p *OIDCTokenProvider) readBestRefreshToken(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string) (refreshTokenSource, *corev1.Secret, error) {
+	secret, err := p.getTokenSecret(ctx, oidc.RefreshTokenSecretRef, namespace)
+	if err != nil {
+		return refreshTokenSource{}, nil, err
+	}
 	if oidc.RotatedRefreshTokenKey != "" {
-		// Try the rotated key first — it holds the freshest token after rotation
-		rotatedRef := &breakglassv1alpha1.SecretKeyReference{
-			Name:      oidc.RefreshTokenSecretRef.Name,
-			Namespace: oidc.RefreshTokenSecretRef.Namespace,
-			Key:       oidc.RotatedRefreshTokenKey,
-		}
-		rotatedTok, err := p.getTokenFromSecret(ctx, rotatedRef, namespace)
+		rotatedTok, err := tokenValue(secret, oidc.RotatedRefreshTokenKey)
 		if err == nil && rotatedTok != "" {
 			p.log.Debugw("Using rotated refresh token", "key", oidc.RotatedRefreshTokenKey)
-			return rotatedTok, nil
+			return refreshTokenSource{rotatedTok, secret.UID}, secret, nil
 		}
-		// Rotated key not found or empty — fall through to original key
 		p.log.Debugw("Rotated refresh token key not found, falling back to original key",
 			"rotatedKey", oidc.RotatedRefreshTokenKey, "error", err)
 	}
-
-	return p.getTokenFromSecret(ctx, oidc.RefreshTokenSecretRef, namespace)
+	key := breakglassv1alpha1.ResolveSecretKey(oidc.RefreshTokenSecretRef, breakglassv1alpha1.DefaultRefreshTokenSecretKey)
+	seed, err := tokenValue(secret, key)
+	return refreshTokenSource{seed, secret.UID}, secret, err
 }
 
-// persistRotatedRefreshToken writes a rotated refresh token back to the K8s Secret
-// under the configured rotatedRefreshTokenKey using SSA. This is a best-effort
-// operation — failures are logged but do not break the auth flow.
-// No-op when rotation is not configured.
-//
-// The token is always persisted when rotatedRefreshTokenKey is set, even when
-// the IDP returns the same refresh token (e.g. Keycloak offline tokens without
-// revokeRefreshToken). This ensures the rotated key exists as a "last known
-// good" marker. The SSA pre-check in ApplyObject prevents redundant API calls
-// when the token value is unchanged because we omit the rotated-at annotation
-// from the initial apply — it is only set on actual token changes.
-func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace, newRefreshToken, _ string) {
-	if oidc.RotatedRefreshTokenKey == "" {
-		return
-	}
-	if newRefreshToken == "" {
+// ApplyObject can create a deleted Secret or force ownership over a newer grant.
+// Patch only the rotated key, rechecking the consumed token on every conflict.
+func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace, newRefreshToken string, source refreshTokenSource) {
+	ref, key := oidc.RefreshTokenSecretRef, oidc.RotatedRefreshTokenKey
+	if ref == nil || key == "" || newRefreshToken == "" || source.refreshToken == "" ||
+		key == breakglassv1alpha1.ResolveSecretKey(ref, breakglassv1alpha1.DefaultRefreshTokenSecretKey) {
 		return
 	}
 
-	ns := namespace
-	if oidc.RefreshTokenSecretRef.Namespace != "" {
-		ns = oidc.RefreshTokenSecretRef.Namespace
-	}
-
-	secret := corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      oidc.RefreshTokenSecretRef.Name,
-			Namespace: ns,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by": "breakglass",
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			oidc.RotatedRefreshTokenKey: []byte(newRefreshToken),
-		},
-	}
-	if err := utils.ApplyObject(ctx, p.k8s, &secret); err != nil {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current, secret, err := p.readBestRefreshToken(ctx, oidc, namespace)
+		if err != nil {
+			return err
+		}
+		if current != source || !secret.DeletionTimestamp.IsZero() || string(secret.Data[key]) == newRefreshToken {
+			return nil
+		}
+		before := secret.DeepCopy()
+		secret.Data[key] = []byte(newRefreshToken)
+		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+		if err := p.k8s.Patch(ctx, secret, patch, client.FieldOwner(utils.FieldOwnerController)); err != nil {
+			return err
+		}
+		p.log.Infow("Persisted rotated refresh token",
+			"secret", secret.Name, "namespace", secret.Namespace, "key", key)
+		return nil
+	})
+	if err != nil {
+		if ref.Namespace != "" {
+			namespace = ref.Namespace
+		}
 		p.log.Warnw("Failed to persist rotated refresh token (best-effort)",
-			"secret", oidc.RefreshTokenSecretRef.Name, "namespace", ns,
-			"key", oidc.RotatedRefreshTokenKey, "error", err)
-		return
+			"secret", ref.Name, "namespace", namespace, "key", key, "error", err)
 	}
-	p.log.Infow("Persisted rotated refresh token",
-		"secret", oidc.RefreshTokenSecretRef.Name, "namespace", ns,
-		"key", oidc.RotatedRefreshTokenKey)
 }
 
 // evaluateFallback handles the fallback logic when the primary refresh token flow fails.
@@ -705,22 +683,22 @@ func isInvalidGrantError(err error) bool {
 }
 
 // Invalidation detaches the entry. An in-flight grant must not recreate or overwrite it.
-func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse) bool {
+func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse, secretUID types.UID) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens[key] != entry {
 		return false
 	}
 	*entry = cachedToken{
-		accessToken:  token.AccessToken,
-		refreshToken: token.RefreshToken,
-		expiresAt:    time.Now().Add(time.Duration(token.ExpiresIn) * time.Second),
+		accessToken:        token.AccessToken,
+		expiresAt:          time.Now().Add(time.Duration(token.ExpiresIn) * time.Second),
+		refreshTokenSource: refreshTokenSource{token.RefreshToken, secretUID},
 	}
 	return true
 }
 
 func (p *OIDCTokenProvider) cacheTokenWithNamespace(namespace, clusterName string, token *tokenResponse) {
-	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token)
+	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token, "")
 }
 
 // Deprecated: cacheToken stores a token in the cache using an empty namespace.
@@ -1095,8 +1073,16 @@ func (p *OIDCTokenProvider) tokenExchangeWithActorToken(ctx context.Context, oid
 
 // getTokenFromSecret retrieves a token from a Kubernetes secret
 func (p *OIDCTokenProvider) getTokenFromSecret(ctx context.Context, secretRef *breakglassv1alpha1.SecretKeyReference, namespace string) (string, error) {
+	secret, err := p.getTokenSecret(ctx, secretRef, namespace)
+	if err != nil {
+		return "", err
+	}
+	return tokenValue(secret, breakglassv1alpha1.ResolveSecretKey(secretRef, breakglassv1alpha1.DefaultRefreshTokenSecretKey))
+}
+
+func (p *OIDCTokenProvider) getTokenSecret(ctx context.Context, secretRef *breakglassv1alpha1.SecretKeyReference, namespace string) (*corev1.Secret, error) {
 	if secretRef == nil {
-		return "", fmt.Errorf("secret reference is nil")
+		return nil, fmt.Errorf("secret reference is nil")
 	}
 
 	ns := namespace
@@ -1109,14 +1095,15 @@ func (p *OIDCTokenProvider) getTokenFromSecret(ctx context.Context, secretRef *b
 		Namespace: ns,
 		Name:      secretRef.Name,
 	}, &secret); err != nil {
-		return "", fmt.Errorf("failed to get secret %s/%s: %w", ns, secretRef.Name, err)
+		return nil, fmt.Errorf("failed to get secret %s/%s: %w", ns, secretRef.Name, err)
 	}
+	return &secret, nil
+}
 
-	key := breakglassv1alpha1.ResolveSecretKey(secretRef, breakglassv1alpha1.DefaultRefreshTokenSecretKey)
-
+func tokenValue(secret *corev1.Secret, key string) (string, error) {
 	tokenBytes, ok := secret.Data[key]
 	if !ok {
-		return "", fmt.Errorf("secret %s/%s does not contain key %q", ns, secretRef.Name, key)
+		return "", fmt.Errorf("secret %s/%s does not contain key %q", secret.Namespace, secret.Name, key)
 	}
 
 	return strings.TrimSpace(string(tokenBytes)), nil

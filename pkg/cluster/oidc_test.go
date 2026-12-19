@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2017,6 +2018,80 @@ func TestIsInvalidGrantError(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Refresh Token Rotation Tests
 // ---------------------------------------------------------------------------
+
+func TestOIDCTokenProvider_RefreshTokenRotation_DuringInvalidation(t *testing.T) {
+	for _, tc := range []struct{ name, consumed, next string }{
+		{"secret", "seed", "replacement"},
+		{"cached", "cached", "replacement"},
+		{"secret_concurrent_write", "seed", "winner"},
+		{"cached_concurrent_write", "cached", "winner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "tokens"},
+				Data:       map[string][]byte{"original": []byte("seed")},
+			}
+			key := client.ObjectKeyFromObject(secret)
+			hub := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(secret).Build()
+			provider := NewOIDCTokenProvider(hub, zap.NewNop().Sugar())
+			var spent sync.Map
+			mux := http.NewServeMux()
+			mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(oidcDiscovery{TokenEndpoint: "http://" + r.Host + "/token"})
+			})
+			mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+				rt := r.PostFormValue("refresh_token")
+				if _, reused := spent.LoadOrStore(rt, true); reused {
+					http.Error(w, "invalid_grant", http.StatusBadRequest)
+					return
+				}
+				switch rt {
+				case tc.consumed:
+					provider.Invalidate("hub", "target")
+					if tc.next == "winner" {
+						var current corev1.Secret
+						if !assert.NoError(t, hub.Get(ctx, key, &current)) {
+							return
+						}
+						current.Data["rotated"] = []byte("winner")
+						assert.NoError(t, hub.Update(ctx, &current))
+					}
+					_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "stale", RefreshToken: "replacement", ExpiresIn: 3600})
+				case "seed":
+					// Warm the cache with a grant inside the proactive refresh window.
+					_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "initial", RefreshToken: "cached", ExpiresIn: 1})
+				case tc.next:
+					_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "fresh", RefreshToken: "final", ExpiresIn: 3600})
+				default:
+					http.Error(w, "invalid_grant", http.StatusBadRequest)
+				}
+			})
+			idp := httptest.NewServer(mux)
+			defer idp.Close()
+			cfg := &breakglassv1alpha1.OIDCAuthConfig{
+				IssuerURL: idp.URL, ClientID: "test",
+				RefreshTokenSecretRef:  &breakglassv1alpha1.SecretKeyReference{Namespace: "hub", Name: "tokens", Key: "original"},
+				RotatedRefreshTokenKey: "rotated",
+			}
+			if tc.consumed == "cached" {
+				_, err := provider.getToken(ctx, "target", cfg, "hub")
+				require.NoError(t, err)
+			}
+			token, err := provider.getToken(ctx, "target", cfg, "hub")
+			require.ErrorIs(t, err, remoteclient.ErrSuperseded)
+			require.Empty(t, token)
+
+			var stored corev1.Secret
+			require.NoError(t, hub.Get(ctx, key, &stored))
+			require.Equal(t, "seed", string(stored.Data["original"]))
+			require.Equal(t, tc.next, string(stored.Data["rotated"]))
+			token, err = provider.getToken(ctx, "target", cfg, "hub")
+			require.NoError(t, err)
+			require.Equal(t, "fresh", token)
+		})
+	}
+}
 
 func TestOIDCTokenProvider_RefreshTokenRotation_Persisted(t *testing.T) {
 	// When the IDP returns a new refresh token and rotatedRefreshTokenKey is configured,
