@@ -137,6 +137,12 @@ check the spoke authorizer's timeout and failure policy.
 | Concurrent misses for one user/cluster share work. A negative lookup suppresses repeat fallback LISTs for one second. | Distinct pairs typically need distinct live LISTs. Email addresses and `system:serviceaccount:` subjects match exactly; short human names may require additional alias searches. |
 | Request-local impersonation headers and lazy namespace labels | Each functional RBAC probe is live. A required namespace selector reads labels once per decision, not once per pod lifetime. Matching Keycloak approver checks reread credentials even with warm membership. |
 
+For a namespaced policy denial, budget zero Namespace GETs for a name
+pattern or one for a label selector when auditing is explicitly disabled.
+With auditing enabled, add one independent live GET for audit filtering
+(500 ms timeout). At 100 selector denials/s that is 200 Namespace GETs/s.
+Startup or a failed configuration reload is not proof that auditing is disabled.
+
 Credential or target invalidation and privileged rebuilds start a new client
 budget. Bare and namespace-qualified names get separate typed clients on
 first use, but share the budget and transport. After waiting for tokens,
@@ -180,6 +186,11 @@ delay new approvals.
   LISTs alone take at least `(900 - 400) / 200 = 2.5 s`; 4,400 take 20 s.
   Compare the first 256 completions with the entire pass: faster early
   answers can mean more later requests wait. Neither is a sustained rate.
+  Both namespace denial cases run with the production audit service
+  disabled, then with a label-filtered local log sink. CI counts actual
+  Namespace GETs and verifies delivery outside the timed handler. It
+  excludes external sink I/O. The fixture loads these configurations
+  directly; the API-only HPA test does not exercise AuditConfig reconciliation.
   Separately, one source sends 1,024 valid SARs across both aliases,
   followed by [bounded overload and recovery checks](./cluster-config.md#authorization-request-latency).
   The HTTP tests run in-process, not against a deployed endpoint. One loopback API server

@@ -517,6 +517,38 @@ func TestSendAuthorizationResponseSkipsAuditEnrichmentWhenDisabled(t *testing.T)
 	assert.False(t, called, "disabled auditing must not perform spoke enrichment work")
 }
 
+func TestPolicyAuditEnrichmentFollowsReload(t *testing.T) {
+	ctx := t.Context()
+	svc := audit.NewService(nil, nil, zap.NewNop(), "breakglass")
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	reads := 0
+	wc := &WebhookController{auditService: svc, namespaceLabelsFetchFn: func(context.Context, string, string) (map[string]string, error) {
+		reads++
+		return map[string]string{"environment": "production"}, nil
+	}}
+	emit := func() {
+		wc.emitPolicyDenialAudit(ctx, sar.Spec.User, sar.Spec.Groups, "cluster", &sar, "protected", "global")
+		wc.emitPodSecurityAudit(ctx, sar.Spec.User, sar.Spec.Groups, "cluster", &sar, "protected", &policy.PodSecurityResult{Denied: true, Action: "deny"})
+		wc.emitAccessDecisionAudit(ctx, sar.Spec.User, sar.Spec.Groups, "cluster", &sar, false, "rbac", "denied")
+	}
+	// Startup is unavailable, not an instruction to skip auditing.
+	emit()
+	require.Equal(t, 3, reads)
+	require.NoError(t, svc.ReloadMultiple(ctx, nil))
+	reads = 0
+	emit()
+	require.Zero(t, reads)
+
+	require.NoError(t, svc.ReloadMultiple(ctx, []*breakglassv1alpha1.AuditConfig{{
+		Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
+			Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
+		}}},
+	}}))
+	emit()
+	require.Equal(t, 3, reads)
+	require.EqualValues(t, 3, svc.GetStats().QueuedEvents)
+}
+
 func TestClusterConfigFinalFenceIncludesMutableSecurityIdentity(t *testing.T) {
 	logger := zap.NewNop()
 	configured := &breakglassv1alpha1.ClusterConfig{

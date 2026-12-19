@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/api"
+	"github.com/telekom/k8s-breakglass/pkg/audit"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
 	"github.com/telekom/k8s-breakglass/pkg/cert"
@@ -43,6 +46,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
 	"github.com/telekom/k8s-breakglass/pkg/webhook"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -51,6 +55,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
+	clientmetrics "k8s.io/client-go/tools/metrics"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
@@ -124,6 +129,19 @@ func (c *waveCache) GetInformer(ctx context.Context, obj client.Object, opts ...
 		}
 	}
 	return c.Cache.GetInformer(ctx, obj, opts...)
+}
+
+// Spoke clients come from kubeconfigs, not the hub's wrapped transport.
+type waveRequestMetrics struct{ clientmetrics.LatencyMetric }
+type waveNamespaceCounterKey struct{}
+
+func (m waveRequestMetrics) Observe(ctx context.Context, verb string, u url.URL, latency time.Duration) {
+	if verb == http.MethodGet && u.Path == "/api/v1/namespaces/{name}" {
+		if counter, ok := ctx.Value(waveNamespaceCounterKey{}).(*atomic.Int64); ok {
+			counter.Add(1)
+		}
+	}
+	m.LatencyMetric.Observe(ctx, verb, u, latency)
 }
 
 // The rotator owns another cache, independent of the reconciler's Secret informer.
@@ -202,6 +220,10 @@ func TestClusterWaves(t *testing.T) {
 	require.GreaterOrEqual(t, size, 1)
 	require.LessOrEqual(t, size, 500)
 	require.NotEmpty(t, os.Getenv("KUBEBUILDER_ASSETS"))
+	// One fresh process per trial; install before starting any clients.
+	latency := clientmetrics.RequestLatency
+	clientmetrics.RequestLatency = waveRequestMetrics{latency}
+	t.Cleanup(func() { clientmetrics.RequestLatency = latency })
 	environment := &envtest.Environment{
 		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
 		ErrorIfCRDPathMissing: true,
@@ -435,18 +457,38 @@ func TestClusterWaves(t *testing.T) {
 }
 
 type authorizationSample struct {
-	Requests     int    `json:"requests"`
-	Workers      int    `json:"workers"`
-	P50Usec      int64  `json:"p50Usec"`
-	P95Usec      int64  `json:"p95Usec"`
-	WallUsec     int64  `json:"wallUsec"`
-	First256Usec int64  `json:"first256Usec"`
-	First256P50  int64  `json:"first256P50Usec"`
-	First256P95  int64  `json:"first256P95Usec"`
-	Allocated    uint64 `json:"allocated"`
-	CPUUsec      int64  `json:"cpuUsec"`
-	SecretGETs   int64  `json:"secretGETs"`
-	SessionLists int64  `json:"sessionLists"`
+	Requests      int    `json:"requests"`
+	Workers       int    `json:"workers"`
+	P50Usec       int64  `json:"p50Usec"`
+	P95Usec       int64  `json:"p95Usec"`
+	WallUsec      int64  `json:"wallUsec"`
+	First256Usec  int64  `json:"first256Usec"`
+	First256P50   int64  `json:"first256P50Usec"`
+	First256P95   int64  `json:"first256P95Usec"`
+	Allocated     uint64 `json:"allocated"`
+	CPUUsec       int64  `json:"cpuUsec"`
+	SecretGETs    int64  `json:"secretGETs"`
+	SessionLists  int64  `json:"sessionLists"`
+	NamespaceGETs int64  `json:"namespaceGETs"`
+	AuditEvents   int64  `json:"auditEvents"`
+}
+
+func newWaveAuditService(t *testing.T, mgr ctrl.Manager, frontendURL string) (*audit.Service, *atomic.Int64) {
+	t.Helper()
+	hub, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper(), HTTPClient: mgr.GetHTTPClient()})
+	require.NoError(t, err)
+	// Count actual log writes after filtering without retaining the events.
+	var written atomic.Int64
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(io.Discard), zap.InfoLevel)
+	logger := zap.New(core, zap.Hooks(func(entry zapcore.Entry) error {
+		if entry.Message == "audit_event" {
+			written.Add(1)
+		}
+		return nil
+	}))
+	svc := audit.NewService(hub, mgr.GetEventRecorder("breakglass-audit"), logger, "default").WithFrontendBaseURL(frontendURL)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	return svc, &written
 }
 
 // Use the disposable API server as the spoke too, so the production RBAC
@@ -519,10 +561,25 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 	escalations := escalation.NewEscalationManagerWithClient(hub, nil, escalation.WithLogger(log), escalation.WithConfigLoader(config.NewCachedLoader(configPath, time.Minute)))
 	cfg := config.Config{}
 	cfg.Frontend.BaseURL = "https://breakglass.invalid"
+	auditService, written := newWaveAuditService(t, mgr, cfg.Frontend.BaseURL)
+	selector := &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{
+		MatchLabels: map[string]string{corev1.LabelMetadataName: "default"},
+	}}}
+	policyAudit := &breakglassv1alpha1.AuditConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "scale-audit"},
+		Spec: breakglassv1alpha1.AuditConfigSpec{
+			Enabled: true,
+			Sinks:   []breakglassv1alpha1.AuditSinkConfig{{Name: "local", Type: breakglassv1alpha1.AuditSinkTypeLog}},
+			Filtering: &breakglassv1alpha1.AuditFilterConfig{
+				IncludeEventTypes: []string{string(audit.EventAccessDeniedPolicy)}, IncludeNamespaces: selector,
+			},
+		},
+	}
 	const base = "/api/breakglass/webhook"
 	handlers := func(reader client.Reader) (http.Handler, http.Handler) {
 		sessions := breakglass.NewSessionManagerWithClientAndReader(hub, reader, breakglass.WithSessionLogger(log))
-		controller := webhook.NewWebhookController(log, cfg, sessions, escalations, provider.WithLiveReader(reader), policy.NewEvaluator(hub, log))
+		controller := webhook.NewWebhookController(log, cfg, sessions, escalations, provider.WithLiveReader(reader), policy.NewEvaluator(hub, log)).
+			WithAuditService(auditService)
 		router := gin.New()
 		require.NoError(t, controller.Register(router.Group(base, controller.Handlers()...)))
 		server := api.NewServer(log.Desugar(), cfg, false, nil)
@@ -551,12 +608,21 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		// Require labels first so both revisions warm the same namespace clients.
 		{"selector", "none", min(16, fleet), fleet, true, true},
 		{"policy", "none", min(16, fleet), fleet, true, true},
+		{"selectorAudit", "none", min(16, fleet), fleet, true, true},
+		{"policyAudit", "none", min(16, fleet), fleet, true, true},
 		{"mixed", "operator-0", 32, active * 11, false, true},
 		{"mixedDefault", "operator-0", 32, active * 11, false, true},
 	} {
-		mixed := scenario.name == "mixed" || scenario.name == "mixedDefault"
+		kind, withAudit := strings.CutSuffix(scenario.name, "Audit")
+		var configs []*breakglassv1alpha1.AuditConfig
+		if withAudit {
+			configs = []*breakglassv1alpha1.AuditConfig{policyAudit}
+		}
+		require.NoError(t, auditService.ReloadMultiple(ctx, configs))
+		require.Equal(t, withAudit, auditService.IsEnabled())
+		mixed := kind == "mixed" || kind == "mixedDefault"
 		attrs := &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: "default"}
-		switch scenario.name {
+		switch kind {
 		case "mixedDefault":
 			// All prior workers have stopped. Keep warm spokes, but use a fresh
 			// session manager and ctrl.GetConfig's default for live hub reads.
@@ -575,14 +641,15 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		case "policy", "selector":
 			attrs.Resource, attrs.Namespace, attrs.Name = "configmaps", "default", "example"
 			filter := &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"default"}}
-			if scenario.name == "selector" {
+			if kind == "selector" {
 				attrs.Resource = "services"
-				filter = &breakglassv1alpha1.NamespaceFilter{SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{
-					MatchLabels: map[string]string{corev1.LabelMetadataName: "default"},
-				}}}
+				filter = selector.DeepCopy()
+			}
+			if withAudit {
+				break // Replay the same policies with a live audit sink.
 			}
 			require.NoError(t, hub.Create(ctx, &breakglassv1alpha1.DenyPolicy{
-				ObjectMeta: metav1.ObjectMeta{Name: "scale-" + scenario.name},
+				ObjectMeta: metav1.ObjectMeta{Name: "scale-" + kind},
 				Spec: breakglassv1alpha1.DenyPolicySpec{Rules: []breakglassv1alpha1.DenyRule{{
 					Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{attrs.Resource}, Namespaces: filter,
 				}}},
@@ -597,6 +664,8 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		}
 		payload, err := json.Marshal(sar)
 		require.NoError(t, err)
+		var namespaces atomic.Int64
+		requestCtx := context.WithValue(ctx, waveNamespaceCounterKey{}, &namespaces)
 		request := func(clusterName string, i int) (int64, error) {
 			body, deny := payload, scenario.deny
 			handler := router
@@ -623,7 +692,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 					return 0, fmt.Errorf("marshal mixed SAR: %w", marshalErr)
 				}
 			}
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, base+"/authorize/"+clusterName, bytes.NewReader(body))
+			req := httptest.NewRequestWithContext(requestCtx, http.MethodPost, base+"/authorize/"+clusterName, bytes.NewReader(body))
 			if mixed {
 				req.RemoteAddr = fmt.Sprintf("[2001:db8::%x]:443", i%active+1)
 			}
@@ -637,8 +706,8 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 			if deny {
 				wantReason = "Access denied."
 			}
-			if scenario.name == "policy" || scenario.name == "selector" {
-				wantReason = "Denied by policy scale-" + scenario.name + ";"
+			if kind == "policy" || kind == "selector" {
+				wantReason = "Denied by policy scale-" + kind + ";"
 			}
 			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil ||
 				response.Kind != "SubjectAccessReview" || response.Status.Allowed == deny || response.Status.EvaluationError != "" ||
@@ -655,6 +724,12 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		}, 10*time.Second, 50*time.Millisecond)
 		// Refill the hub client's 400-token burst at 200 QPS between batches.
 		time.Sleep(2 * time.Second)
+		if withAudit {
+			queued := auditService.GetStats().QueuedEvents
+			require.Positive(t, queued)
+			require.Eventually(t, func() bool { return written.Load() == queued }, 5*time.Second, 10*time.Millisecond, "audit warmup")
+		}
+		beforeAudit := written.Load()
 		count := scenario.count
 		timings := make([]int64, count)
 		errs := make([]error, count)
@@ -675,6 +750,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
 		cpuStart := usage.Utime.Nano() + usage.Stime.Nano()
 		before, beforeLists := gets.Load(), lists.Load()
+		namespaces.Store(0)
 		var wg sync.WaitGroup
 		var completed atomic.Int64
 		var first256 time.Duration
@@ -707,6 +783,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		wg.Wait()
 		wall := time.Since(start)
 		secretGETs, sessionLists := gets.Load()-before, lists.Load()-beforeLists
+		namespaceGETs := namespaces.Load()
 		if mixed || scenario.name == "repeat" || scenario.name == "burst" {
 			require.Zero(t, secretGETs, "warm %s must reuse spoke credentials", scenario.name)
 		}
@@ -723,6 +800,17 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 			pprof.StopCPUProfile()
 			require.NoError(t, cpu.Close())
 		}
+		if kind == "selector" || withAudit {
+			require.GreaterOrEqual(t, namespaceGETs, int64(count), scenario.name)
+		} else if kind == "policy" && os.Getenv("CLUSTER_SCALE_REVISION") != "base" {
+			require.Zero(t, namespaceGETs, "pattern denials with disabled audit need no namespace reads")
+		}
+		if withAudit {
+			stats := auditService.GetStats()
+			require.Zero(t, stats.DroppedEvents)
+			require.Equal(t, int64(count), stats.QueuedEvents-beforeAudit)
+			require.Eventually(t, func() bool { return written.Load() == stats.QueuedEvents }, 5*time.Second, 10*time.Millisecond, "audit delivery")
+		}
 		for i, err := range errs {
 			require.NoError(t, err)
 			if scenario.name == "rbac" {
@@ -734,6 +822,7 @@ func measureAuthorization(t *testing.T, ctx context.Context, mgr ctrl.Manager, p
 		slices.Sort(timings)
 		sample := authorizationSample{
 			Requests: count, Workers: scenario.workers, WallUsec: wall.Microseconds(), SecretGETs: secretGETs, SessionLists: sessionLists,
+			NamespaceGETs: namespaceGETs, AuditEvents: written.Load() - beforeAudit,
 			Allocated: mem.TotalAlloc - allocated, CPUUsec: (usage.Utime.Nano() + usage.Stime.Nano() - cpuStart) / 1000,
 			P50Usec: timings[(count*50-1)/100], P95Usec: timings[(count*95-1)/100],
 		}

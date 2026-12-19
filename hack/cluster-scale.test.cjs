@@ -15,12 +15,14 @@ function trials(...peaks) {
     allocated: (clusters + 1) * 1024 ** 2, cpuUsec: 10000 * (clusters + 1),
     secretGETs: 0, lookupUsec: clusters * 1000,
     afterSARKiB: peak * 1024, afterSARHeapBytes: 30 * 1024 ** 2,
-    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy', 'selector', 'mixed', 'mixedDefault'].map(name => {
+    authorization: clusters === 300 ? Object.fromEntries(['allow', 'deny', 'cold', 'keycloak', 'parallel', 'fleet', 'repeat', 'burst', 'absent', 'rbac', 'policy', 'selector', 'policyAudit', 'selectorAudit', 'mixed', 'mixedDefault'].map(name => {
       const mixed = name === 'mixed' || name === 'mixedDefault';
-      const fleet = mixed || ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector'].includes(name);
+      const audited = name.endsWith('Audit');
+      const fleet = mixed || audited || ['fleet', 'repeat', 'absent', 'rbac', 'policy', 'selector'].includes(name);
       return [name, { requests: mixed ? clusters * 11 : fleet ? clusters : name === 'burst' ? 1800 : 100,
         workers: mixed ? 32 : fleet || name === 'burst' ? 16 : name === 'parallel' ? 4 : 1,
         wallUsec: 1000000, p50Usec: 1000, p95Usec: 2000, secretGETs: 0, sessionLists: 0,
+        namespaceGETs: (audited || name === 'policy' || name === 'selector') ? clusters * 2 : 0, auditEvents: audited ? clusters : 0,
         first256Usec: fleet ? 256000 : 0, first256P50Usec: fleet ? 1000 : 0, first256P95Usec: fleet ? 2000 : 0,
         cpuUsec: 500000, allocated: clusters * 32 * 1024 }];
     })) : undefined,
@@ -67,6 +69,28 @@ test('report denial burst throughput and live session traffic without accepting 
   assert.match(result.body, /Fleet session RBAC deny .*CPU .* \*\*-50\.0%\*\*/);
   head[1][3].authorization.policy.sessionLists = -1;
   assert.throws(() => compare(base, head), /Invalid authorization sample/);
+});
+test('separate audit modes and reject missing namespace observations or incomplete log delivery', () => {
+  const head = trials(100, 100, 100);
+  for (const samples of head) {
+    samples[3].authorization.policy.namespaceGETs = 0;
+    samples[3].authorization.policyAudit.namespaceGETs = 300;
+    samples[3].authorization.selectorAudit.p95Usec = 3000;
+  }
+  const result = compare(base, head);
+  assert.match(result.comment, /namespace policy deny \(audit disabled\).*Namespace GETs .*600 \| 0 \| \*\*-100\.0%\*\*/);
+  assert.match(result.comment, /namespace policy deny \(audit enabled\).*Namespace GETs .*600 \| 300 \| \*\*-50\.0%\*\*/);
+  assert.match(result.comment, /label selector deny \(audit enabled\).*p95 .*2\.00 \| 3\.00/);
+  assert.doesNotMatch(result.comment, /label selector deny \(audit disabled\)/);
+  for (const [name, patch] of [
+    ['selector', { namespaceGETs: 0 }], ['policy', { namespaceGETs: undefined }],
+    ['policy', { auditEvents: 1 }], ['policyAudit', { auditEvents: 299 }],
+    ['selectorAudit', { namespaceGETs: '600' }],
+  ]) {
+    const invalid = structuredClone(head);
+    Object.assign(invalid[1][3].authorization[name], patch);
+    assert.throws(() => compare(base, invalid), /Invalid authorization sample/);
+  }
 });
 test('compare matched SAR latency and GETs independently of manager metrics', () => {
   const head = trials(100, 100, 100);
@@ -210,6 +234,22 @@ test('only an explicit incompatible baseline skips reporting without clearing a 
   assert.throws(() => report(dir), /ENOENT/);
   fs.writeFileSync(path.join(dir, 'base-incompatible'), 'head only\n');
   await publish({ paginate: () => assert.fail('unexpected PR lookup') }, { payload: {} }, report(dir));
+});
+
+test('read full audit trials but reject oversized sample files even when valid JSON', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cluster-scale-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, 'base-sha'), 'a'.repeat(40) + '\n');
+  for (const rev of ['base', 'head']) {
+    for (const [i, trial] of base.entries()) {
+      const folder = path.join(dir, rev, String(i + 1));
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'samples.json'), JSON.stringify(trial));
+    }
+  }
+  assert.match(report(dir).body, /label selector deny \(audit enabled\)/);
+  fs.appendFileSync(path.join(dir, 'head', '3', 'samples.json'), ' '.repeat(8192));
+  assert.throws(() => report(dir), /Oversized sample/);
 });
 
 test('post only for the current PR, update the bot comment and clear it after recovery', async () => {

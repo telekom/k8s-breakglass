@@ -145,9 +145,10 @@ up to 16 concurrent workers, exercising initial RBAC capability detection
 and then reuse. A 1,800-request no-session burst targets one cluster with
 16 workers. It reuses one user/cluster pair: concurrent misses share a
 session LIST and a negative result suppresses live retries for one second.
-Four more fleet passes measure no session across distinct targets, an approved
+Six more fleet passes measure no session across distinct targets, an approved
 session without the requested permission and two namespaced DenyPolicy
-rejections. Two mixed passes use the main HTTP server middleware with
+rejections, each with auditing disabled and enabled. Two mixed passes use
+the main HTTP server middleware with
 32 workers and one simulated API server address per active cluster. On up to
 400 targets, each sees five users (one approved), five Kubernetes service
 account identities and one operator approved only on another target. These
@@ -156,8 +157,8 @@ The first pass uses the fixture's 200 QPS / 400 burst hub reader. The second
 reuses the warm spoke clients but starts a fresh session manager with the
 default controller-runtime live hub reader budget (QPS `-1`, no client-side
 throttle). CI requires zero kubeconfig Secret GETs during the repeat fleet,
-same-key burst and both mixed passes. Default: 14 scenarios, 16,500 timed
-decisions per trial, 99,000 per paired comparison.
+same-key burst and both mixed passes. Default: 16 scenarios, 18,300 timed
+decisions per trial, 109,800 per paired comparison.
 Separate `sar-*.pprof` CPU profiles and cumulative call tables cover each
 fleet pass and the burst. They exclude warmup and the inter-batch wait.
 All targets have individual ClusterConfigs and Secrets but point to the same
@@ -171,6 +172,14 @@ policy denials request a ConfigMap (namespace name pattern) and a Service
 (`kubernetes.io/metadata.name` selector) in `default`. None measures pod exec.
 CI runs the selector first so both revisions build namespace clients before
 the pattern pass, rather than moving that cost into the selector measurement.
+
+The production audit service is attached to both handlers throughout. CI
+loads no enabled AuditConfigs except when replaying the two policy passes
+with an asynchronous log sink. That sink accepts only `access.denied.policy`
+events matching the `default` namespace label. CI verifies one JSON log write
+per denial after filtering, discards the bytes and waits for the last writes
+outside the timed window. This measures enrichment and enqueueing, not disk,
+Kafka or webhook delivery latency.
 
 The webhook caches a shared HTTP transport and [rate budget](#client-configuration)
 per canonical target. It builds an authorization/v1 and core/v1 client pair
@@ -194,17 +203,22 @@ session; combined grants still require individual checks for attribution.
 The webhook still probes RBAC with no granted groups. It skips the second
 REST configuration lookup when there are no session SARs to perform.
 DenyPolicy evaluation reads namespace labels once per decision only if
-a matching rule needs a selector. Lookup errors still fail closed. Audit
-enrichment and the final live cluster and session checks are independent.
+a matching rule needs a selector. Lookup errors still fail closed. Explicitly
+disabled auditing skips audit-only label reads. Enabled audit enrichment
+is independent (one more GET with a 500 ms timeout), as are the final
+live cluster and session checks. An unavailable audit configuration is not
+treated as intentionally disabled.
 
 CI rejects unexpected HTTP or authorization outcomes. It times the handler
 from dispatch through response generation, excluding request setup, response
 validation, cache eviction and inbound network/TLS. Each trial records
 nearest-rank p50 and p95 latency, elapsed batch time, process CPU and
-allocated bytes during the batch, hub Secret GET attempts
-and live session LIST attempts (excluding watches) in
-the final wave's `authorization` object in `samples.json`. The summary and
-PR comment compare medians across three trials, not pooled percentiles. Batch
+allocated bytes during the batch, hub Secret GET attempts,
+live session LIST attempts (excluding watches), client-go Namespace GETs
+and delivered audit events in the final wave's `authorization` object in
+`samples.json`. The summary and PR comment compare medians across three
+trials, not pooled percentiles. Namespace counts use client-go's request
+latency hook on SAR contexts, counting logical GETs, not transport retries. Batch
 throughput includes request setup, eviction, validation and client throttling.
 These are **burst rates**, not sustained capacity: the per-IP webhook
 limit is 1,000/s with a 5,000-request burst shared across both listeners,
@@ -245,7 +259,7 @@ workflow uses the default branch's reporting code to update one PR comment
 for increases or decreases of at least 15% and at least 8 MiB RSS/live heap,
 32 MiB manager allocations, 8 KiB allocated per SAR, 0.25 seconds of
 CPU or lookup time, 0.5 ms of SAR
-latency, 10 requests/s throughput, 50 Secret GETs or 50 session LISTs.
+latency, 10 requests/s throughput, 50 Secret or Namespace GETs or 50 session LISTs.
 Thresholds use raw integer samples before display conversion or rounding.
 For a zero request-count baseline only the absolute threshold applies. Only a run
 matching both the current PR head and the measured base SHA can change

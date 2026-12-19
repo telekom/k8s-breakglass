@@ -24,8 +24,10 @@ const scenarios = [
   ['burst', 'No-session deny burst', 16, 1800],
   ['absent', 'Fleet no-session deny', 16],
   ['rbac', 'Fleet session RBAC deny', 16],
-  ['policy', 'Fleet namespace policy deny', 16],
-  ['selector', 'Fleet label selector deny', 16],
+  ['policy', 'Fleet namespace policy deny (audit disabled)', 16],
+  ['selector', 'Fleet label selector deny (audit disabled)', 16],
+  ['policyAudit', 'Fleet namespace policy deny (audit enabled)', 16],
+  ['selectorAudit', 'Fleet label selector deny (audit enabled)', 16],
   ['mixed', 'Mixed users and service accounts (200 QPS)', 32],
   ['mixedDefault', 'Mixed users and service accounts (default hub reads)', 32],
 ];
@@ -99,6 +101,7 @@ function compare(base, head) {
   for (const [name, label, concurrency, fixedCount] of scenarios) {
     const requests = name === 'mixed' || name === 'mixedDefault' ? active * 11 : fixedCount ?? size * 3;
     const initialBurst = !fixedCount && requests >= 256;
+    const audited = name.endsWith('Audit');
     const workers = Math.min(concurrency, requests);
     const sample = samples => samples[3].authorization?.[name];
     for (const trial of [...base, ...head]) {
@@ -115,6 +118,8 @@ function compare(base, head) {
           !Number.isSafeInteger(s.allocated) || s.allocated <= 0 ||
           !Number.isSafeInteger(s.cpuUsec) || s.cpuUsec <= 0 ||
           !Number.isSafeInteger(s.secretGETs) || s.secretGETs < 0 ||
+          !Number.isSafeInteger(s.namespaceGETs) || s.namespaceGETs < (audited || name === 'selector' ? requests : 0) ||
+          s.auditEvents !== (audited ? requests : 0) ||
           !Number.isSafeInteger(s.sessionLists) || s.sessionLists < 0) throw Error('Invalid authorization sample');
     }
     const prefix = `${label} (${workers} in flight)`;
@@ -129,9 +134,10 @@ function compare(base, head) {
     row(`${prefix} allocated`, 1024 * requests, 'KiB/req', 8, trial => sample(trial).allocated);
     row(`${prefix} CPU`, 1e6, 's', 0.25, trial => sample(trial).cpuUsec);
     row(`${prefix} Secret GETs`, 1, 'requests', 50, trial => sample(trial).secretGETs);
+    row(`${prefix} Namespace GETs`, 1, 'requests', 50, trial => sample(trial).namespaceGETs);
     row(`${prefix} session LISTs`, 1, 'requests', 50, trial => sample(trial).sessionLists);
   }
-  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB manager or ≥8 KiB/req SAR allocations, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership.');
+  lines.push('', 'Median of three trials. Bold: ≥15% and ≥8 MiB RSS/heap, ≥32 MiB manager or ≥8 KiB/req SAR allocations, ≥0.25 s CPU/wall time, ≥0.5 ms SAR latency, ≥10 req/s or ≥50 GETs or LISTs (absolute only from zero). In-process HTTP handler, loopback Kubernetes RBAC, warm Keycloak membership. Audit service attached throughout; enabled passes verify one label-filtered local log write per denial, without timing the final queue drain.');
   const comment = [`### Cluster scale deviations: 3 × ${size} clusters`, '',
     '| Metric | Base | Head | Change |', '| --- | ---: | ---: | ---: |', ...deviations, '', lines.at(-1), '',
     `Mixed: ${active} active clusters, ${active * 5} users and ${active * 5} service accounts. Only the default hub reads pass removes the fixture's 200 QPS / 400 burst limiter for live reads. Faster early decisions can increase full-pass queueing; compare the first 256 completions separately.`];
@@ -146,7 +152,7 @@ function report(dir) {
   if (!/^[0-9a-f]{40}$/.test(baseSha)) throw Error('Invalid base revision');
   const trials = rev => [1, 2, 3].map(n => {
     const file = path.join(dir, rev, String(n), 'samples.json');
-    if (fs.statSync(file).size > 4096) throw Error('Oversized sample');
+    if (fs.statSync(file).size > 8192) throw Error('Oversized sample');
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   });
   return { ...compare(trials('base'), trials('head')), baseSha };

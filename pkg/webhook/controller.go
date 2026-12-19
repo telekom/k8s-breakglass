@@ -1177,7 +1177,7 @@ func (wc *WebhookController) isClusterConfigStillActive(ctx context.Context, con
 // emitAccessDecisionAudit emits an audit event for SAR authorization decisions.
 // This captures both allowed and denied access attempts for audit trail purposes.
 func (wc *WebhookController) emitAccessDecisionAudit(ctx context.Context, username string, groups []string, cluster string, sar *authorizationv1.SubjectAccessReview, allowed bool, source, reason string) {
-	if wc.auditService == nil {
+	if wc.auditService == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 	target, _, _, _ := wc.auditTargetFromSAR(ctx, cluster, sar)
@@ -1185,7 +1185,7 @@ func (wc *WebhookController) emitAccessDecisionAudit(ctx context.Context, userna
 }
 
 func (wc *WebhookController) emitAccessDecisionAuditWithTarget(ctx context.Context, username string, groups []string, sar *authorizationv1.SubjectAccessReview, target audit.Target, allowed bool, source, reason string) {
-	if wc.auditService == nil {
+	if wc.auditService == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 
@@ -1363,7 +1363,7 @@ type attachedAuditItem struct {
 
 // emitPolicyDenialAudit emits an audit event when a DenyPolicy blocks access.
 func (wc *WebhookController) emitPolicyDenialAudit(ctx context.Context, username string, groups []string, cluster string, sar *authorizationv1.SubjectAccessReview, policyName, scope string) {
-	if wc.auditService == nil {
+	if wc.auditService == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 
@@ -1391,7 +1391,7 @@ func (wc *WebhookController) emitPolicyDenialAudit(ctx context.Context, username
 
 // emitPodSecurityAudit emits an audit event for pod security evaluation results.
 func (wc *WebhookController) emitPodSecurityAudit(ctx context.Context, username string, groups []string, cluster string, sar *authorizationv1.SubjectAccessReview, policyName string, result *policy.PodSecurityResult) {
-	if wc.auditService == nil || result == nil {
+	if wc.auditService == nil || result == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 
