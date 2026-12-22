@@ -430,28 +430,36 @@ func (p *ClientProvider) ReleasePrivilegedOperationClusterConfig(configured *bre
 // capturePrivilegedInputVersions snapshots the hub resources which contribute
 // credentials or trust material to a privileged client. ResourceVersion is
 // deliberately used rather than object equality so Secret data and inherited
-// IdentityProvider changes cannot be hidden by an unchanged ClusterConfig.
+// IdentityProvider changes cannot be hidden by an unchanged ClusterConfig. A
+// refresh-token Secret with a rotated key is the exception: this controller
+// writes that key on every one-use rotation, so its version covers the UID and
+// every other data key instead (see refreshTokenSecretVersion).
 func (p *ClientProvider) capturePrivilegedInputVersions(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig) (map[string]string, error) {
 	return p.capturePrivilegedInputVersionsWithReader(ctx, cc, p.liveReaderOrClient())
 }
 
 func (p *ClientProvider) capturePrivilegedInputVersionsWithReader(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig, reader ctrlclient.Reader) (map[string]string, error) {
 	refs := make(map[string]ctrlclient.ObjectKey)
-	addSecret := func(ref *breakglassv1alpha1.SecretKeyReference) {
+	rotatedKeys := make(map[string]string)
+	addSecret := func(ref *breakglassv1alpha1.SecretKeyReference, rotatedKey string) {
 		if ref != nil && ref.Name != "" {
-			refs["secret/"+cacheKey(ref.Namespace, ref.Name)] = ctrlclient.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
+			identity := "secret/" + cacheKey(ref.Namespace, ref.Name)
+			refs[identity] = ctrlclient.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
+			if rotatedKey != "" {
+				rotatedKeys[identity] = rotatedKey
+			}
 		}
 	}
 	if cc.Spec.KubeconfigSecretRef != nil {
-		addSecret(cc.Spec.KubeconfigSecretRef)
+		addSecret(cc.Spec.KubeconfigSecretRef, "")
 	}
 	if oidc := cc.Spec.OIDCAuth; oidc != nil {
-		addSecret(oidc.ClientSecretRef)
-		addSecret(oidc.RefreshTokenSecretRef)
-		addSecret(oidc.CASecretRef)
+		addSecret(oidc.ClientSecretRef, "")
+		addSecret(oidc.RefreshTokenSecretRef, oidc.RotatedRefreshTokenKey)
+		addSecret(oidc.CASecretRef, "")
 		if oidc.TokenExchange != nil {
-			addSecret(oidc.TokenExchange.SubjectTokenSecretRef)
-			addSecret(oidc.TokenExchange.ActorTokenSecretRef)
+			addSecret(oidc.TokenExchange.SubjectTokenSecretRef, "")
+			addSecret(oidc.TokenExchange.ActorTokenSecretRef, "")
 		}
 	}
 	if ref := cc.Spec.OIDCFromIdentityProvider; ref != nil {
@@ -460,15 +468,15 @@ func (p *ClientProvider) capturePrivilegedInputVersionsWithReader(ctx context.Co
 			return nil, fmt.Errorf("get referenced IdentityProvider %s: %w", ref.Name, err)
 		}
 		refs["identityprovider/"+ref.Name] = ctrlclient.ObjectKey{Name: ref.Name}
-		addSecret(ref.ClientSecretRef)
-		addSecret(ref.RefreshTokenSecretRef)
-		addSecret(ref.CASecretRef)
+		addSecret(ref.ClientSecretRef, "")
+		addSecret(ref.RefreshTokenSecretRef, ref.RotatedRefreshTokenKey)
+		addSecret(ref.CASecretRef, "")
 		if ref.TokenExchange != nil {
-			addSecret(ref.TokenExchange.SubjectTokenSecretRef)
-			addSecret(ref.TokenExchange.ActorTokenSecretRef)
+			addSecret(ref.TokenExchange.SubjectTokenSecretRef, "")
+			addSecret(ref.TokenExchange.ActorTokenSecretRef, "")
 		}
 		if idp.Spec.Keycloak != nil {
-			addSecret(&idp.Spec.Keycloak.ClientSecretRef)
+			addSecret(&idp.Spec.Keycloak.ClientSecretRef, "")
 		}
 	}
 	versions := make(map[string]string, len(refs))
@@ -482,9 +490,35 @@ func (p *ClientProvider) capturePrivilegedInputVersionsWithReader(ctx context.Co
 		if err := reader.Get(ctx, key, object); err != nil {
 			return nil, fmt.Errorf("read privileged input %s: %w", identity, err)
 		}
+		if rotatedKey, isRotated := rotatedKeys[identity]; isRotated {
+			versions[identity] = refreshTokenSecretVersion(object.(*corev1.Secret), rotatedKey)
+			continue
+		}
 		versions[identity] = object.GetResourceVersion()
 	}
 	return versions, nil
+}
+
+// refreshTokenSecretVersion identifies a refresh-token Secret without the
+// rotated key this controller fills with replacement one-use tokens. Writing
+// that key is a token rotation, not a credential or trust change, so it must
+// not fence a privileged operation or retire a terminal-recording generation.
+// The UID and every other data key still identify the Secret: a replacement, a
+// changed seed token, client secret or CA all yield a new version.
+func refreshTokenSecretVersion(secret *corev1.Secret, rotatedKey string) string {
+	keys := make([]string, 0, len(secret.Data))
+	for key := range secret.Data {
+		if key != rotatedKey {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	digest := sha256.New()
+	_, _ = fmt.Fprintf(digest, "uid=%s\n", secret.UID)
+	for _, key := range keys {
+		_, _ = fmt.Fprintf(digest, "%s=%x\n", key, sha256.Sum256(secret.Data[key]))
+	}
+	return "sha256:" + hex.EncodeToString(digest.Sum(nil))
 }
 
 // PrivilegedCredentialIdentity identifies, without revealing, every hub input
@@ -493,9 +527,11 @@ func (p *ClientProvider) capturePrivilegedInputVersionsWithReader(ctx context.Co
 // oidcFromIdentityProvider the IdentityProvider and its Keycloak Secret
 // (including the refresh-token fallback). It returns the UID of the primary
 // credential Secret and a digest over the live resourceVersions of all inputs,
-// so a change to any of them yields a new identity. ClusterConfigs without a
-// credential Secret return an error so callers that bind readiness to a
-// credential identity fail closed.
+// so a change to any of them yields a new identity. The rotated key this
+// controller writes with a replacement one-use refresh token is excluded:
+// rotating that token is not a credential or trust change. ClusterConfigs
+// without a credential Secret return an error so callers that bind readiness
+// to a credential identity fail closed.
 func (p *ClientProvider) PrivilegedCredentialIdentity(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig) (types.UID, string, error) {
 	if cc == nil {
 		return "", "", fmt.Errorf("cluster config is required")

@@ -91,6 +91,12 @@ type OIDCTokenProvider struct {
 	// the same IdentityProvider snapshot used to build an OIDC config.
 	resolvedSecretRefs map[string][]breakglassv1alpha1.SecretKeyReference
 	fallbackMu         sync.RWMutex
+	// rotatedWrites remembers the Secret versions this replica wrote when it
+	// persisted a replacement one-use refresh token. Those writes change only
+	// the rotated key, so neither the Secret watcher nor the privileged input
+	// fence may treat them as an external credential change.
+	rotatedWrites map[types.UID][]string
+	rotatedMu     sync.Mutex
 }
 
 // cachedToken stores a token with its expiry time and refresh token
@@ -146,6 +152,7 @@ func NewOIDCTokenProvider(k8s client.Client, log *zap.SugaredLogger) *OIDCTokenP
 		issuerTOFUCAs:      make(map[string][]byte),
 		fallbackCreds:      make(map[string]*fallbackCredentials),
 		resolvedSecretRefs: make(map[string][]breakglassv1alpha1.SecretKeyReference),
+		rotatedWrites:      make(map[types.UID][]string),
 	}
 }
 
@@ -566,6 +573,11 @@ func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc
 		return
 	}
 
+	// Hold the write gate across the patch and the recording of its version, so
+	// the Secret watcher either observes the exact version written here or
+	// reports a real external change.
+	p.rotatedMu.Lock()
+	defer p.rotatedMu.Unlock()
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current, secret, err := p.readBestRefreshToken(ctx, oidc, namespace)
 		if err != nil {
@@ -580,6 +592,7 @@ func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc
 		if err := p.k8s.Patch(ctx, secret, patch, client.FieldOwner(utils.FieldOwnerController)); err != nil {
 			return err
 		}
+		p.noteRotatedTokenWriteLocked(secret.UID, secret.ResourceVersion)
 		p.log.Infow("Persisted rotated refresh token",
 			"secret", secret.Name, "namespace", secret.Namespace, "key", key)
 		return nil
@@ -591,6 +604,45 @@ func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc
 		p.log.Warnw("Failed to persist rotated refresh token (best-effort)",
 			"secret", ref.Name, "namespace", namespace, "key", key, "error", err)
 	}
+}
+
+// maxRotatedTokenWriteHistory bounds the remembered self-written Secret
+// versions per Secret. A slow informer can deliver several rotations in order.
+const maxRotatedTokenWriteHistory = 8
+
+// noteRotatedTokenWriteLocked records one Secret version written by this
+// replica when it persisted a rotated refresh token. Caller must hold rotatedMu.
+func (p *OIDCTokenProvider) noteRotatedTokenWriteLocked(uid types.UID, resourceVersion string) {
+	if uid == "" || resourceVersion == "" {
+		return
+	}
+	if p.rotatedWrites == nil {
+		p.rotatedWrites = make(map[types.UID][]string)
+	}
+	writes := append(p.rotatedWrites[uid], resourceVersion)
+	if len(writes) > maxRotatedTokenWriteHistory {
+		writes = writes[len(writes)-maxRotatedTokenWriteHistory:]
+	}
+	p.rotatedWrites[uid] = writes
+}
+
+// RotatedTokenWrite reports whether this exact Secret version was written by
+// this replica when it persisted a rotated refresh token. That update changes
+// only the rotated key, so the credential generation it refreshed stays
+// current. A replaced Secret (different UID), an external write or any other
+// version is not recognized and remains a credential change.
+func (p *OIDCTokenProvider) RotatedTokenWrite(uid types.UID, resourceVersion string) bool {
+	if p == nil || uid == "" || resourceVersion == "" {
+		return false
+	}
+	p.rotatedMu.Lock()
+	defer p.rotatedMu.Unlock()
+	for _, written := range p.rotatedWrites[uid] {
+		if written == resourceVersion {
+			return true
+		}
+	}
+	return false
 }
 
 // evaluateFallback handles the fallback logic when the primary refresh token flow fails.

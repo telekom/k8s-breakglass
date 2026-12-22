@@ -805,6 +805,7 @@ spec:
 2. **Conditional write:** After a successful exchange, re-read the Secret. Patch only the rotated key if the UID and effective token still match the source. The patch includes `resourceVersion`; conflicts repeat the comparison, not the grant. The first refresh populates the rotated key even if the issuer returns the seed unchanged. An identical stored value requires no write.
 3. **Invalidation:** A late grant cannot repopulate a retired cache entry or authorize the stale request. If the issuer replaced a one-use token, still attempt the conditional write so a fresh client can use the replacement. Never recreate a deleted Secret, update its replacement, or overwrite a newer token.
 4. **Best effort:** The patch leaves the seed, other keys and GitOps labels alone. Persistence failures are logged. A failed write after a one-use grant can require a fresh offline token; do not assume the consumed seed is still usable.
+5. **Own writes:** The exact Secret version written by the controller is recognized. It is not treated as an external credential change, so it neither evicts the warm token and clients nor rotates the terminal-recording credential generation. The token identity covers the Secret UID and every data key except the rotated key, so a changed seed, client secret or CA, a Secret replacement, or any other external write still invalidates. Labels and annotations on this one Secret are not part of that identity.
 
 **Requirements:**
 
