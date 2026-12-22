@@ -168,8 +168,11 @@ default sink, three pods have three 100,000-event ingress queues and three
 Check actual delivery and drops per pod: controller status does not aggregate
 API-only replicas.
 
-Credential or target invalidation and privileged rebuilds start a new client
-budget. Bare and namespace-qualified names get separate typed clients on
+Credential or target invalidation starts a new client budget and a new OIDC
+credential generation. A privileged rebuild drops the cached REST config and
+clientsets but keeps the OIDC generation and its token, so it does not
+interrupt clients already acquired for debug deployments or terminal
+recordings. Bare and namespace-qualified names get separate typed clients on
 first use, but share the budget and connection pool. Each request checks
 expiry and invalidation for its original name after rate limiting. OIDC
 adds one more check after acquiring the bearer token, with no additional

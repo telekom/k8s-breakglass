@@ -719,7 +719,7 @@ func (p *ClientProvider) evictForOperation(ctx context.Context, cc *breakglassv1
 		p.mu.Lock()
 		read := p.kubeconfigReads[key]
 		if read == nil {
-			p.evictClusterLocked(key)
+			p.rebuildClusterLocked(key)
 			p.mu.Unlock()
 			metrics.ClusterCacheInvalidations.WithLabelValues("cluster_update").Inc()
 			return nil
@@ -730,6 +730,33 @@ func (p *ClientProvider) evictForOperation(ctx context.Context, cc *breakglassv1
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+// rebuildClusterLocked drops the cached REST config and derived clients so the
+// next build re-reads the live ClusterConfig and its credential inputs.
+//
+// A forced rebuild of the same cluster is not a credential rotation. The OIDC
+// token generation, its Secret tracking and the cluster's circuit-breaker
+// budget survive, so clients already acquired for DebugSession deployments and
+// terminal recordings keep working. Only evictClusterLocked, which ClusterConfig
+// and Secret invalidations call, retires the credential generation. Caller MUST
+// hold p.mu as a write lock.
+func (p *ClientProvider) rebuildClusterLocked(clusterKey string) {
+	entry := p.rest[clusterKey]
+	p.releaseCachedKubeconfigLocked(clusterKey)
+	p.dropClientsetLocked(clusterKey)
+	delete(p.rest, clusterKey)
+	_, name, ok := splitNamespacedName(clusterKey)
+	if !ok {
+		return
+	}
+	// A unique bare name aliases the same cached entries.
+	if entry != nil && p.rest[name] == entry {
+		delete(p.rest, name)
+	}
+	if cached := p.clientsets[name]; cached != nil && cached.source == entry {
+		p.dropClientsetLocked(name)
 	}
 }
 
