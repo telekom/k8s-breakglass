@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 468 | 349 | 375 | 272 | 0 | 0 | 0 |
+| controller | 469 | 349 | 375 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -1529,6 +1529,7 @@ concatenated message.
 | debug | `ClusterConfig caches invalidated due to Secret delete` | `secret` | watchers.go |
 | debug | `ClusterConfig caches invalidated due to Secret update` | `secret` | watchers.go |
 | debug | `Invalidating cluster cache due to OIDC secret change` | `cluster`, `secret` | cache.go |
+| debug | `Kept OIDC caches after controller-written rotated refresh token` | `secret` | watchers.go |
 | debug | `Loaded cluster CA from secret` | `cluster`, `key`, `secret` | oidc.go |
 | debug | `No CA configured and TOFU disabled; using system trust store` | `cluster` | oidc.go |
 | debug | `REST config cache expired` | `cluster`, `expiredAt` | cache.go |
