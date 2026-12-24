@@ -13,7 +13,7 @@ repository as diagrams and shows how a change reshapes them. Definitions live in
 | `frontend-dependencies` | npm packages of `frontend/` |
 | `authorization-flow` | API and webhook routes and the code they call: rate limits, impersonation, sessions, escalations, clusters, policies and audit |
 | `controller-manifests` | Deployment, RBAC, webhook and component manifests under `config/`, and what refers to what |
-| `helm-rendered` | `helm template` output of both charts, line by line, for six sets of values |
+| `helm-rendered` | `helm template` output of both charts, line by line, for eight sets of values, including the defaults and the optional policies |
 | `workflow-ci`, `workflow-release`, `workflow-utility-release` | The job graph of each workflow |
 
 The authorization flow is static analysis, not a runtime trace: it can list

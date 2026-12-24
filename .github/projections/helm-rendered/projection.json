@@ -11,6 +11,16 @@
   "inputs": {
     "commands": [
       {
+        "id": "debug-session-catalogue-defaults",
+        "label": "helm template debug-session-catalogue charts/debug-session-catalogue",
+        "command": [
+          "helm",
+          "template",
+          "debug-session-catalogue",
+          "charts/debug-session-catalogue"
+        ]
+      },
+      {
         "id": "debug-session-catalogue-all-enabled",
         "label": "helm template debug-session-catalogue charts/debug-session-catalogue -f ci/all-enabled-values.yaml",
         "command": [
@@ -80,6 +90,20 @@
           "charts/escalation-config",
           "-f",
           "charts/escalation-config/test-values/node-maintenance.yaml"
+        ]
+      },
+      {
+        "id": "escalation-config-policies",
+        "label": "helm template escalation-config charts/escalation-config -f test-values/simple.yaml --set networkPolicy.enabled=true,validatingAdmissionPolicy.enabled=true,runtimeLabelReservation.enabled=true",
+        "command": [
+          "helm",
+          "template",
+          "escalation-config",
+          "charts/escalation-config",
+          "-f",
+          "charts/escalation-config/test-values/simple.yaml",
+          "--set",
+          "networkPolicy.enabled=true,validatingAdmissionPolicy.enabled=true,runtimeLabelReservation.enabled=true"
         ]
       }
     ]

@@ -103,9 +103,9 @@ jobs:
     if: >-
       ${{ github.repository == 'telekom/k8s-breakglass' &&
           (github.event_name == 'push' ||
-           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
+           (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
     concurrency:
-      group: projections-pages
+      group: projections-pages-${{ github.repository }}
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
