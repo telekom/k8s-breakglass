@@ -160,17 +160,16 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
-    # The Projections SHA and CLI version are also pinned as checkout refs and
-    # env values, which Dependabot does not update. Raise all of them together;
-    # see docs/projections-ci.md.
-    ignore:
-      - dependency-name: "githubnext/projections"
-      - dependency-name: "githubnext/projections/*"
     cooldown:
       default-days: 3
     schedule:
       interval: "daily"
     groups:
+      # The Projections action and its reusable workflows must stay on one
+      # release (projections.yml checks it). First, so it wins over "*".
+      projections:
+        patterns:
+          - "githubnext/projections*"
       actions-major:
         patterns:
           - "*"
