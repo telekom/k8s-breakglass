@@ -86,8 +86,7 @@ jobs:
         # policy; keep actionlint focused on workflow/schema/expression errors.
         # actionlint v1.7.12 does not know the `queue` key of `concurrency` yet.
         run: >-
-          go -C hack/tools/actionlint tool actionlint
-          -ignore 'SC[0-9]+'
+          go -C hack/tools/actionlint tool actionlint -ignore 'SC[0-9]+'
           -ignore 'unexpected key "queue" for "concurrency"'
           "${GITHUB_WORKSPACE}"/.github/workflows/*.yml
       - name: Export declared image matrix
