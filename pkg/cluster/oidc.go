@@ -819,7 +819,8 @@ func isInvalidGrantError(err error) bool {
 // Invalidation detaches the entry. An in-flight grant must not recreate or overwrite it.
 // stored is the Secret token the grant used, or nil for a refresh from the cache.
 // It replaces entry.stored only if that is still what it was when the grant
-// started: a slow grant must not undo what a faster one has written since.
+// started: a slow grant must not undo what a faster one has written since. An
+// empty value always applies, so that a fallback token is never written there.
 func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse, was refreshTokenSource, stored *refreshTokenSource) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -829,7 +830,7 @@ func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *
 	entry.accessToken = token.AccessToken
 	entry.expiresAt = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
 	entry.refreshToken = token.RefreshToken
-	if stored != nil && entry.stored == was {
+	if stored != nil && (stored.refreshToken == "" || entry.stored == was) {
 		entry.stored = *stored
 	}
 	return true

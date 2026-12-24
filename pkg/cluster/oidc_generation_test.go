@@ -388,3 +388,13 @@ func TestHangingRotatedTokenWritesDoNotAddUp(t *testing.T) {
 	wg.Wait()
 	require.Less(t, time.Since(start), 2*rotatedWriteTimeout)
 }
+
+// A fallback grant did not come from the Secret, so its refresh token must
+// never replace the user's, even after a concurrent rotation.
+func TestFallbackGrantForgetsStoredRefreshToken(t *testing.T) {
+	p := NewOIDCTokenProvider(nil, zap.NewNop().Sugar())
+	entry := p.tokenEntry("hub", "a")
+	entry.stored = refreshTokenSource{"rotated", "uid"}
+	require.True(t, p.publishToken("hub/a", entry, &tokenResponse{RefreshToken: "fallback"}, refreshTokenSource{"seed", "uid"}, &refreshTokenSource{}))
+	require.Empty(t, entry.stored)
+}
