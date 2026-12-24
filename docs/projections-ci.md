@@ -29,7 +29,9 @@ In the same read-only job:
   exercises comment updates, per-PR planning and cleanup with simulated GitHub
   responses and renders rules from the real saved extraction. All sparse
   checkouts of the GitHub, archive and PR helpers use the same pinned
-  Projections revision; update them alongside the Action and reusable workflow.
+  Projections revision; update them and `PROJECTIONS_VERSION` alongside the
+  Action and reusable workflow. Dependabot ignores Projections because it
+  cannot update these copies.
 - Every projection defining `.github/projections/<id>/rules.yaml` (or
   `rules.yml`) is discovered automatically and verified with
   `projections check -p <id> --trust --no-render` so all `rules.test.yaml`

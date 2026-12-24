@@ -370,7 +370,17 @@ The webhook logs the policy
 name and zero-based rule path (for example, `spec.impersonationRules[1]`
 for the second rule). The caller receives a generic fail-closed denial.
 
-Before upgrading, remove `namespaces` to retain the action denial. Apply
+Before upgrading, list the rules that need migration:
+
+```bash
+kubectl get denypolicies -o json | jq -r '.items[] | .metadata.name as $n
+  | (.spec.impersonationRules // []) | to_entries[]
+  | select((.value.actionVerbs // [] | length) > 0
+      and (((.value.namespaces.patterns // []) + (.value.namespaces.selectorTerms // [])) | length) > 0)
+  | "\($n): spec.impersonationRules[\(.key)]"'
+```
+
+Remove `namespaces` from them to retain the action denial. Apply
 the updated DenyPolicy CRD before rolling out the controller. Only add
 a separate `serviceaccounts` identity rule with `namespaces` if you also want
 to deny those identities. The two rules deny independently, not as an

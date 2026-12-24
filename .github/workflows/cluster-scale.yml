@@ -85,9 +85,18 @@ jobs:
               if [[ $rev == base ]]; then src="$PWD/baseline"; fi
               out="$PWD/profiles/$rev/$trial"
               mkdir -p "$out"
-              (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" CLUSTER_SCALE_REVISION="$rev" \
+              if ! (cd "$src/pkg/reconciler" && CLUSTER_SCALE_OUTPUT="$out" CLUSTER_SCALE_REVISION="$rev" \
                 "$RUNNER_TEMP/$rev.test" -test.run '^TestClusterWaves$' -test.v \
-                -test.timeout 5m) | tee "$RUNNER_TEMP/trial.log"
+                -test.timeout 5m) | tee "$RUNNER_TEMP/trial.log"; then
+                # The build step copies a changed head workload into the baseline. The old
+                # code may fail what the pull request fixes, so profile the head alone.
+                [[ $rev == base && -n $(git -C baseline status --porcelain) ]] || exit 1
+                rm -r profiles/base
+                echo 'Baseline fails the head workload; profiling head only. No comparison or PR comment update.' \
+                  | tee profiles/base-incompatible >> "$GITHUB_STEP_SUMMARY"
+                revisions=(head)
+                continue
+              fi
               echo "### Overload checks: $rev trial $trial" >> "$GITHUB_STEP_SUMMARY"
               grep -E '^(.*Busy API server:|.*Overload ).*HTTP 429' "$RUNNER_TEMP/trial.log" >> "$GITHUB_STEP_SUMMARY"
               test -s "$out/samples.json"

@@ -84,7 +84,12 @@ jobs:
       - name: Validate GitHub Actions workflow schemas
         # The repository's workflow shell blocks have a separate ShellCheck
         # policy; keep actionlint focused on workflow/schema/expression errors.
-        run: go -C hack/tools/actionlint tool actionlint -ignore 'SC[0-9]+' "${GITHUB_WORKSPACE}"/.github/workflows/*.yml
+        # actionlint v1.7.12 does not know the `queue` key of `concurrency` yet.
+        run: >-
+          go -C hack/tools/actionlint tool actionlint
+          -ignore 'SC[0-9]+'
+          -ignore 'unexpected key "queue" for "concurrency"'
+          "${GITHUB_WORKSPACE}"/.github/workflows/*.yml
       - name: Export declared image matrix
         id: matrix
         run: echo "matrix=$(hack/utility-release-contract.sh matrix | jq -c '[.[] as $image | ["linux/amd64", "linux/arm64"][] as $platform | $image + {platform:$platform}]')" >>"${GITHUB_OUTPUT}"
