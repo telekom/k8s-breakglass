@@ -59,7 +59,7 @@ func newOneUseIDP(t *testing.T, name string, seeds ...string) *oneUseIDP {
 		s.log = append(s.log, rt)
 		if !s.live[rt] {
 			s.reuse = append(s.reuse, rt)
-			w.WriteHeader(400)
+			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
 			return
 		}
