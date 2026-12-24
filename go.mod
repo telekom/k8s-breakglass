@@ -1,6 +1,6 @@
 module github.com/telekom/k8s-breakglass
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Masterminds/sprig/v3 v3.3.0

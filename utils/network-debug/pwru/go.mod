@@ -1,6 +1,6 @@
 module github.com/telekom/k8s-breakglass/utils/network-debug/pwru
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/cilium/pwru
 
