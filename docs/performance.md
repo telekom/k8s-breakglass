@@ -172,7 +172,8 @@ API-only replicas.
 
 Credential or target invalidation starts a new client budget and a new OIDC
 credential generation. A privileged rebuild drops the cached REST config and
-clientsets but keeps the OIDC generation and its token, so it does not
+clientsets but keeps the OIDC generation and its token once a privileged
+operation has verified them, so it does not
 interrupt clients already acquired for debug deployments or terminal
 recordings. Bare and namespace-qualified names get separate typed clients on
 first use, but share the budget and connection pool. Each request checks

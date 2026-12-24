@@ -94,8 +94,8 @@ type OIDCTokenProvider struct {
 	fallbackMu         sync.RWMutex
 }
 
-// cachedToken is one credential generation of one cluster. Except for
-// writeGate, OIDCTokenProvider.mu guards the fields.
+// cachedToken is one credential generation of one cluster.
+// OIDCTokenProvider.mu guards the fields.
 type cachedToken struct {
 	accessToken  string
 	expiresAt    time.Time
@@ -108,9 +108,8 @@ type cachedToken struct {
 	// generation, or nil if none did.
 	inputs map[string]string
 
-	writeGate sync.Mutex // serializes writes to the Secret
-	// pending is open while pendingSecret is written: the watch event can
-	// arrive before PATCH returns the new resourceVersion.
+	// pending is open while pendingSecret is written. It serializes the writes,
+	// and the watch event can arrive before PATCH returns the new resourceVersion.
 	pending       chan struct{}
 	pendingSecret string
 	writes        []rotatedWrite
@@ -465,7 +464,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 	finishRefresh := func(token *tokenResponse, consumed string, fromSecret *refreshTokenSource) (string, error) {
 		// The write can trigger our own invalidation. A retired grant cannot
 		// enter the cache, but the issuer may already have consumed its token.
-		published := p.publishToken(key, entry, token, fromSecret)
+		published := p.publishToken(key, entry, token, stored, fromSecret)
 		if fromSecret != nil {
 			stored = *fromSecret
 		}
@@ -502,7 +501,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 
 		token, fallbackErr := p.evaluateFallback(ctx, clusterName, oidc, namespace, err)
 		if token != nil {
-			if !p.publishToken(key, entry, token, &refreshTokenSource{}) {
+			if !p.publishToken(key, entry, token, stored, &refreshTokenSource{}) {
 				return "", remoteclient.ErrSuperseded
 			}
 			if errors.Is(fallbackErr, ErrDegradedAuth) {
@@ -539,7 +538,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 	}
 
 	// Cache the token (including refresh token if provided)
-	if !p.publishToken(key, entry, token, &refreshTokenSource{}) {
+	if !p.publishToken(key, entry, token, stored, &refreshTokenSource{}) {
 		return "", remoteclient.ErrSuperseded
 	}
 
@@ -607,11 +606,22 @@ func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc
 	}
 	secretKey := cacheKey(namespace, ref.Name)
 
-	entry.writeGate.Lock()
-	defer entry.writeGate.Unlock()
+	// The limit includes waiting for other writes, so they cannot add up.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotatedWriteTimeout)
 	defer cancel()
 	p.mu.Lock()
+	for entry.pending != nil {
+		pending := entry.pending
+		p.mu.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			p.log.Warnw("Failed to persist rotated refresh token, retrying at the next rotation",
+				"secret", ref.Name, "namespace", namespace, "key", key, "error", ctx.Err())
+			return
+		}
+		p.mu.Lock()
+	}
 	if published {
 		// A concurrent rotation may already have replaced this one.
 		newRefreshToken, stored = entry.refreshToken, entry.stored
@@ -808,7 +818,9 @@ func isInvalidGrantError(err error) bool {
 
 // Invalidation detaches the entry. An in-flight grant must not recreate or overwrite it.
 // stored is the Secret token the grant used, or nil for a refresh from the cache.
-func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse, stored *refreshTokenSource) bool {
+// It replaces entry.stored only if that is still what it was when the grant
+// started: a slow grant must not undo what a faster one has written since.
+func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse, was refreshTokenSource, stored *refreshTokenSource) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens[key] != entry {
@@ -817,14 +829,14 @@ func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *
 	entry.accessToken = token.AccessToken
 	entry.expiresAt = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
 	entry.refreshToken = token.RefreshToken
-	if stored != nil {
+	if stored != nil && entry.stored == was {
 		entry.stored = *stored
 	}
 	return true
 }
 
 func (p *OIDCTokenProvider) cacheTokenWithNamespace(namespace, clusterName string, token *tokenResponse) {
-	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token, &refreshTokenSource{})
+	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token, refreshTokenSource{}, &refreshTokenSource{})
 }
 
 // Deprecated: cacheToken stores a token in the cache using an empty namespace.

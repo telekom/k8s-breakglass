@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"go.uber.org/zap"
@@ -310,4 +311,80 @@ func TestSecretWatcherDoesNotWaitForUnrelatedRotation(t *testing.T) {
 	<-reqDone
 	<-done
 	require.False(t, stalled, "rotation of an unrelated Secret waited for another cluster's PATCH")
+}
+
+// graceIDP rotates refresh tokens but accepts used ones for a while, like
+// Keycloak by default. before runs ahead of answering grant number i.
+func graceIDP(t *testing.T, before func(i int32)) (*httptest.Server, *atomic.Int32) {
+	var n atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"token_endpoint": "http://" + r.Host + "/token"})
+			return
+		}
+		i := n.Add(1)
+		before(i)
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("A%d", i), "refresh_token": fmt.Sprintf("R%d", i), "expires_in": 3600})
+	}))
+	t.Cleanup(s.Close)
+	return s, &n
+}
+
+// Two requests refresh with the same seed. The slower answer must not make the
+// provider forget the token that the faster one has already written.
+func TestSlowGrantDoesNotStopRotatedTokenPersistence(t *testing.T) {
+	ctx := t.Context()
+	slowStarted, release := make(chan struct{}), make(chan struct{})
+	idp, grants := graceIDP(t, func(i int32) {
+		if i == 1 {
+			close(slowStarted)
+			<-release
+		}
+	})
+	secret := rotationSecret()
+	hub := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(secret).Build()
+	p := NewOIDCTokenProvider(hub, zap.NewNop().Sugar())
+	oidc := rotationCluster("a", idp.URL, "").Spec.OIDCAuth
+	refresh := func() error { _, err := p.getToken(ctx, "a", oidc, "hub"); return err }
+	slow := make(chan error, 1)
+	go func() { slow <- refresh() }()
+	<-slowStarted
+	require.NoError(t, refresh())
+	close(release)
+	require.NoError(t, <-slow)
+	for range 2 {
+		p.mu.Lock()
+		p.tokens["hub/a"].expiresAt = time.Time{}
+		p.mu.Unlock()
+		require.NoError(t, refresh())
+	}
+	require.NoError(t, hub.Get(ctx, ctrlclient.ObjectKeyFromObject(secret), secret))
+	require.Equal(t, fmt.Sprintf("R%d", grants.Load()), string(secret.Data["rotated"]))
+}
+
+// The write limit covers waiting too: hanging hub writes must not add up.
+func TestHangingRotatedTokenWritesDoNotAddUp(t *testing.T) {
+	const requests = 3
+	var arrived sync.WaitGroup
+	arrived.Add(requests)
+	idp, _ := graceIDP(t, func(int32) { arrived.Done(); arrived.Wait() })
+	hub := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(rotationSecret()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, _ ctrlclient.WithWatch, _ ctrlclient.Object, _ ctrlclient.Patch, _ ...ctrlclient.PatchOption) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}).Build()
+	p := NewOIDCTokenProvider(hub, zap.NewNop().Sugar())
+	oidc := rotationCluster("a", idp.URL, "").Spec.OIDCAuth
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			_, err := p.getToken(t.Context(), "a", oidc, "hub")
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	require.Less(t, time.Since(start), 2*rotatedWriteTimeout)
 }
