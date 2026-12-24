@@ -56,6 +56,7 @@ type AuditConfigReconciler struct {
 	client   client.Client
 	logger   *zap.SugaredLogger
 	recorder events.EventRecorder
+	readOnly bool
 
 	// onReloadMultiple is called when AuditConfig changes are detected
 	// It receives all valid AuditConfigs to aggregate their sinks
@@ -84,6 +85,12 @@ type AuditConfigReconciler struct {
 // SetControllerNamespace sets the namespace allowed for audit sink Secrets.
 func (r *AuditConfigReconciler) SetControllerNamespace(namespace string) {
 	r.controllerNamespace = namespace
+}
+
+// SetReadOnly leaves AuditConfig status and reconciliation Events to the controller pool.
+func (r *AuditConfigReconciler) SetReadOnly() {
+	r.readOnly = true
+	r.recorder = nil
 }
 
 // AuditConfigurationState distinguishes intentional disablement from an
@@ -546,6 +553,9 @@ func (r *AuditConfigReconciler) updateStatus(ctx context.Context, config *breakg
 }
 
 func (r *AuditConfigReconciler) applyStatus(ctx context.Context, config *breakglassv1alpha1.AuditConfig) error {
+	if r.readOnly {
+		return nil
+	}
 	return ssa.ApplyAuditConfigStatus(ctx, r.client, config)
 }
 

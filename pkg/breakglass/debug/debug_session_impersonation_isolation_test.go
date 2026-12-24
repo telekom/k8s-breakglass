@@ -94,8 +94,7 @@ func saImpersonation(namespace, name string) *breakglassv1alpha1.ImpersonationCo
 
 // TestCreateImpersonatedClient_DoesNotPoisonSharedCachedRESTConfig pins the defect.
 //
-// createImpersonatedClient obtains the spoke REST config from
-// ClientProvider.GetRESTConfig, which returns the SHARED cached *rest.Config pointer.
+// ClientProvider.GetRESTConfig returns a SHARED cached *rest.Config pointer.
 // Before the fix it wrote Impersonate directly onto that shared object, so the
 // impersonation identity of one DebugSession leaked onto the cache entry and every
 // later consumer of the same spoke config silently acted as that ServiceAccount until
@@ -113,7 +112,7 @@ func TestCreateImpersonatedClient_DoesNotPoisonSharedCachedRESTConfig(t *testing
 	require.Empty(t, shared.Impersonate.UserName, "precondition: cached config must start un-impersonated")
 
 	// Session A impersonates a ServiceAccount on the spoke.
-	_, err = c.createImpersonatedClient(ctx, impersonationTestClusterName,
+	_, err = c.createImpersonatedClient(ctx, shared, impersonationTestClusterName, nil,
 		saImpersonation("kube-system", "debug-sa"))
 	require.NoError(t, err)
 
@@ -141,12 +140,12 @@ func TestCreateImpersonatedClient_SessionsDoNotSeeEachOthersIdentity(t *testing.
 	shared, err := c.ccProvider.GetRESTConfig(ctx, impersonationTestClusterName)
 	require.NoError(t, err)
 
-	_, err = c.createImpersonatedClient(ctx, impersonationTestClusterName,
+	_, err = c.createImpersonatedClient(ctx, shared, impersonationTestClusterName, nil,
 		saImpersonation("team-a", "sa-a"))
 	require.NoError(t, err)
 	assert.Empty(t, shared.Impersonate.UserName, "session A poisoned the cache")
 
-	_, err = c.createImpersonatedClient(ctx, impersonationTestClusterName,
+	_, err = c.createImpersonatedClient(ctx, shared, impersonationTestClusterName, nil,
 		saImpersonation("team-b", "sa-b"))
 	require.NoError(t, err)
 	assert.Empty(t, shared.Impersonate.UserName, "session B poisoned the cache")
@@ -167,7 +166,7 @@ func TestCreateImpersonatedClient_NoImpersonationConfigIsUnchanged(t *testing.T)
 		"config without serviceAccount": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			client, err := c.createImpersonatedClient(ctx, impersonationTestClusterName, impConfig)
+			client, err := c.createImpersonatedClient(ctx, shared, impersonationTestClusterName, nil, impConfig)
 			require.NoError(t, err)
 			assert.NotNil(t, client)
 			assert.Empty(t, shared.Impersonate.UserName)
@@ -203,7 +202,7 @@ func TestCreateImpersonatedClient_ConcurrentSessionsAreRaceFree(t *testing.T) {
 			// Half impersonate, half just read the config concurrently — the mix of
 			// concurrent read and write on the shared object is what races.
 			if idx%2 == 0 {
-				_, errs[idx] = c.createImpersonatedClient(ctx, impersonationTestClusterName,
+				_, errs[idx] = c.createImpersonatedClient(ctx, shared, impersonationTestClusterName, nil,
 					saImpersonation("team", "sa"))
 				return
 			}

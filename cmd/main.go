@@ -100,19 +100,26 @@ func main() {
 //	  --enable-api=false \
 //	  --enable-controllers=false \
 //	  --enable-cleanup=false \
+//	  --leader-elect-id=breakglass-admission \
 //	  --webhooks-metrics-bind-address=0.0.0.0:8083
 //
-// 3. API-ONLY INSTANCE (frontend, REST API, SAR webhook):
+// 3. AUTHORIZATION REPLICAS:
 //
-//	Runs API endpoints (Session/Escalation), web UI, and SAR authorization webhook.
+//	Expose only the dedicated mTLS SAR listener. Bind the shared listener to
+//	loopback. Keep login and REST on controller-enabled replicas for provider
+//	discovery and mail reload. See docs/scaling-and-leader-election.md.
 //	breakglass-controller \
+//	  --enable-frontend=false \
+//	  --enable-api=true \
+//	  --enable-controllers=false \
+//	  --enable-leader-election=false \
 //	  --enable-webhooks=false \
 //	  --enable-cleanup=false \
 //	  --breakglass-namespace=breakglass-system
 //
 // 4. FRONTEND-ONLY INSTANCE:
 //
-//	Runs only the frontend web UI without webhooks, API, or SAR.
+//	Serve static assets here; route /api/ to controller-enabled replicas.
 //	breakglass-controller \
 //	  --enable-api=false \
 //	  --enable-controllers=false \
@@ -132,7 +139,8 @@ func main() {
 // COMPONENT ARCHITECTURE
 // ======================
 //
-//	Frontend/API/SAR:      Gin HTTP server (port 8080) - runs if enable-frontend or enable-api
+//	Shared HTTP server:    Frontend and public routes (port 8080) - enable-frontend or enable-api
+//	REST API and SAR:      API controllers and optional dedicated SAR listener - enable-api
 //	Validating Webhooks:   controller-runtime webhook server (port 9443) - runs if enable-webhooks
 //	Cleanup Routine:       background goroutine - runs if enable-cleanup
 //
@@ -380,10 +388,9 @@ func run() error {
 		artifactReconciler: svcs.artifactReconciler,
 	})
 
-	// Optionally setup webhooks if enabled (webhooks are optional, reconcilers are not)
 	certMgrErr := make(chan error, 1) // buffered so non-blocking send in startCertManagerIfNeeded is reliable
 	if cliConfig.EnableWebhooks {
-		log.Infow("Webhooks enabled via --enable-webhooks flag")
+		log.Infow("CRD admission webhook manager enabled via --enable-webhooks=true")
 		certsReady := startCertManagerIfNeeded(managerCtx, restConfig, &wg, errCh, certMgrErr, leaderElectedCh,
 			cliConfig, scheme, log)
 		if cliConfig.Webhook.CertGeneration {
@@ -400,7 +407,7 @@ func run() error {
 			}
 		}()
 	} else {
-		log.Infow("Webhooks disabled via --enable-webhooks flag")
+		log.Infow("CRD admission webhook manager disabled via --enable-webhooks=false")
 	}
 
 	// Start HTTP server if either frontend or API is enabled
@@ -503,6 +510,9 @@ func setupServices(ctx context.Context, cliConfig *cli.Config, cfg config.Config
 	}
 	ccProvider := cluster.NewClientProviderWithCircuitBreaker(escalationManager.Client, log, cbCfg).
 		WithLiveReader(reconcilerMgr.GetAPIReader())
+	if err := registerClusterCacheHandlers(ctx, cliConfig, reconcilerMgr, ccProvider, log); err != nil {
+		return nil, err
+	}
 	denyEval := policy.NewEvaluator(escalationManager.Client, log)
 
 	// Create mail service with hot-reload capability
@@ -697,21 +707,24 @@ type backgroundDeps struct {
 	artifactReconciler *artifactcontroller.Reconciler
 }
 
-// startBackgroundRoutines launches all leader-gated background goroutines: cleanup,
-// cluster cache invalidation, escalation status updater, cluster config checker,
-// leader election, and the reconciler manager.
+// API-only replicas serve SARs and must invalidate cached bare names and credentials too.
+func registerClusterCacheHandlers(ctx context.Context, cfg *cli.Config, mgr ctrl.Manager, provider *cluster.ClientProvider, log *zap.SugaredLogger) error {
+	if !cfg.EnableAPI && !cfg.EnableControllers {
+		log.Infow("Cache invalidation handlers disabled", "enable_api", cfg.EnableAPI, "enable_controllers", cfg.EnableControllers)
+		return nil
+	}
+	if err := cluster.RegisterInvalidationHandlers(ctx, mgr, provider, log, breakglass.ForgetProbeCapability); err != nil {
+		log.Warnw("Failed to register cluster cache invalidation handlers", "error", err)
+		return fmt.Errorf("register cluster cache invalidation handlers: %w", err)
+	}
+	return nil
+}
+
+// startBackgroundRoutines launches the manager, leader election and leader-gated loops.
 func startBackgroundRoutines(ctx context.Context, wg *sync.WaitGroup, errCh chan<- error,
 	leaderElectedCh chan struct{}, deps *backgroundDeps,
 ) {
 	log := deps.log
-
-	if deps.cliConfig.EnableControllers {
-		if err := cluster.RegisterInvalidationHandlers(ctx, deps.reconcilerMgr, deps.ccProvider, log); err != nil {
-			log.Warnw("Failed to register cluster cache invalidation handlers", "error", err)
-		}
-	} else {
-		log.Infow("Cache invalidation handlers disabled via --enable-controllers=false")
-	}
 
 	startLoops := func(leaderCtx context.Context) {
 		if deps.cliConfig.EnableCleanup {
@@ -781,8 +794,7 @@ func startBackgroundRoutines(ctx context.Context, wg *sync.WaitGroup, errCh chan
 	}
 
 	// Reconciler manager stays running for shared manager services such as
-	// health checks, metrics, clients, and field indexes. Reconcilers are gated
-	// by --enable-controllers.
+	// health checks, metrics, clients, field indexes and per-API audit configuration.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -795,7 +807,7 @@ func startBackgroundRoutines(ctx context.Context, wg *sync.WaitGroup, errCh chan
 				DisablePodGraceEnforcement:         deps.cliConfig.DisableDebugSessionPodGraceEnforcement,
 				AllowLegacyIdentityAcknowledgement: deps.cliConfig.AllowLegacyIdentityCleanupAcknowledgement,
 			},
-			deps.escalationManager, deps.cliConfig.EnableControllers, log, deps.artifactReconciler); err != nil {
+			deps.escalationManager, deps.cliConfig.EnableControllers, deps.cliConfig.EnableAPI, log, deps.artifactReconciler); err != nil {
 			errCh <- fmt.Errorf("reconciler manager failed: %w", err)
 		}
 	}()

@@ -388,6 +388,11 @@ func validateImpersonationDenyRules(rules []ImpersonationDenyRule, fieldPath *fi
 					"match. Split it into one identity rule and one action rule."))
 		}
 
+		if len(r.ActionVerbs) > 0 && !r.Namespaces.IsEmpty() {
+			errs = append(errs, field.Forbidden(rulePath.Child("namespaces"),
+				"namespaces and actionVerbs cannot be combined: namespaces select ServiceAccount identities, not action targets"))
+		}
+
 		if len(r.TargetResources) > 0 && len(r.ActionVerbs) == 0 {
 			errs = append(errs, field.Invalid(rulePath.Child("targetResources"), r.TargetResources,
 				"targetResources only applies to action checks; set actionVerbs as well"))

@@ -73,6 +73,7 @@ func TestServerWebhookMTLS(t *testing.T) {
 			if server == nil {
 				server = map[string]any{}
 			}
+			server["listenAddress"] = "127.0.0.1:8080"
 			server["tlsCertFile"] = mtlsMountPath + "/tls.crt"
 			server["tlsKeyFile"] = mtlsMountPath + "/tls.key"
 			server["webhook"] = map[string]any{
@@ -83,7 +84,7 @@ func TestServerWebhookMTLS(t *testing.T) {
 			}
 			cfg["server"] = server
 		},
-		Flags: map[string]string{"enable-frontend": "true", "enable-api": "true"},
+		Flags: map[string]string{"enable-frontend": "false", "enable-api": "true", "enable-leader-election": "false"},
 		Volumes: []corev1.Volume{{
 			Name:         "e2e-mtls",
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secret.Name}},
@@ -95,8 +96,7 @@ func TestServerWebhookMTLS(t *testing.T) {
 
 	rootCAs := x509.NewCertPool()
 	rootCAs.AddCert(serverCA.cert)
-	// kubectl port-forward exits when the server resets a rejected
-	// handshake, so every request gets its own forward.
+	// A rejected TLS handshake can close the forward. Isolate those requests.
 	baseURL := func(t *testing.T, port int) string {
 		local, stop := helpers.StartPortForward(t, ctx, s.Namespace, name, port, 0)
 		t.Cleanup(stop)
@@ -158,10 +158,19 @@ func TestServerWebhookMTLS(t *testing.T) {
 	})
 
 	t.Run("webhook-listener-serves-only-the-webhook", func(t *testing.T) {
-		status, _, err := mtlsDo(ctx, mtlsHTTPClient(mtlsTLSConfig(rootCAs, &ownCluster.tls, &atomic.Bool{})),
-			http.MethodGet, baseURL(t, webhookListenerPort)+"/api/config", "", nil)
-		require.NoError(t, err)
-		assert.Equal(t, http.StatusNotFound, status)
+		client := mtlsHTTPClient(mtlsTLSConfig(rootCAs, &ownCluster.tls, &atomic.Bool{}))
+		url := baseURL(t, webhookListenerPort)
+		for _, route := range []struct{ method, path string }{
+			{http.MethodGet, "/api/config"},
+			{http.MethodGet, "/api/config/idps"},
+			{http.MethodGet, "/api/oidc/authority/.well-known/openid-configuration"},
+			{http.MethodPost, "/api/breakglassSessions"},
+			{http.MethodPost, "/api/debugSessions"},
+		} {
+			status, _, err := mtlsDo(ctx, client, route.method, url+route.path, "", nil)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusNotFound, status, "%s %s", route.method, route.path)
+		}
 	})
 
 	t.Run("disabled-on-main-listener", func(t *testing.T) {

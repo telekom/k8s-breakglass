@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+name: Projections pull request
+
+on:
+  workflow_run:
+    workflows: [Projections]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: projections-pull-request-${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha || format('{0}-{1}', github.event.workflow_run.head_repository.full_name || github.event.workflow_run.id, github.event.workflow_run.head_branch) }}
+  # A late workflow_run must not cancel a close-time cleanup in the same group.
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  pull-request:
+    if: ${{ github.event.workflow_run.conclusion != 'cancelled' }}
+    uses: githubnext/projections/.github/workflows/pull-request.yml@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    with:
+      snapshots-branch: projections-snapshots
+      retention-days: 7
+      html: true
+      pr-artifacts: true
+
+  plan-enrich:
+    name: Plan PR comment enrichment
+    needs: pull-request
+    if: ${{ !cancelled() && needs.pull-request.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - name: Checkout trusted script from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Load matching Projections artifact and PR helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: githubnext/projections
+          ref: 49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+          path: .projections
+          sparse-checkout: packages/integrations/github-action/src
+          persist-credentials: false
+      - id: plan
+        name: Discover PRs to enrich
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/projections-pr-comment.mjs plan
+
+  enrich-comment:
+    name: 'Enrich PR #${{ matrix.number }} comment'
+    needs: plan-enrich
+    if: ${{ !cancelled() && needs.plan-enrich.result == 'success' && needs.plan-enrich.outputs.targets != '' && needs.plan-enrich.outputs.targets != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-enrich.outputs.targets) }}
+    # Serialize with the writer in upstream v0.8.0 pull-request-run.yml.
+    concurrency:
+      group: projections-pull-request-comment-${{ github.repository }}-${{ matrix.number }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted script from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Load matching Projections artifact and PR helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: githubnext/projections
+          ref: 49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+          path: .projections
+          sparse-checkout: packages/integrations/github-action/src
+          persist-credentials: false
+      - name: Append structural rule summary and remove legacy sticky comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECTIONS_RUN_ID: ${{ matrix.run }}
+          PROJECTIONS_PR_NUMBER: ${{ matrix.number }}
+        run: node .github/scripts/projections-pr-comment.mjs enrich

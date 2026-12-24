@@ -4,6 +4,9 @@
 
 This document explains how breakglass controller scales horizontally with multiple replicas using Kubernetes-native leader election to prevent duplicate work in background loops.
 
+For the authorization pool, see the [performance and autoscaling guide](./performance.md)
+for sizing, limits, the HPA example and the live replica test.
+
 **Status**: ✅ Leader election is now **fully implemented** (as of v1.x)
 
 ## Background Components
@@ -25,7 +28,7 @@ The breakglass controller runs several background loops in goroutines that requi
 - **Purpose**: Periodically resolves approver groups from Keycloak and updates BreakglassEscalation.Status.ApproverGroupMembers
 - **Location**: `pkg/breakglass/escalation/escalation_status_updater.go:Start()`
 - **Interval**: 10 minutes (configurable via `--escalation-status-update-interval`)
-- **Startup**: Always launched
+- **Startup**: With `--enable-controllers=true`
 - **Shared State**: Updates BreakglassEscalation.Status with resolved group members
 - **Concurrency Handling**: ✅ **SAFE** - Only runs on leader replica (waits for `LeaderElected` signal)
 - **Uses Keycloak Cache**: Internal `kcCache` with `sync.RWMutex` (thread-safe)
@@ -36,22 +39,22 @@ The breakglass controller runs several background loops in goroutines that requi
 - **Purpose**: Validates ClusterConfig resources, verifies kubeconfig secrets exist and are readable
 - **Location**: `pkg/breakglass/clusterconfig/checker.go:Start()`
 - **Interval**: 10 minutes (configurable via `--cluster-config-check-interval`)
-- **Startup**: Always launched
+- **Startup**: With `--enable-controllers=true`
 - **Shared State**: Updates ClusterConfig.Status with validation results, emits Kubernetes events
 - **Concurrency Handling**: ✅ **SAFE** - Only runs on leader replica (waits for `LeaderElected` signal)
 - **Status**: Leader election properly implemented
 
-### 4. **IdentityProvider Reconciler** (Config Watcher) ✅ ALWAYS RUNNING
+### 4. **IdentityProvider Reconciler** (Config Watcher)
 
 - **Purpose**: Watches for changes to IdentityProvider CR and reloads configuration
 - **Location**: `pkg/config/identity_provider_reconciler.go:SetupWithManager()`
 - **Pattern**: Kubernetes controller-runtime reconciler (event-driven, not polling)
-- **Concurrency Handling**: ✅ **SAFE** - Runs on all replicas
+- **Concurrency Handling**: ✅ **SAFE** - Runs on controller-enabled replicas
   - controller-runtime handles work queue deduplication
   - Event-driven (doesn't poll)
   - No shared state modified
 
-### 5. **Validating Webhooks** ✅ ALWAYS RUNNING
+### 5. **Validating Webhooks** (when enabled)
 
 - **Purpose**: Validates breakglass CRDs on create/update
 - **Paths**: Fixed in v1.x to match controller-runtime generated paths:
@@ -157,37 +160,83 @@ These defaults provide a good balance between responsiveness and stability. The 
 ✅ **Session/Escalation REST API** - Stateless, scales horizontally
 ✅ **Frontend/UI** - Stateless, served by HTTP server
 ✅ **SAR Webhook** - Stateless request handler
-✅ **Validating Webhooks** - Stateless validation logic  --enable-api=true \
+✅ **Validating Webhooks** - Stateless validation logic
+
+### Pattern 1: Single replica
+
+```bash
+breakglass-controller \
+  --breakglass-namespace=breakglass-system \
+  --enable-api=true \
   --enable-cleanup=true \
   --enable-webhooks=true
 ```
 
 ✅ Safe for single instance, doesn't scale
 
-### Pattern 2: Multiple Replicas - API Only (Currently Safe)
+<a id="pattern-2-multiple-replicas---api-only-currently-safe"></a>
+
+### Pattern 2: Dedicated authorization replicas
+
+Scale **SubjectAccessReviews (SARs) only** in this pool. Use separate
+Deployments with disjoint Service selectors:
+
+| Traffic | Destination |
+| --- | --- |
+| Browser, OIDC proxy, CLI and all session and debug REST operations | Main Deployment with `--enable-api=true --enable-controllers=true` (pattern 1 or 4). Keep approval notifications here. |
+| Spoke API servers | Authorization Deployment below. Expose only the [dedicated mTLS listener](./webhook-setup.md#dedicated-mtls-listener) through its Service. |
+
+Without controllers, `/api/config/idps` returns empty provider and escalation
+mappings, the OIDC proxy cannot select secondary authorities, and the mail
+queue does not reload when a MailProvider is added or changed. An authorization
+replica is **not** a replacement for the main application.
 
 ```bash
-# Replica 1
+# Authorization Deployment only
 breakglass-controller \
-  --enable-frontend=true \
+  --breakglass-namespace=breakglass-system \
+  --enable-frontend=false \
   --enable-api=true \
+  --enable-controllers=false \
   --enable-cleanup=false \
-  --enable-webhooks=false
-
-# Replica 2, 3, ...
-breakglass-controller \
-  --enable-frontend=true \
-  --enable-api=true \
-  --enable-cleanup=false \
+  --enable-validating-webhooks=false \
+  --enable-leader-election=false \
   --enable-webhooks=false
 ```
 
-✅ Stateless endpoints scale horizontally
+`--enable-api` also starts the shared HTTP server, even with
+`--enable-frontend=false`. In the **authorization Deployment's** `config.yaml`,
+set `server.listenAddress: 127.0.0.1:8080` and configure `server.webhook` with
+`listenAddress: :8443`, `clientAuth: require`, the certificates and
+`disableOnMainListener: true` as in the linked example. Publish only port 8443.
+Keep `artifacts.enabled: false` on authorization replicas.
 
-### Pattern 3: Multiple Replicas - All Components (UNSAFE - NEEDS FIX)
+This does not change the main Deployment: block both SAR route prefixes
+there as well, including at the browser ingress and on direct network paths.
+Leave CRD admission (`--enable-webhooks`),
+cleanup and the controller lease with the main Deployment.
+
+Each API pod loads and watches [AuditConfigs](./audit-config.md) for its
+own requests. Give it cluster-wide `get`, `list` and `watch` on AuditConfigs,
+access to the configured sink Secrets in the controller namespace, and
+connectivity to each sink. It does not write AuditConfig status or
+reconciliation Events. Use the manager's `/readyz` on port 8082: with
+controllers disabled, the pod is not ready until its audit pipeline is
+configured or it has confirmed that auditing is disabled. Readiness is
+not a delivery receipt. Verify the sink receives events from **each** pod.
+
+Each authorization replica runs its own informers, cached spoke clients and rate
+limiters. Leader election does not divide these costs. Both authorization
+POST routes share one 1,000/s, burst-5,000 budget per source IP on a pod;
+another pod helps only if it receives traffic. Check request distribution,
+ready endpoints and hub capacity during [scale-out and cooldown](./performance.md#size-and-scale-the-authorization-pool).
+
+### Pattern 3: Multiple Replicas - All Components Without Leader Election (unsafe)
 
 ```bash
 breakglass-controller \
+  --breakglass-namespace=breakglass-system \
+  --enable-leader-election=false \
   --enable-frontend=true \
   --enable-api=true \
   --enable-cleanup=true \
@@ -200,6 +249,7 @@ breakglass-controller \
 
 ```bash
 breakglass-controller \
+  --breakglass-namespace=breakglass-system \
   --enable-frontend=true \
   --enable-api=true \
   --enable-cleanup=true \

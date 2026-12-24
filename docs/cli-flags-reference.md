@@ -40,12 +40,16 @@ breakglass-controller \
 
 ### Webhook-Only Instance
 
+This serves **CRD admission only**. For SubjectAccessReview (SAR) authorization,
+use the [authorization replica pattern](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas).
+
 ```bash
 breakglass-controller \
   --enable-frontend=false \
   --enable-api=false \
   --enable-controllers=false \
   --enable-cleanup=false \
+  --leader-elect-id=breakglass-admission \
   --enable-webhooks=true
 ```
 
@@ -458,7 +462,8 @@ When enabled:
 
 #### `--enable-webhooks`
 
-Enable webhook manager for validating webhooks
+Enable the CRD admission webhook manager. This flag does not control SAR
+authorization on either listener.
 
 | Property | Value |
 |----------|-------|
@@ -475,15 +480,11 @@ breakglass-controller --enable-webhooks=true
 breakglass-controller --enable-webhooks=false
 ```
 
-When **enabled**:
-- ValidatingWebhookConfigurations registered
-- CRD validation webhooks active
-- Webhook server runs on `--webhook-bind-address`
-
-When **disabled**:
-- No validating webhooks
-- CRD creation/updates not validated
-- Useful when deploying API-only instances
+With both `--enable-webhooks` and `--enable-validating-webhooks` enabled,
+this process serves CRD validation on `--webhook-bind-address`. Disabling
+the manager on an API replica does not remove the cluster's
+`ValidatingWebhookConfiguration`. Route admission traffic to the replicas
+that still serve it.
 
 #### `--enable-validating-webhooks`
 
@@ -496,7 +497,7 @@ Enable specific validating webhooks for breakglass CRDs
 | **Environment** | `ENABLE_VALIDATING_WEBHOOKS` |
 | **Example** | `--enable-validating-webhooks=false` |
 
-This flag controls which validating webhooks are registered:
+With the admission manager enabled, this flag registers the following validators together:
 - BreakglassSession validation
 - BreakglassEscalation validation
 - ClusterConfig validation
@@ -507,7 +508,8 @@ This flag controls which validating webhooks are registered:
 - DebugSessionTemplate validation
 - DebugPodTemplate validation
 - AuditConfig validation
-- Ephemeral container validation
+- DebugSessionClusterBinding validation
+- DebugSessionCleanupAcknowledgement validation
 
 ---
 
@@ -540,7 +542,7 @@ These flags control which components are enabled. Use them to split the controll
 
 #### `--enable-frontend`
 
-Enable the frontend API endpoints (web UI)
+Run the shared HTTP server even when the API is disabled.
 
 | Property | Value |
 |----------|-------|
@@ -553,8 +555,8 @@ Enable the frontend API endpoints (web UI)
 # Enable frontend (default)
 breakglass-controller --enable-frontend=true
 
-# Disable (for webhook-only instances)
-breakglass-controller --enable-frontend=false
+# Disable the shared HTTP server (for admission-only instances)
+breakglass-controller --enable-frontend=false --enable-api=false
 ```
 
 When **enabled**:
@@ -563,12 +565,14 @@ When **enabled**:
 - Frontend API endpoints available
 
 When **disabled**:
-- Web UI not available
-- Useful for webhook-only or background-task-only instances
+- With `--enable-api=true`, the shared server still serves frontend assets
+  and public routes. Use the dedicated SAR listener to expose authorization alone.
+- With `--enable-api=false` as well, the shared server does not run.
 
 #### `--enable-api`
 
-Enable the REST API controller
+Enable the REST API and SAR authorization webhook. Both the main SAR routes
+and the optional `server.webhook.listenAddress` listener require this flag.
 
 | Property | Value |
 |----------|-------|
@@ -581,7 +585,7 @@ Enable the REST API controller
 # Enable API (default)
 breakglass-controller --enable-api=true
 
-# Disable (for webhook-only instances)
+# Disable REST and SAR (for CRD admission-only instances)
 breakglass-controller --enable-api=false
 ```
 
@@ -591,8 +595,8 @@ When **enabled**:
 - BreakglassSession/Escalation endpoints available
 
 When **disabled**:
-- API endpoints not available
-- Useful for webhook-only instances
+- Session and escalation endpoints are not registered
+- Neither listener serves SARs, even with `--enable-webhooks=true`
 
 #### `--enable-cleanup`
 
@@ -639,10 +643,12 @@ API and authorization webhook continue to use the shared cache.
 | **Example** | `--enable-controllers=false` |
 
 When **disabled**:
-- Kubernetes reconcilers do not run
-- Cache invalidation handlers, the ClusterConfig checker, and escalation status updater do not run
+- Controllers that write resource status do not run
+- The ClusterConfig checker and escalation status updater do not run
+- With `--enable-api=true`, ClusterConfig and Secret metadata watches still invalidate cached clients for the API and authorization webhook. Registration failure stops startup. With both API and controllers disabled, these handlers do not run.
+- API replicas also watch [AuditConfigs](./audit-config.md#reload-failures) read-only. The manager's `/readyz` fails if local audit configuration is unavailable, not when auditing is intentionally disabled.
 - Shared session-selection field indexes remain registered
-- Useful for API/webhook-only split deployments
+- Multi-provider discovery, secondary OIDC proxy authorities and MailProvider reload are unavailable. Route only SAR traffic to [these replicas](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas); keep browser and REST requests on controller-enabled pods.
 
 ---
 
@@ -788,6 +794,8 @@ When **enabled** (default):
 #### `--disable-session-rate-limit`
 
 Disable per-user rate limiting on session creation (`POST /api/breakglassSessions`).
+This does not change the [authorization webhook limit](./rate-limiting.md#sar-webhook-limiter)
+of 1,000 requests/s per source IP (burst 5,000) or any outbound Kubernetes client rate.
 
 | Property | Value |
 |----------|-------|
@@ -806,16 +814,12 @@ BREAKGLASS_DISABLE_SESSION_RATE_LIMIT=true breakglass-controller
 
 > **⚠️ Warning:** Do not enable this flag in production. The per-user session creation rate limiter (10 requests/minute, burst 1) protects against session flooding. Disabling it effectively disables that strict protection by swapping in a highly permissive limiter.
 
-When **disabled**:
-- The session-creation-specific rate limiter is effectively disabled by replacing the default limiter with a permissive limiter (global per-IP and authenticated per-user middleware limiters still apply)
-- Intended for E2E tests and development environments
-- The default limiter (10 req/min, burst 1) is replaced with a permissive limiter (1000 req/s, burst 10000)
+| Flag value | Session creation per user |
+| --- | --- |
+| `false` (default) | 10 requests/minute, burst 1 |
+| `true` (testing only) | 1,000 requests/second, burst 10,000 |
 
-When **enabled** (default):
-- Per-user rate limit of 10 requests/minute with burst of 1
-- Requests over the limit receive `429 Too Many Requests`
-- Keyed on authenticated user's email identity
-
+Both settings retain the ordinary API limits. Exceeding a limit returns `429 Too Many Requests`.
 
 ---
 

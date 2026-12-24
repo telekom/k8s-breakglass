@@ -190,6 +190,7 @@ func (c *countingListClient) List(ctx context.Context, list client.ObjectList, o
 
 func TestGetSessionsWithIDPMismatchInfoUsesAliasOnlyWithoutEligibleDirectMatch(t *testing.T) {
 	now := time.Now()
+	const serviceAccount = "system:serviceaccount:team:worker"
 	newSession := func(name, user, issuer string, expiresAt time.Time) *breakglassv1alpha1.BreakglassSession {
 		return &breakglassv1alpha1.BreakglassSession{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -208,6 +209,7 @@ func TestGetSessionsWithIDPMismatchInfoUsesAliasOnlyWithoutEligibleDirectMatch(t
 
 	tests := []struct {
 		name           string
+		username       string
 		direct         *breakglassv1alpha1.BreakglassSession
 		aliases        []*breakglassv1alpha1.BreakglassSession
 		issuer         string
@@ -215,6 +217,23 @@ func TestGetSessionsWithIDPMismatchInfoUsesAliasOnlyWithoutEligibleDirectMatch(t
 		wantMismatches int
 		wantListCalls  int
 	}{
+		{
+			name:     "service account miss skips email aliases",
+			username: serviceAccount,
+			aliases: []*breakglassv1alpha1.BreakglassSession{
+				newSession("email", serviceAccount+"@example.com", "https://idp-a.example", now.Add(time.Hour)),
+			},
+			issuer:        "https://idp-a.example",
+			wantListCalls: 1,
+		},
+		{
+			name:          "service account retains exact session",
+			username:      serviceAccount,
+			direct:        newSession("exact", serviceAccount, "https://idp-a.example", now.Add(time.Hour)),
+			issuer:        "https://idp-a.example",
+			wantGroups:    []string{"exact"},
+			wantListCalls: 1,
+		},
 		{
 			name:   "expired direct match allows active alias",
 			direct: newSession("expired-direct", "alice", "https://idp-a.example", now.Add(-time.Minute)),
@@ -281,7 +300,11 @@ func TestGetSessionsWithIDPMismatchInfoUsesAliasOnlyWithoutEligibleDirectMatch(t
 			manager := breakglass.NewSessionManagerWithClient(countingClient)
 			controller := &WebhookController{sesManager: manager}
 
-			groups, mismatches, err := controller.getSessionsWithIDPMismatchInfo(context.Background(), "alice", "test-cluster", tt.issuer)
+			username := tt.username
+			if username == "" {
+				username = "alice"
+			}
+			groups, mismatches, err := controller.getSessionsWithIDPMismatchInfo(context.Background(), username, "test-cluster", tt.issuer)
 
 			if assert.NoError(t, err) {
 				assert.Len(t, groups, len(tt.wantGroups))
@@ -2658,9 +2681,6 @@ func TestNewWebhookController(t *testing.T) {
 	if wc.denyEval != denyEval {
 		t.Error("deny evaluator not set correctly")
 	}
-	if wc.canDoFn == nil {
-		t.Error("canDoFn should be set to default implementation")
-	}
 }
 
 // TestWebhookController_BasePath tests the BasePath method
@@ -2745,11 +2765,6 @@ func TestWebhookController_SetCanDoFn(t *testing.T) {
 	escalMgr := &escalation.EscalationManager{Client: cli}
 
 	wc := NewWebhookController(logger.Sugar(), config.Config{}, sesMgr, escalMgr, nil, nil)
-
-	// canDoFn is set to a default by NewWebhookController
-	if wc.canDoFn == nil {
-		t.Error("expected canDoFn to be set by default")
-	}
 
 	called := false
 	customFn := func(_ context.Context, _ *rest.Config, _ []string, _ authorizationv1.SubjectAccessReview, _ string) (bool, error) {

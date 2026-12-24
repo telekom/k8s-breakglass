@@ -478,3 +478,28 @@ func TestDenyPolicy_ValidateCreate_ValidPodSecurityRules(t *testing.T) {
 		t.Errorf("unexpected error for valid podSecurityRules: %v", err)
 	}
 }
+
+func TestDenyPolicy_MigrateNamespacedActionRule(t *testing.T) {
+	ctx := context.Background()
+	validator := &DenyPolicyCustomValidator{}
+	stored := &breakglassv1alpha1.DenyPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "imp-action-policy"},
+		Spec: breakglassv1alpha1.DenyPolicySpec{
+			ImpersonationRules: []breakglassv1alpha1.ImpersonationDenyRule{{
+				ActionVerbs: []string{"get"},
+				Namespaces:  &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"prod"}},
+			}},
+		},
+	}
+	migrated := stored.DeepCopy()
+	migrated.Spec.ImpersonationRules[0].Namespaces = nil
+	if _, err := validator.ValidateCreate(ctx, stored); err == nil || !strings.Contains(err.Error(), "spec.impersonationRules[0].namespaces") {
+		t.Errorf("expected create to reject the namespace filter, got %v", err)
+	}
+	if _, err := validator.ValidateUpdate(ctx, stored, migrated); err != nil {
+		t.Errorf("migration was rejected: %v", err)
+	}
+	if _, err := validator.ValidateUpdate(ctx, migrated, stored); err == nil {
+		t.Error("update reintroduced an identity namespace on an action rule")
+	}
+}

@@ -1,214 +1,328 @@
 # SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
-#
 # SPDX-License-Identifier: Apache-2.0
 
-# Experiment: githubnext/projections (GitHub Next, pre-1.0) extracts the
-# projections defined in .github/projections/ from the PR merge commit, writes
-# a job summary and uploads the projections as the `projections` artifact.
-# Built-in extractors and renderers only. Trust is on: go-public-api
-# type-checks the api module with the Go toolchain and helm-rendered runs
-# `helm template`, so PR code runs. That grants nothing new: the write-token
-# job runs only for same-repository PRs, whose authors can edit this workflow
-# anyway, and fork and Dependabot PRs get a read-only token, as in ci.yml. The
-# token reaches only the action's install, snapshot-commit and comment steps
-# and this workflow's preview publish and link steps, never the extractors or
-# the HTML build.
-#
-# Same-repository PRs that Dependabot neither opened nor triggered run the
-# `projections` job: it also renders light and dark PNG snapshots, commits
-# them under pull/<number>/ on the projections-snapshots branch and posts the
-# summary with those images as one sticky PR comment (edited on later runs).
-# It also builds self-contained interactive HTML pages of the commit and of
-# the change, uploads them (`projections-html` artifact), publishes them as a
-# per-PR preview at https://<owner>.github.io/<repo>/pr/<number>/ (gh-pages,
-# see .github/scripts/projections-pages.sh) and links both from the comment.
-# Only that job gets write access. Fork and Dependabot PRs run
-# `projections-summary` with a read-only token: summary and artifact only.
-#
-# projections-snapshots only grows (the action never prunes it). Deleting the
-# branch resets it; the next PR run recreates it, and older comments then lose
-# their images. projections-preview-cleanup.yml removes a closed PR's
-# pr/<number>/ from gh-pages and pull/<number>/ from projections-snapshots.
-#
-# Allowed to fail: continue-on-error keeps the workflow run green and
-# ci-gate.yml ignores this workflow's runs and the check runs whose name starts
-# with "projections (experimental". To remove the experiment, delete this file,
-# projections-preview-cleanup.yml, .github/scripts/projections-pages.sh,
-# .github/projections/ and the projections-snapshots branch, empty gh-pages,
-# and drop both exclusions from ci-gate.yml.
-name: Projections (experimental)
+name: Projections
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
-  group: projections-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: projections-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PROJECTIONS_VERSION: v0.8.0
 
 jobs:
   projections:
-    if: >-
-      ${{ github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.login != 'dependabot[bot]'
-      && github.actor != 'dependabot[bot]' }}
-    name: projections (experimental)
+    name: Projections
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 15
-    permissions:
-      contents: write # snapshots-branch: the PNGs the comment embeds
-      pull-requests: write # comment
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2 # the merge commit's parents, for compare HEAD^1..HEAD
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: api/go.mod
-          cache: false
-
-      - name: Project the merge commit
-        id: project
-        uses: githubnext/projections@6d47e79d7447e52bbd3e225f22b40502ce67c8f5 # v0.10.0
-        with:
-          # Referenced by SHA, the action would install the latest CLI release;
-          # keep this in sync with the version above.
-          version: v0.4.0
-          trust: true
-          fail-on-error: true
-          comment: true
-          snapshots: go-dependencies, code-statistics
-          # Best effort: two PRs committing at once race; the loser's comment
-          # links the snapshots artifact instead of showing the images.
-          snapshots-branch: projections-snapshots
-
-      # Self-contained interactive pages (open offline; no network, sandboxed
-      # renderers): <id>.html shows the merge commit, <id>.compare.html the PR's
-      # change against the base branch. Only projections the PR changes, or that
-      # the base lacks, get pages, which keeps each Pages preview small. No
-      # token is in this step's environment.
-      - name: Build interactive HTML pages
-        env:
-          DOCUMENTS: ${{ steps.project.outputs.directory }}/projections
-        run: |
-          set -euo pipefail
-          # ponytail: the action exposes no CLI path output; this is where its
-          # install step puts the binary. Breaks if upstream moves it.
-          cli="${RUNNER_TEMP}/projections-cli/bin/projections"
-          out="${RUNNER_TEMP}/projections-html"
-          mkdir -p "${out}"
-          for document in "${DOCUMENTS}"/*.json; do
-            # Beside each extraction: <id>.verification.json, its rules' result.
-            jq -e '.format == "projections.extraction"' "${document}" >/dev/null || continue
-            id="$(basename "${document}" .json)"
-            # The base commit's definition applies, so a PR can't redefine how
-            # its own change is shown; a projection the base lacks has no
-            # compare page.
-            comparison="${RUNNER_TEMP}/${id}.comparison.json"
-            if "${cli}" compare HEAD^1..HEAD -p "${id}" --trust --output "${comparison}" \
-              --html "${out}/${id}.compare.html"; then
-              if jq -e '.comparison.steps | length == 0' "${comparison}" >/dev/null; then
-                rm -f "${out}/${id}.compare.html"
-                echo "${id}: unchanged, no pages"
-                continue
-              fi
-            else
-              echo "::warning title=Projection ${id}::No compare page; the base commit may not define it"
-            fi
-            "${cli}" show --from "${document}" --html "${out}/${id}.html" >/dev/null
-          done
-          ls -l "${out}"
-
-      - name: Upload interactive HTML pages
-        id: html
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: projections-html
-          path: ${{ runner.temp }}/projections-html
-          if-no-files-found: warn # no projection changed
-
-      # Per-PR preview on GitHub Pages (served from gh-pages): replaces only
-      # pr/<number>/ and regenerates the root index of open previews; see the
-      # script. projections-preview-cleanup.yml removes it when the PR closes.
-      - name: Publish the HTML pages as a PR preview
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: .github/scripts/projections-pages.sh publish "${PR}" "${RUNNER_TEMP}/projections-html"
-
-      - name: Link the HTML pages from the summary and the comment
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          URL: ${{ steps.html.outputs.artifact-url }}
-        run: |
-          set -euo pipefail
-          preview="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/pr/${PR}/"
-          if [[ -n "${URL}" ]]; then
-            line="**Interactive views:** [open in the browser](${preview}), or download [projections-html](${URL}), unzip it and open \`<id>.html\` (this commit) or \`<id>.compare.html\` (the change); they work offline."
-          else
-            # The upload skips an empty folder, so there is no artifact.
-            line="**Interactive views:** none, this PR changes no projection."
-          fi
-          echo "${line}" >>"${GITHUB_STEP_SUMMARY}"
-          # The action rewrites its sticky comment on every run; append the line after it.
-          id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-            --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- projections:sticky-comment -->"))) | .id' | head -n 1)"
-          if [[ -z "${id}" ]]; then
-            echo "::warning title=Projections (experimental)::No projections comment to link the HTML pages from"
-            exit 0
-          fi
-          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --jq .body |
-            jq -Rs --arg line "${line}" '{body: (rtrimstr("\n") + "\n\n" + $line)}' |
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --input - >/dev/null
-
-      - name: Report failure without blocking
-        if: failure()
-        run: |
-          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
-          echo "::warning title=Projections (experimental)::${msg}"
-          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"
-
-  projections-summary:
-    if: >-
-      ${{ !(github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.login != 'dependabot[bot]'
-      && github.actor != 'dependabot[bot]') }}
-    name: projections (experimental, summary only)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 10
+    timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.project.outputs.artifact-id }}
+      comparison-id: ${{ steps.diffs.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+      sarif-uploaded: ${{ steps.upload-sarif-artifact.outputs.artifact-id != '' }}
     permissions:
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: api/go.mod
-          cache: false
-
-      - name: Project the merge commit
-        uses: githubnext/projections@6d47e79d7447e52bbd3e225f22b40502ce67c8f5 # v0.10.0
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            api/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v0.4.0 # keep in sync with the projections job
+          version: v4.3.1
+      - name: Extract and enforce projections
+        id: project
+        uses: githubnext/projections@49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+        with:
+          version: ${{ env.PROJECTIONS_VERSION }}
           trust: true
           fail-on-error: true
-
-      - name: Report failure without blocking
-        if: failure()
+          enforce: true
+          attest: false
+          sarif: false
+          summary: true
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 0 }}
+      - name: Compare the merge against its first parent with the base definitions
+        if: github.event_name == 'pull_request'
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
         run: |
-          msg="Projections (experimental) failed. This job is allowed to fail and does not block the merge; see the step logs."
-          echo "::warning title=Projections (experimental)::${msg}"
-          echo "${msg}" >>"${GITHUB_STEP_SUMMARY}"
+          set -euo pipefail
+          status=0
+          "$PROJECTIONS_CLI" compare --all --definition base --artifact "$ARTIFACT_DIR" \
+            --trust HEAD^1..HEAD --output "$RUNNER_TEMP/comparisons.json" || status=$?
+          if (( status != 0 )); then
+            # A base definition can still target a file the PR renamed.
+            (( status == 1 )) || exit "$status"
+            jq -e '.format == "projections.batch" and .failed > 0' "$RUNNER_TEMP/comparisons.json" >/dev/null
+            echo "::warning::Some first-parent diffs are unavailable. See the projections-diffs artifact for diagnostics."
+          fi
+          jq -r '.results[] | [.id, .status, .review.reviewable] | @tsv' "$RUNNER_TEMP/comparisons.json"
+      - name: Save native PR comparisons for the isolated renderer
+        if: github.event_name == 'pull_request'
+        id: diffs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: projections-diffs
+          path: ${{ runner.temp }}/comparisons.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+      - name: Test structural rule suites
+        if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' }}
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for rules in .github/projections/*/rules.yaml .github/projections/*/rules.yml; do
+            "${PROJECTIONS_CLI}" check -p "$(basename "$(dirname "${rules}")")" --trust --no-render
+          done
+      - name: Generate and verify canonical SARIF across all rule suites
+        id: sarif
+        if: ${{ !cancelled() && steps.project.outputs['cli-path'] != '' }}
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+          SARIF_FILE: ${{ runner.temp }}/projections.sarif
+        run: |
+          set -euo pipefail
+          status=0
+          "${PROJECTIONS_CLI}" enforce --trust --sarif "${SARIF_FILE}" || status=$?
+          if ((status != 0 && status != 1)); then
+            exit "${status}"
+          fi
+          jq -e '.version == "2.1.0" and (.runs | length > 0)' "${SARIF_FILE}" >/dev/null
+          echo "ready=true" >> "${GITHUB_OUTPUT}"
+          exit "${status}"
+      - name: Upload SARIF artifact for main report
+        id: upload-sarif-artifact
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.sarif.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: projections-sarif
+          path: ${{ runner.temp }}/projections.sarif
+          retention-days: 1
+          if-no-files-found: error
+      - &helpers
+        name: Load matching Projections artifact and PR helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: githubnext/projections
+          ref: 49be220bab785d5b307a2821fca45f578fd2c402 # v0.8.0
+          path: .projections
+          sparse-checkout: packages/integrations/github-action/src
+          persist-credentials: false
+      - name: Test Projections PR comments against the saved extraction
+        env:
+          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
+        run: node --test .github/scripts/projections-pr-comment.test.mjs
+
+  catalogue:
+    name: Render and verify all Projections
+    needs: projections
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.site.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github/scripts
+      - *helpers
+      - name: Install the verified renderer on a fresh runner
+        id: renderer
+        env:
+          INPUT_VERSION: ${{ env.PROJECTIONS_VERSION }}
+        run: node .projections/packages/integrations/github-action/src/install.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.projections.outputs.artifact-id }}
+          path: ${{ runner.temp }}/archive
+          skip-decompress: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          artifact-ids: ${{ needs.projections.outputs.comparison-id }}
+          path: ${{ runner.temp }}/diffs
+          skip-decompress: true
+      - name: Render saved documents, round-trip viewers and exercise Pages publication and cleanup
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/archive
+          COMPARISON_DIR: ${{ runner.temp }}/diffs
+          SITE_DIR: ${{ runner.temp }}/catalogue
+          PROJECTIONS_CLI: ${{ steps.renderer.outputs.cli-path }}
+          EXTRACTION_ATTEMPT: ${{ needs.projections.outputs.attempt }}
+        run: |
+          node .github/scripts/projections-site.mjs
+          node --test .github/scripts/projections-site.test.mjs
+          du -sb "$SITE_DIR"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: site
+        with:
+          name: projections-html
+          path: ${{ runner.temp }}/catalogue
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish Projections on GitHub Pages
+    needs: catalogue
+    if: >-
+      ${{ !github.event.repository.fork && !github.event.repository.private &&
+          (github.event_name == 'push' ||
+           (github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) }}
+    concurrency:
+      group: projections-pages-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/scripts/projections-pages.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.catalogue.outputs.artifact-id }}
+          path: ${{ runner.temp }}/catalogue
+      - name: Publish only a current main or same-repository PR catalogue
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.pull_request.number || 'main' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == main ]]; then
+            live="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          else
+            live="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$TARGET" --jq '
+              select(.state == "open" and .base.ref == "main" and .head.repo.full_name == .base.repo.full_name) | .head.sha')"
+          fi
+          if [[ "$live" != "$HEAD_SHA" ]]; then
+            echo "Skipping closed or superseded target"
+            exit 0
+          fi
+          .github/scripts/projections-pages.sh publish "$TARGET" "$RUNNER_TEMP/catalogue"
+      - name: Verify the deployed catalogue before linking it
+        if: steps.publish.outputs.path != ''
+        env:
+          SITE_PATH: ${{ steps.publish.outputs.path }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/catalogue"
+          URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/${SITE_PATH}/"
+          deadline=$((SECONDS + 240))
+          while ((SECONDS < deadline)); do
+            query="run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$SECONDS"
+            if curl -fsS --max-time 10 "${URL}projections.artifact.json?${query}" | cmp -s - projections.artifact.json &&
+               curl -fsS --max-time 10 "${URL}?${query}" | cmp -s - index.html; then
+              while read -r file; do
+                curl -fsSI --retry 2 --max-time 15 "${URL}${file}?${query}" >/dev/null
+              done < <(find . -type f -printf '%P\n')
+              echo "[Browse interactive Projections, PR diffs, JSON and structural results](${URL})" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::GitHub Pages has not served this catalogue yet. Use the projections-html artifact."
+          echo 'Pages deployment unconfirmed. Download `projections-html` from this run and open `index.html`.' >> "$GITHUB_STEP_SUMMARY"
+
+  report-main:
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.projections.outputs['artifact-id'] != '' }}
+    needs: projections
+    name: Projections report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: projections
+          path: ${{ runner.temp }}/projection-artifact
+      - name: Download saved SARIF
+        if: ${{ needs.projections.outputs['sarif-uploaded'] == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: projections-sarif
+          path: ${{ runner.temp }}/projection-sarif
+      - name: Validate saved Projections artifact manifest
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/projection-artifact
+          EXPECTED_RUN_ID: ${{ github.run_id }}
+          EXPECTED_SHA: ${{ github.sha }}
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          manifest="${ARTIFACT_DIR}/projections.artifact.json"
+          jq -e --arg run "${EXPECTED_RUN_ID}" --arg sha "${EXPECTED_SHA}" --arg repository "${EXPECTED_REPOSITORY}" '
+            .format == "projections.artifact" and
+            .version == 1 and
+            .trust == true and
+            .subject.kind == "push" and
+            .subject.ref == "refs/heads/main" and
+            .subject.revision == $sha and
+            (.run.id | tostring) == $run and
+            "\(.repository.owner)/\(.repository.name)" == $repository and
+            (.projections | length) > 0 and
+            any(.projections[]; .status == "extracted") and
+            all(.projections[] | select(.status == "extracted");
+              (.path | test("^projections/[A-Za-z0-9][A-Za-z0-9._-]*\\.json$")) and
+              (.sha256 | test("^[0-9a-f]{64}$")) and
+              (if (.verification | type) == "object" and (.verification | has("path")) then
+                (.verification.path | test("^verifications/[A-Za-z0-9][A-Za-z0-9._-]*\\.json$")) and
+                (.verification.sha256 | test("^[0-9a-f]{64}$"))
+              else true end))
+          ' "${manifest}" > /dev/null
+          cd "${ARTIFACT_DIR}"
+          jq -r '
+            .projections[]
+            | select(.status == "extracted")
+            | "\(.sha256)  \(.path)",
+              (if (.verification | type) == "object" and (.verification | has("path"))
+               then "\(.verification.sha256)  \(.verification.path)"
+               else empty end)
+          ' "${manifest}" | sha256sum --check -
+      - name: Attest the Projections artifact manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/projection-artifact/projections.artifact.json
+      - name: Upload projection findings
+        if: ${{ needs.projections.outputs['sarif-uploaded'] == 'true' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/projection-sarif/projections.sarif
+          category: projections

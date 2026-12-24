@@ -11,11 +11,12 @@ import (
 
 	"go.uber.org/zap"
 	authorizationv1 "k8s.io/api/authorization/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
@@ -68,7 +69,14 @@ func CanGroupsDoConstrained(
 	clustername string,
 	cc *breakglassv1alpha1.ClusterConfig,
 ) (bool, error) {
-	if rc == nil {
+	return CanGroupsDoWithClients(ctx, &cluster.WebhookClients{Config: rc}, groups, sar, clustername, cc)
+}
+
+// CanGroupsDoWithClients probes the spoke with a request-local identity on a shared client.
+func CanGroupsDoWithClients(ctx context.Context, clients *cluster.WebhookClients, groups []string,
+	sar authorizationv1.SubjectAccessReview, clustername string, cc *breakglassv1alpha1.ClusterConfig,
+) (bool, error) {
+	if clients == nil || clients.Config == nil {
 		return false, errors.New("rest config is nil")
 	}
 
@@ -76,29 +84,23 @@ func CanGroupsDoConstrained(
 	if err != nil {
 		return false, err
 	}
-
-	impCfg := clusterConstrainedImpersonation(cc)
-	capability := resolveProbeCapability(clustername, impCfg)
-	probeMode := probeModeFor(impCfg)
-
-	// Capability that is neither configured nor cached is DETECTED here, using a
-	// probe the retained legacy grant provably cannot authorize. Inferring support
-	// from the success of the functional probe below is impossible: KEP-5284 adds no
-	// headers, so a constrained and a legacy request are byte-identical on the wire,
-	// and the legacy fallback authorizes both. See detectProbeCapability.
-	if capability.Support == impersonation.SupportUnknown && probeMode.IsConstrained() {
-		capability = detectProbeCapability(ctx, rc, clustername)
+	auth := clients.Authorization
+	if auth == nil {
+		auth, err = cluster.NewAuthorizationClient(clients.Config)
+		if err != nil {
+			return false, fmt.Errorf("failed to create client: %w", err)
+		}
 	}
-	setCapabilityMetric(clustername, capability.Support)
 
-	identity := impersonation.Identity{
-		UserName: AuthCheckerUsername,
-		Groups:   groups,
+	probeMode := probeModeFor(clusterConstrainedImpersonation(cc))
+	capability, err := ResolveProbeCapability(ctx, clients, clustername, cc)
+	if err != nil {
+		return false, err
 	}
 
 	// Try the constrained path when the spoke is known or believed to support it.
 	if capability.UsesConstrained() && probeMode.IsConstrained() {
-		allowed, attemptErr := runProbe(ctx, rc, identity, probeMode, capability, ssarSpec)
+		allowed, attemptErr := runProbe(ctx, auth.RESTClient(), groups, probeMode, capability, ssarSpec)
 		switch {
 		case attemptErr == nil:
 			// Deliberately does NOT record SupportYes. Success here is not evidence
@@ -111,13 +113,14 @@ func CanGroupsDoConstrained(
 			// would work — e.g. the gate was turned off, or the RBAC was removed,
 			// since the capability record was written. Downgrade the spoke and serve
 			// the request over legacy.
-			probeCapabilities.Set(clustername, impersonation.Capability{
+			if err := publishProbeCapability(clients, clustername, cc, impersonation.Capability{
 				Support:       impersonation.SupportNo,
 				Mode:          impersonation.ModeLegacy,
 				DetectedVia:   "probe-denied",
 				ServerVersion: capability.ServerVersion,
-			})
-			setCapabilityMetric(clustername, impersonation.SupportNo)
+			}); err != nil {
+				return false, err
+			}
 			metrics.ImpersonationDowngrades.WithLabelValues(clustername, string(probeMode)).Inc()
 			zap.S().Infow(
 				"Constrained impersonation refused by spoke; falling back to legacy impersonation "+
@@ -133,14 +136,14 @@ func CanGroupsDoConstrained(
 	}
 
 	// Legacy path: the blanket impersonation breakglass has always used.
-	return runProbe(ctx, rc, identity, impersonation.ModeLegacy, capability, ssarSpec)
+	return runProbe(ctx, auth.RESTClient(), groups, impersonation.ModeLegacy, capability, ssarSpec)
 }
 
 // runProbe performs one impersonated SelfSubjectAccessReview attempt.
 func runProbe(
 	ctx context.Context,
-	rc *rest.Config,
-	identity impersonation.Identity,
+	client rest.Interface,
+	groups []string,
 	mode impersonation.Mode,
 	capability impersonation.Capability,
 	ssarSpec authorizationv1.SelfSubjectAccessReviewSpec,
@@ -152,21 +155,18 @@ func runProbe(
 		buildCapability.Support = impersonation.SupportYes
 	}
 
-	built, err := impersonation.Build(identity, mode, buildCapability)
+	built, err := impersonation.Build(impersonation.Identity{UserName: AuthCheckerUsername, Groups: groups}, mode, buildCapability)
 	if err != nil {
 		return false, fmt.Errorf("failed to build impersonation config for mode %q: %w", mode, err)
 	}
 
-	cfg := rest.CopyConfig(rc)
-	cfg.Impersonate = built.Config
-
-	client, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return false, fmt.Errorf("failed to create client: %w", err)
-	}
-
-	resp, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(
-		ctx, &authorizationv1.SelfSubjectAccessReview{Spec: ssarSpec}, metav1.CreateOptions{})
+	// Only this functional probe carries groups. Keep the UID-bearing capability
+	// probe and non-impersonated session SARs independent of these headers.
+	var resp authorizationv1.SelfSubjectAccessReview
+	err = client.Post().UseProtobufAsDefault().Resource("selfsubjectaccessreviews").
+		SetHeader(transport.ImpersonateUserHeader, built.Config.UserName).
+		SetHeader(transport.ImpersonateGroupHeader, built.Config.Groups...).
+		Body(&authorizationv1.SelfSubjectAccessReview{Spec: ssarSpec}).Do(ctx).Into(&resp)
 	if err != nil {
 		return false, err
 	}
@@ -179,28 +179,65 @@ func runProbe(
 	return resp.Status.Allowed, nil
 }
 
-// resolveProbeCapability determines the capability to use for a spoke, letting an
-// explicit ClusterConfig setting override detection.
-//
-// An explicit setting is also written into the cache via RecordConfigured, so that
-// other readers of the cache (the debug reconciler, the capability metric) see the
-// operator's assertion rather than a stale detected value.
-func resolveProbeCapability(
-	clustername string,
-	impCfg *breakglassv1alpha1.ConstrainedImpersonationConfig,
-) impersonation.Capability {
-	switch impCfg.EffectiveSupport() {
-	case breakglassv1alpha1.ConstrainedImpersonationEnabled:
-		return probeCapabilities.RecordConfigured(
-			clustername, impersonation.SupportYes, impersonation.ModeUserInfo)
-	case breakglassv1alpha1.ConstrainedImpersonationDisabled:
-		return probeCapabilities.RecordConfigured(
-			clustername, impersonation.SupportNo, impersonation.ModeLegacy)
-	case breakglassv1alpha1.ConstrainedImpersonationAuto:
-		return probeCapabilities.Get(clustername)
-	default:
-		return probeCapabilities.Get(clustername)
+// ResolveProbeCapability runs the same cold detection on SAR and controller
+// replicas. A successful ordinary impersonation cannot distinguish the modes.
+func ResolveProbeCapability(ctx context.Context, clients *cluster.WebhookClients, clustername string, cc *breakglassv1alpha1.ClusterConfig) (impersonation.Capability, error) {
+	if clients == nil || clients.Config == nil {
+		return impersonation.Capability{}, errors.New("rest config is nil")
 	}
+	capability := ProbeCapabilityFor(clustername, cc)
+	if err := publishProbeCapability(clients, clustername, cc, capability); err != nil {
+		return impersonation.Capability{}, err
+	}
+	if capability.Support != impersonation.SupportUnknown ||
+		clusterConstrainedImpersonation(cc).EffectiveProbeMode() == breakglassv1alpha1.ImpersonationModeLegacy {
+		return capability, nil
+	}
+	capability, err := detectProbeCapability(ctx, clients.Config, clustername)
+	if err != nil {
+		return impersonation.Capability{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return impersonation.Capability{}, err
+	}
+	if err := publishProbeCapability(clients, clustername, cc, capability); err != nil {
+		return impersonation.Capability{}, err
+	}
+	return capability, nil
+}
+
+func publishProbeCapability(clients *cluster.WebhookClients, clustername string, cc *breakglassv1alpha1.ClusterConfig, result impersonation.Capability) error {
+	return clients.WhileCurrent(clustername, cc, func() {
+		// Never put a cache hit back over a newer verdict or extend its TTL.
+		if result.Support != impersonation.SupportUnknown && result.DeterminedAt.IsZero() {
+			if cc != nil {
+				result.ClusterConfigUID, result.ClusterConfigGeneration = cc.UID, cc.Generation
+			}
+			probeCapabilities.Set(clustername, result)
+		}
+		setCapabilityMetric(clustername, result.Support)
+	})
+}
+
+// ProbeCapabilityFor reads the configured override or a detection for this exact
+// ClusterConfig. Client acquisition can precede the informer's eviction callback.
+func ProbeCapabilityFor(clustername string, cc *breakglassv1alpha1.ClusterConfig) impersonation.Capability {
+	switch clusterConstrainedImpersonation(cc).EffectiveSupport() {
+	case breakglassv1alpha1.ConstrainedImpersonationEnabled:
+		return impersonation.Capability{Support: impersonation.SupportYes, Mode: impersonation.ModeUserInfo, DetectedVia: "configured"}
+	case breakglassv1alpha1.ConstrainedImpersonationDisabled:
+		return impersonation.Capability{Support: impersonation.SupportNo, Mode: impersonation.ModeLegacy, DetectedVia: "configured"}
+	}
+	var uid types.UID
+	var generation int64
+	if cc != nil {
+		uid, generation = cc.UID, cc.Generation
+	}
+	cached := probeCapabilities.Get(clustername)
+	if cached.DetectedVia == "configured" || cached.ClusterConfigUID != uid || cached.ClusterConfigGeneration != generation {
+		return impersonation.Capability{}
+	}
+	return cached
 }
 
 // ForgetProbeCapability drops a spoke's cached capability record so the next

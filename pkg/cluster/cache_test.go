@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap/zaptest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestGetEnvDuration(t *testing.T) {
@@ -401,6 +402,81 @@ func TestInvalidateSecret_EvictsTrackedEntries(t *testing.T) {
 func TestIsSecretTracked_FalseForUnknownSecret(t *testing.T) {
 	provider := NewClientProvider(fake.NewClientBuilder().Build(), zaptest.NewLogger(t).Sugar())
 	assert.False(t, provider.IsSecretTracked("default", "missing"))
+}
+
+func TestWebhookDispatchDuringColdOIDCBuild(t *testing.T) {
+	t.Setenv("BREAKGLASS_DISABLE_LOOPBACK_REWRITE", "true")
+	spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/namespaces/default", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"default"}}`))
+	}))
+	defer spoke.Close()
+	warm := clusterConfig("hub", "warm")
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: warm.Spec.KubeconfigSecretRef.Name},
+		Data:       map[string][]byte{"value": mustBuildKubeconfigYAML(spoke.URL)},
+	}
+	cold := &breakglassv1alpha1.ClusterConfig{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "hub", Name: "cold"},
+		Spec: breakglassv1alpha1.ClusterConfigSpec{
+			AuthType: breakglassv1alpha1.ClusterAuthTypeOIDC,
+			OIDCAuth: &breakglassv1alpha1.OIDCAuthConfig{
+				IssuerURL: "https://issuer.example", ClientID: "cold", Server: "https://cold.example",
+				CASecretRef: &breakglassv1alpha1.SecretKeyReference{Namespace: "hub", Name: "cold-ca"},
+			},
+		},
+	}
+	reading := make(chan struct{})
+	hub := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(warm, secret, cold).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+				if key.Name == "cold-ca" {
+					close(reading)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	p := NewClientProvider(hub, zaptest.NewLogger(t).Sugar())
+	clients, err := p.GetWebhookClients(t.Context(), warm.Name)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	built := make(chan error, 1)
+	go func() {
+		_, err := p.GetRESTConfig(ctx, cold.Name)
+		built <- err
+	}()
+	defer func() {
+		cancel()
+		require.ErrorIs(t, <-built, context.Canceled)
+	}()
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold OIDC build never requested its CA")
+	}
+	result := make(chan error, 1)
+	published := false
+	go func() {
+		ns, err := clients.Core.Namespaces().Get(t.Context(), "default", metav1.GetOptions{})
+		if err == nil {
+			assert.Equal(t, "default", ns.Name)
+			err = clients.WhileCurrent(warm.Name, warm, func() { published = true })
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		require.NoError(t, err)
+		require.True(t, published)
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-result
+		t.Fatal("an already-acquired client waited for another spoke's OIDC Secret")
+	}
 }
 
 func TestTrackOIDCSecrets_TracksImplicitKeycloakSecret(t *testing.T) {

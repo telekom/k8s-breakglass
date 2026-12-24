@@ -168,8 +168,8 @@ func (s *Service) ReloadMultipleWithAvailability(ctx context.Context, configs []
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	for _, cfg := range configs {
-		if cfg != nil && cfg.Spec.Enabled && cfg.Spec.Filtering != nil && cfg.Spec.Filtering.ExcludeNamespaces != nil && len(cfg.Spec.Filtering.ExcludeNamespaces.SelectorTerms) > 0 {
-			return fmt.Errorf("audit config %q uses unsupported namespace selector exclusions; use namespace patterns", cfg.Name)
+		if cfg != nil && cfg.Spec.Enabled && cfg.Spec.Filtering != nil && cfg.Spec.Filtering.ExcludeNamespaces.HasSelectorTerms() {
+			return s.keepPreviousPipeline(configs, fmt.Errorf("audit config %q uses unsupported namespace selector exclusions; use namespace patterns", cfg.Name))
 		}
 	}
 

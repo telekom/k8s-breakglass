@@ -160,6 +160,12 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    # The Projections SHA and CLI version are also pinned as checkout refs and
+    # env values, which Dependabot does not update. Raise all of them together;
+    # see docs/projections-ci.md.
+    ignore:
+      - dependency-name: "githubnext/projections"
+      - dependency-name: "githubnext/projections/*"
     cooldown:
       default-days: 3
     schedule:

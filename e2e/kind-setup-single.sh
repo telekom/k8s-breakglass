@@ -1975,9 +1975,9 @@ fi
 # Start audit webhook receiver port-forward (for audit webhook tests)
 AUDIT_WEBHOOK_RECEIVER_PORT=8090
 log "Starting audit webhook receiver port-forward on port: $AUDIT_WEBHOOK_RECEIVER_PORT"
-start_keepalive_port_forward "$DEV_NS" "audit-webhook-receiver" ${AUDIT_WEBHOOK_RECEIVER_PORT} 80 >/dev/null 2>&1 || true
+start_keepalive_port_forward "$DEV_NS" "breakglass-audit-webhook-receiver" "$AUDIT_WEBHOOK_RECEIVER_PORT" 80 >/dev/null 2>&1 || true
 sleep 2
-if curl -s "http://localhost:${AUDIT_WEBHOOK_RECEIVER_PORT}/health" >/dev/null 2>&1; then
+if curl -fs "http://localhost:${AUDIT_WEBHOOK_RECEIVER_PORT}/health" >/dev/null 2>&1; then
   log "Audit webhook receiver ready at http://localhost:${AUDIT_WEBHOOK_RECEIVER_PORT}"
 else
   log "Warning: Audit webhook receiver not accessible on port ${AUDIT_WEBHOOK_RECEIVER_PORT} (tests may fail)"

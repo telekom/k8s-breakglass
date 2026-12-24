@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
+  "id": "authorization-flow",
+  "title": "Authorization webhook request flow",
+  "description": "Gin API and webhook routes, rate limits and calls into session, escalation, cluster, policy, impersonation, identity and audit code.",
+  "extractor": "go-request-flows",
+  "renderer": "architecture",
+  "inputs": {
+    "patterns": [
+      "./pkg/api",
+      "./pkg/webhook",
+      "./pkg/ratelimit",
+      "./pkg/impersonation",
+      "./pkg/breakglass",
+      "./pkg/breakglass/escalation",
+      "./pkg/cluster",
+      "./pkg/policy",
+      "./pkg/config",
+      "./pkg/audit"
+    ]
+  },
+  "execution": {
+    "timeoutMs": 600000,
+    "environment": ["HOME", "GOPATH", "GOCACHE", "GOMODCACHE"]
+  }
+}
