@@ -3,7 +3,7 @@
 
 # Build natively and cross-compile: running the Go toolchain under QEMU for
 # foreign targets takes long enough to exhaust CI job timeouts.
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS kubestr-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS kubestr-builder
 
 ARG TARGETARCH
 

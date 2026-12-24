@@ -1,6 +1,6 @@
 module github.com/telekom/k8s-breakglass/utils/images/storage-debug/kubestr
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/kastenhq/kubestr
 
