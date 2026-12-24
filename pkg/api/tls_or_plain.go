@@ -6,6 +6,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -29,7 +30,7 @@ var tlsOrPlainFirstByteTimeout = 10 * time.Second
 // HTTP on the same port (server.tlsAcceptPlainHTTP). srv.TLSConfig is the
 // policy that ListenAndServeTLS would use.
 func listenAndServeTLSOrPlain(srv *http.Server, cfg config.Server) error {
-	ln, err := net.Listen("tcp", cfg.ListenAddress)
+	ln, err := net.Listen("tcp", cmp.Or(cfg.ListenAddress, ":https")) // the default of ListenAndServeTLS
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -105,7 +106,7 @@ func (l *tlsOrPlainListener) acceptLoop() {
 }
 
 func (l *tlsOrPlainListener) classify(conn net.Conn) {
-	r := bufio.NewReader(conn)
+	r := bufio.NewReaderSize(conn, 16) // holds only the peeked byte; larger reads bypass it
 	if err := conn.SetReadDeadline(time.Now().Add(tlsOrPlainFirstByteTimeout)); err != nil {
 		_ = conn.Close()
 		return
@@ -140,8 +141,8 @@ func (l *tlsOrPlainListener) Accept() (net.Conn, error) {
 	}
 }
 
-// Close stops accepting; connections that are still being classified are
-// closed.
+// Close stops accepting. A connection that is still being classified is closed
+// when it sends its first byte, at the latest after tlsOrPlainFirstByteTimeout.
 func (l *tlsOrPlainListener) Close() error {
 	l.once.Do(func() { close(l.done) })
 	return l.Listener.Close()

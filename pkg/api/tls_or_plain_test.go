@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
 
 	"github.com/telekom/k8s-breakglass/pkg/config"
 )
@@ -116,6 +117,61 @@ func TestServeTLSOrPlain(t *testing.T) {
 	}
 }
 
+// Server.serve accepts plain HTTP on the HTTPS port only with the option, and
+// the option keeps the certificate reload.
+func TestServePlainHTTPNeedsOption(t *testing.T) {
+	for _, accept := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tlsAcceptPlainHTTP=%t", accept), func(t *testing.T) {
+			ca := newTestCA(t, "server-ca")
+			certFile, keyFile := ca.serverCertFiles(t)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			addr := ln.Addr().String()
+			require.NoError(t, ln.Close())
+			cfg := config.Server{ListenAddress: addr, TLSCertFile: certFile, TLSKeyFile: keyFile, TLSAcceptPlainHTTP: accept}
+			srv := newHTTPServer(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, "%s tls=%t", r.Proto, r.TLS != nil)
+			}))
+			served := make(chan error, 1)
+			go func() { served <- (&Server{log: zaptest.NewLogger(t)}).serve(srv, cfg, "main") }()
+			t.Cleanup(func() {
+				_ = srv.Close()
+				assert.NoError(t, <-served)
+			})
+			require.Eventually(t, func() bool {
+				conn, err := net.Dial("tcp", addr)
+				if err == nil {
+					_ = conn.Close()
+				}
+				return err == nil
+			}, 5*time.Second, 10*time.Millisecond)
+
+			assert.Equal(t, "HTTP/2.0 tls=true", get(t, tlsClient(ca, true), "https://"+addr+"/"))
+			plain := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+			if !accept {
+				resp, err := plain.Get("http://" + addr + "/")
+				require.NoError(t, err)
+				_ = resp.Body.Close()
+				assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+				return
+			}
+			assert.Equal(t, "HTTP/1.1 tls=false", get(t, plain, "http://"+addr+"/"))
+
+			newCA := newTestCA(t, "new-server-ca")
+			newCertFile, newKeyFile := newCA.serverCertFiles(t)
+			require.NoError(t, os.Rename(newKeyFile, keyFile))
+			require.NoError(t, os.Rename(newCertFile, certFile))
+			require.Eventually(t, func() bool {
+				resp, err := tlsClient(newCA, true).Get("https://" + addr + "/")
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+				return err == nil
+			}, 30*time.Second, 200*time.Millisecond, "the listener serves the rotated certificate")
+		})
+	}
+}
+
 // A TLS client still verifies the server: the listener does not weaken TLS.
 func TestServeTLSOrPlainKeepsServerCertificate(t *testing.T) {
 	addr, _, _, _ := startTLSOrPlain(t, false)
@@ -131,14 +187,16 @@ func TestServeTLSOrPlainKeepsServerCertificate(t *testing.T) {
 // does not block other connections.
 func TestServeTLSOrPlainSilentConnection(t *testing.T) {
 	old := tlsOrPlainFirstByteTimeout
-	tlsOrPlainFirstByteTimeout = 200 * time.Millisecond
+	tlsOrPlainFirstByteTimeout = 2 * time.Second
 	t.Cleanup(func() { tlsOrPlainFirstByteTimeout = old })
 	addr, ca, _, _ := startTLSOrPlain(t, false)
 
 	silent, err := net.Dial("tcp", addr)
 	require.NoError(t, err)
 	defer func() { _ = silent.Close() }()
+	start := time.Now()
 	assert.Equal(t, "HTTP/1.1 tls=true", get(t, tlsClient(ca, false), "https://"+addr+"/"))
+	assert.Less(t, time.Since(start), tlsOrPlainFirstByteTimeout/2, "the silent connection does not block others")
 
 	require.NoError(t, silent.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, err = silent.Read(make([]byte, 1))
