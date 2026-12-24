@@ -30,7 +30,7 @@ type Action struct {
 	Session     string
 	// NamespaceLabels contains labels of the namespace for label selector matching.
 	// If nil, DenyPolicy SelectorTerms cannot be evaluated and will be skipped.
-	// Callers that must fail closed can use RequiresNamespaceLabels before matching.
+	// Use MatchWithNamespaceLabels to fetch required labels during evaluation.
 	NamespaceLabels map[string]string
 	// Pod is populated for exec/attach/portforward requests to enable security evaluation.
 	// If nil and podSecurityRules are configured, behavior depends on failMode.
@@ -133,6 +133,12 @@ func (e *Evaluator) Match(ctx context.Context, act Action) (bool, string, error)
 // It evaluates policies by precedence and returns on the first denial.
 // Warning results are collected until a denial short-circuits policy evaluation.
 func (e *Evaluator) MatchWithDetails(ctx context.Context, act Action) (denied bool, policyName string, podSecResult *PodSecurityResult, err error) {
+	return e.MatchWithNamespaceLabels(ctx, act, nil)
+}
+
+// MatchWithNamespaceLabels loads missing labels only when a rule in the
+// evaluated policy list needs them. A lookup error aborts the evaluation.
+func (e *Evaluator) MatchWithNamespaceLabels(ctx context.Context, act Action, load func() (map[string]string, error)) (denied bool, policyName string, podSecResult *PodSecurityResult, err error) {
 	policies, err := e.listPolicies(ctx)
 	if err != nil {
 		return false, "", nil, err
@@ -148,6 +154,15 @@ func (e *Evaluator) MatchWithDetails(ctx context.Context, act Action) (denied bo
 		}
 		// Check resource/verb rules first
 		for _, r := range pol.Spec.Rules {
+			if load != nil && act.Namespace != "" && act.NamespaceLabels == nil && ruleRequiresNamespaceLabels(r, act) {
+				act.NamespaceLabels, err = load()
+				if err != nil {
+					return false, "", nil, fmt.Errorf("load namespace labels for policy %s: %w", pol.Name, err)
+				}
+				if act.NamespaceLabels == nil {
+					act.NamespaceLabels = map[string]string{}
+				}
+			}
 			if ruleMatches(r, act) {
 				metrics.PodSecurityDenied.WithLabelValues(act.ClusterID, pol.Name).Inc()
 				return true, pol.Name, nil, nil

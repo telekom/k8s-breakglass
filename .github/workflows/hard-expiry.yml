@@ -19,6 +19,7 @@ on:
       - "go.mod"
       - "go.sum"
       - "pkg/**"
+      - "internal/**"
       - "utils/config/**"
       - "versions.env"
       - ".github/scripts/ci-e2e-diagnostics.sh"

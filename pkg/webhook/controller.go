@@ -19,7 +19,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -30,6 +29,7 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
 	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
+	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/policy"
 	"github.com/telekom/k8s-breakglass/pkg/ratelimit"
@@ -42,7 +42,12 @@ import (
 // will be provided as the `search` query parameter to pre-populate the cluster filter in the UI.
 const denyReasonMessage = "Access denied. To request temporary access via Breakglass, visit %s?search=%s and open a new request. Include the reason for access, the target cluster, and the requested group(s). If you need help, contact your platform admins."
 
-const maxSARBodySize = 1 << 20 // 1 MiB
+const (
+	maxSARBodySize      = 1 << 20 // 1 MiB
+	maxInFlightSARs     = 64
+	dedicatedSARReserve = 8
+	mainSARListenerFlag = "breakglass.mainSARListener"
+)
 
 const auditNamespaceLabelLookupTimeout = 500 * time.Millisecond
 
@@ -299,20 +304,29 @@ type approverResolverConfig struct {
 	hasKeycloak                           bool
 }
 
+func approverResolverKey(idp *config.IdentityProviderConfig) approverResolverConfig {
+	key := approverResolverConfig{name: idp.Name, issuer: idp.Issuer, authority: idp.Authority, providerType: idp.Type, hasKeycloak: idp.Keycloak != nil}
+	if idp.Keycloak != nil {
+		key.keycloak = *idp.Keycloak
+	}
+	return key
+}
+
 type cachedApproverResolver struct {
-	config   approverResolverConfig
-	resolver breakglass.GroupMemberResolver
+	config      approverResolverConfig
+	resolver    breakglass.GroupMemberResolver
+	validations uint64
 }
 
 type WebhookController struct {
 	approverResolverMu sync.Mutex
-	approverResolvers  map[string]cachedApproverResolver
+	approverResolvers  map[string]*cachedApproverResolver
 
 	log                     *zap.SugaredLogger
 	config                  config.Config
 	sesManager              *breakglass.SessionManager
 	escalManager            *escalation.EscalationManager
-	canDoFn                 breakglass.CanGroupsDoFunction
+	canDoFn                 breakglass.CanGroupsDoFunction // optional override for tests
 	ccProvider              *cluster.ClientProvider
 	denyEval                *policy.Evaluator
 	podFetchFn              PodFetchFunction                                                      // optional override for testing
@@ -333,6 +347,8 @@ type WebhookController struct {
 	// tests).
 	attachedEmit    func(context.Context, *audit.Event) audit.EmitResult
 	rateLimiter     *ratelimit.IPRateLimiter // per-IP rate limiter for SAR requests
+	sarSlots        sarSlots                 // shared by both listeners, aliases and all client IPs
+	largeSARUploads atomic.Int32             // bodies above smallSARBodySize being read
 	activityTracker *ActivityTracker         // optional buffered session activity tracker (#314)
 }
 
@@ -827,32 +843,51 @@ func (wc *WebhookController) resolveApproverProvider(ctx context.Context, provid
 	if provider == "" || wc.escalManager == nil || wc.escalManager.Client == nil {
 		return nil, fmt.Errorf("approver identity provider lookup unavailable")
 	}
-	// Serialize fresh configuration reads with publication so a slower old read
-	// cannot overwrite a resolver constructed from newer credentials. Members is
-	// called by the caller after this lock is released.
-	wc.approverResolverMu.Lock()
-	defer wc.approverResolverMu.Unlock()
 	log := wc.log
 	if log == nil {
 		log = zap.NewNop().Sugar()
 	}
-	idp, err := config.NewIdentityProviderLoader(wc.escalManager.Client).WithLogger(log).LoadIdentityProviderByName(ctx, provider)
+	loader := config.NewIdentityProviderLoader(wc.escalManager.Client).WithLogger(log)
+	var idp *config.IdentityProviderConfig
+	var err error
+	var validations uint64
+	wc.approverResolverMu.Lock()
+	cached := wc.approverResolvers[provider]
+	if cached != nil {
+		validations = cached.validations
+		wc.approverResolverMu.Unlock()
+		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
+		unchanged := err == nil && approverResolverKey(idp) == cached.config
+		wc.approverResolverMu.Lock()
+		if unchanged && wc.approverResolvers[provider] == cached {
+			cached.validations++
+			wc.approverResolverMu.Unlock()
+			return cached.resolver, nil
+		}
+	}
+	defer wc.approverResolverMu.Unlock()
+	// A rollback can leave the cached pointer unchanged. Never publish a
+	// different configuration based solely on an unlocked read.
+	if err == nil {
+		idp, err = loader.LoadIdentityProviderByName(ctx, provider)
+	}
 	if err != nil {
-		delete(wc.approverResolvers, provider)
+		// An overlapping success can revalidate the same resolver pointer.
+		if cached != nil && wc.approverResolvers[provider] == cached && cached.validations == validations {
+			delete(wc.approverResolvers, provider)
+		}
 		return nil, fmt.Errorf("load approver identity provider %q: %w", provider, err)
 	}
-	key := approverResolverConfig{name: idp.Name, issuer: idp.Issuer, authority: idp.Authority, providerType: idp.Type, hasKeycloak: idp.Keycloak != nil}
-	if idp.Keycloak != nil {
-		key.keycloak = *idp.Keycloak
-	}
+	key := approverResolverKey(idp)
 	if cached, ok := wc.approverResolvers[provider]; ok && cached.config == key {
+		cached.validations++
 		return cached.resolver, nil
 	}
 	resolver := escalation.SetupResolver(idp, log)
 	if wc.approverResolvers == nil {
-		wc.approverResolvers = make(map[string]cachedApproverResolver)
+		wc.approverResolvers = make(map[string]*cachedApproverResolver)
 	}
-	wc.approverResolvers[provider] = cachedApproverResolver{config: key, resolver: resolver}
+	wc.approverResolvers[provider] = &cachedApproverResolver{config: key, resolver: resolver}
 	return resolver, nil
 }
 
@@ -871,9 +906,12 @@ func (*WebhookController) BasePath() string {
 	return "breakglass/webhook"
 }
 
+// AuthorizePath is the Gin route template, not a URL prefix.
+const AuthorizePath = "/authorize/:cluster_name"
+
 func (wc *WebhookController) Register(rg *gin.RouterGroup) error {
 	wc.log.With("path", "breakglass/webhook").Info("Registering webhook controller routes")
-	rg.POST("/authorize/:cluster_name", wc.handleAuthorize)
+	rg.POST(AuthorizePath, wc.handleAuthorize)
 	wc.log.Debug("Webhook controller routes registered successfully")
 	return nil
 }
@@ -943,12 +981,33 @@ func (b *WebhookController) Handlers() []gin.HandlerFunc {
 	return []gin.HandlerFunc{}
 }
 
+// ReserveDedicatedSARCapacity caps only the main listener when both serve SARs.
+func ReserveDedicatedSARCapacity() gin.HandlerFunc {
+	return func(c *gin.Context) { c.Set(mainSARListenerFlag, true) }
+}
+
+func rejectBusySAR(c *gin.Context, bodyUnread bool) {
+	c.Abort()
+	// Don't let net/http wait for a slow HTTP/1 upload before sending the 429.
+	if bodyUnread && c.Request.ProtoMajor == 1 {
+		c.Header("Connection", "close")
+	}
+	apiresponses.RespondTooManyRequests(c, "Too many concurrent SubjectAccessReviews, please try again later")
+}
+
 func (wc *WebhookController) handleAuthorize(c *gin.Context) {
 	// Phase 1: Parse & validate SAR request
 	s, ok := wc.parseSARRequest(c)
 	if !ok {
 		return
 	}
+
+	release, ok := wc.sarSlots.acquire(s.clusterName, c.GetBool(mainSARListenerFlag))
+	if !ok {
+		rejectBusySAR(c, false)
+		return
+	}
+	defer release()
 
 	// Phase 2: Resolve cluster configuration
 	if !wc.resolveClusterConfig(c, s) {
@@ -1110,7 +1169,7 @@ func (wc *WebhookController) isClusterConfigStillActive(ctx context.Context, con
 // emitAccessDecisionAudit emits an audit event for SAR authorization decisions.
 // This captures both allowed and denied access attempts for audit trail purposes.
 func (wc *WebhookController) emitAccessDecisionAudit(ctx context.Context, username string, groups []string, cluster string, sar *authorizationv1.SubjectAccessReview, allowed bool, source, reason string) {
-	if wc.auditService == nil {
+	if wc.auditService == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 	target, _, _, _ := wc.auditTargetFromSAR(ctx, cluster, sar)
@@ -1118,7 +1177,7 @@ func (wc *WebhookController) emitAccessDecisionAudit(ctx context.Context, userna
 }
 
 func (wc *WebhookController) emitAccessDecisionAuditWithTarget(ctx context.Context, username string, groups []string, sar *authorizationv1.SubjectAccessReview, target audit.Target, allowed bool, source, reason string) {
-	if wc.auditService == nil {
+	if wc.auditService == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 
@@ -1296,7 +1355,7 @@ type attachedAuditItem struct {
 
 // emitPolicyDenialAudit emits an audit event when a DenyPolicy blocks access.
 func (wc *WebhookController) emitPolicyDenialAudit(ctx context.Context, username string, groups []string, cluster string, sar *authorizationv1.SubjectAccessReview, policyName, scope string) {
-	if wc.auditService == nil {
+	if wc.auditService == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 
@@ -1324,7 +1383,7 @@ func (wc *WebhookController) emitPolicyDenialAudit(ctx context.Context, username
 
 // emitPodSecurityAudit emits an audit event for pod security evaluation results.
 func (wc *WebhookController) emitPodSecurityAudit(ctx context.Context, username string, groups []string, cluster string, sar *authorizationv1.SubjectAccessReview, policyName string, result *policy.PodSecurityResult) {
-	if wc.auditService == nil || result == nil {
+	if wc.auditService == nil || result == nil || !wc.auditService.IsConfigured() {
 		return
 	}
 
@@ -1449,7 +1508,6 @@ func NewWebhookController(log *zap.SugaredLogger,
 		config:       cfg,
 		sesManager:   sesManager,
 		escalManager: escalManager,
-		canDoFn:      breakglass.CanGroupsDo,
 		ccProvider:   ccProvider,
 		denyEval:     denyEval,
 		// Per-IP rate limiter for SAR requests: 1000 req/s per IP, burst of 5000
@@ -1534,7 +1592,7 @@ func (wc *WebhookController) getSessionsWithIDPMismatchInfo(ctx context.Context,
 	}
 	now := time.Now()
 	out, idpMismatches := filterSessionsForAuthorization(all, issuer, now)
-	if len(out) == 0 && username != "" && !strings.ContainsRune(username, '@') {
+	if len(out) == 0 && canUseEmailAlias(username) {
 		clusterSessions, listErr := wc.sesManager.GetClusterBreakglassSessions(ctx, clustername)
 		if listErr != nil {
 			return nil, nil, listErr
@@ -1554,8 +1612,12 @@ func (wc *WebhookController) getSessionsWithIDPMismatchInfo(ctx context.Context,
 	return out, idpMismatches, nil
 }
 
+func canUseEmailAlias(username string) bool {
+	return username != "" && !strings.ContainsRune(username, '@') && !impersonation.IsServiceAccountUsername(username)
+}
+
 func sessionUserAliasMatches(username, sessionUser string) bool {
-	if username == "" || strings.ContainsRune(username, '@') || strings.Count(sessionUser, "@") != 1 {
+	if !canUseEmailAlias(username) || strings.Count(sessionUser, "@") != 1 {
 		return false
 	}
 	at := strings.LastIndexByte(sessionUser, '@')
@@ -1663,11 +1725,21 @@ func dedupeStrings(in []string) []string {
 // the request path uses authorizeViaSessionsWithCandidates so every independent
 // winner can be revalidated by the final live fence.
 func (wc *WebhookController) authorizeViaSessions(ctx context.Context, rc *rest.Config, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string) {
-	allowed, group, name, impersonated, _ := wc.authorizeViaSessionsWithCandidates(ctx, rc, sessions, incoming, clusterName, reqLog...)
+	if rc == nil {
+		return false, "", "", ""
+	}
+	authClient, err := cluster.NewAuthorizationClient(rc)
+	if err != nil {
+		if wc.log != nil {
+			wc.log.With("error", err).Error("failed creating clientset for session SAR")
+		}
+		return false, "", "", ""
+	}
+	allowed, group, name, impersonated, _ := wc.authorizeViaSessionsWithCandidates(ctx, &cluster.WebhookClients{Authorization: authClient}, nil, sessions, incoming, clusterName, reqLog...)
 	return allowed, group, name, impersonated
 }
 
-func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Context, rc *rest.Config, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string, []sessionAuthorizationCandidate) {
+func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Context, clients *cluster.WebhookClients, expected *breakglassv1alpha1.ClusterConfig, sessions []breakglassv1alpha1.BreakglassSession, incoming authorizationv1.SubjectAccessReview, clusterName string, reqLog ...*zap.SugaredLogger) (bool, string, string, string, []sessionAuthorizationCandidate) {
 	// Resolve logger once to avoid repeated if/else chains.
 	log := wc.log
 	if len(reqLog) > 0 && reqLog[0] != nil {
@@ -1676,14 +1748,6 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 	if len(sessions) == 0 || (incoming.Spec.ResourceAttributes == nil && incoming.Spec.NonResourceAttributes == nil) {
 		return false, "", "", "", nil
 	}
-	clientset, err := kubernetes.NewForConfig(rc)
-	if err != nil {
-		if log != nil {
-			log.With("error", err).Error("failed creating clientset for session SAR")
-		}
-		return false, "", "", "", nil
-	}
-	sarClient := clientset.AuthorizationV1().SubjectAccessReviews()
 	var firstGroup, firstName, firstImpersonated string
 	var candidates []sessionAuthorizationCandidate
 	for _, s := range sessions {
@@ -1796,7 +1860,13 @@ func (wc *WebhookController) authorizeViaSessionsWithCandidates(ctx context.Cont
 			if log != nil {
 				log.Debugw("Creating SubjectAccessReview for session impersonation", "group", system.RedactGroupName(g), "session", s.Name)
 			}
-			resp, err := sarClient.Create(ctx, sar, metav1.CreateOptions{})
+			resp, err := cluster.DoWebhookRequest(ctx, clusterName, clients, func(current *cluster.WebhookClients) (*authorizationv1.SubjectAccessReview, error) {
+				if err := current.WhileCurrent(clusterName, expected, nil); err != nil {
+					return nil, err
+				}
+				clients = current
+				return current.Authorization.SubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
+			})
 			if err != nil {
 				if log != nil {
 					log.With("error", err, "group", system.RedactGroupName(g)).Warn("session SAR error")
@@ -1888,11 +1958,13 @@ func (wc *WebhookController) fetchPodFromCluster(ctx context.Context, clusterNam
 	if wc.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
 	}
-	clientset, err := wc.ccProvider.GetClientset(ctx, clusterName)
+	clients, err := wc.ccProvider.GetWebhookClients(ctx, clusterName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	pod, err := cluster.DoWebhookRequest(ctx, clusterName, clients, func(current *cluster.WebhookClients) (*corev1.Pod, error) {
+		return current.Core.Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pod %s/%s from cluster %s: %w", namespace, name, clusterName, err)
 	}
@@ -1900,7 +1972,7 @@ func (wc *WebhookController) fetchPodFromCluster(ctx context.Context, clusterNam
 }
 
 // fetchNamespaceLabels retrieves namespace labels from the target cluster for DenyPolicy evaluation.
-// Returns nil if namespace cannot be fetched (DenyPolicy SelectorTerms will be skipped).
+// A failed lookup must not be treated as an empty label set.
 func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterName, namespace string) (map[string]string, error) {
 	// Use injected function if available (for testing)
 	if wc.namespaceLabelsFetchFn != nil {
@@ -1910,11 +1982,13 @@ func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterNa
 	if wc.ccProvider == nil {
 		return nil, fmt.Errorf("cluster client provider not configured")
 	}
-	clientset, err := wc.ccProvider.GetClientset(ctx, clusterName)
+	clients, err := wc.ccProvider.GetWebhookClients(ctx, clusterName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get clientset for cluster %s: %w", clusterName, err)
 	}
-	ns, err := clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	ns, err := cluster.DoWebhookRequest(ctx, clusterName, clients, func(current *cluster.WebhookClients) (*corev1.Namespace, error) {
+		return current.Core.Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get namespace %s from cluster %s: %w", namespace, clusterName, err)
 	}

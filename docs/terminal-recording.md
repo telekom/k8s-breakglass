@@ -50,9 +50,13 @@ invalidates any stream still bound to the previous one. Any write to a bound
 input changes its resourceVersion, including metadata-only updates such as
 labels or annotations added by GitOps tooling or secret operators, and
 therefore also aborts active recorded streams. Avoid unnecessary writes to
-these objects while recorded sessions run. ClusterConfigs without a credential
-Secret (for example in-cluster or exec plugin credentials) are never ready for
-terminal recording.
+these objects while recorded sessions run. The one exception is a
+refresh-token Secret with `rotatedRefreshTokenKey`: that input is identified by
+its UID and every data key except the rotated key, so the controller persisting
+a replacement one-use token does not abort recordings, while a changed seed,
+client secret or CA, a Secret replacement or any other external write still
+does. ClusterConfigs without a credential Secret (for example in-cluster or
+exec plugin credentials) are never ready for terminal recording.
 
 Without an artifact backend the template fails closed: sessions whose template
 requires recording are marked `Failed` with "terminal-byte transport is not

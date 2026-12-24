@@ -311,5 +311,5 @@ type DebugSessionArtifactList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugSessionArtifact{}, &DebugSessionArtifactList{})
+	objects = append(objects, &DebugSessionArtifact{}, &DebugSessionArtifactList{})
 }

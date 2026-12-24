@@ -357,6 +357,47 @@ cannot be listed/evaluated, or namespace labels required for a selector-based
 namespace rule cannot be loaded, the authorization request is denied instead of
 falling through to RBAC or breakglass session authorization.
 
+For `impersonationRules`, `namespaces` matches only the impersonated
+ServiceAccount's namespace, never the target resource's namespace. The
+pattern `"*"` also matches users, groups and other identities without a
+namespace. Set `identityResources: ["serviceaccounts"]` to limit it. The
+DenyPolicy CRD rejects new combinations of `actionVerbs` and non-empty
+`namespaces` (`patterns` or `selectorTerms`) even with the validating
+webhook disabled. The webhook enforces the same rule on create and update.
+An empty filter is allowed. Updating the CRD does not rewrite stored rules.
+For a stored mixed rule, the authorization webhook denies actions matching
+its scope, mode, verb, resource and API group without reading namespace
+labels. Other actions and identity checks are unaffected by this rule.
+The webhook logs the policy
+name and zero-based rule path (for example, `spec.impersonationRules[1]`
+for the second rule). The caller receives a generic fail-closed denial.
+
+Hubs before Kubernetes 1.30 do not ratchet CRD validation by default: they also
+reject later updates to a stored policy that still has such a rule.
+
+Before upgrading, list the rules that need migration:
+
+```bash
+kubectl get denypolicies -o json | jq -r '.items[] | .metadata.name as $n
+  | (.spec.impersonationRules // []) | to_entries[]
+  | select((.value.actionVerbs // [] | length) > 0
+      and (((.value.namespaces.patterns // []) + (.value.namespaces.selectorTerms // [])) | length) > 0)
+  | "\($n): spec.impersonationRules[\(.key)]"'
+```
+
+Remove `namespaces` from them to retain the action denial. Apply
+the updated DenyPolicy CRD before rolling out the controller. Only add
+a separate `serviceaccounts` identity rule with `namespaces` if you also want
+to deny those identities. The two rules deny independently, not as an
+intersection.
+
+The webhook reads the identity namespace's labels
+only after scope, mode and identity match and no namespace name pattern
+already denies the request. It shares one live lookup across impersonation,
+resource and session rules for this SAR. A missing namespace or failed
+required lookup denies impersonation; a successful read of an unlabeled
+namespace still evaluates `DoesNotExist`.
+
 ### Collection requests
 
 Collection requests are evaluated conservatively because a SubjectAccessReview

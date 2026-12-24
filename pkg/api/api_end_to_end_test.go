@@ -1,17 +1,22 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -77,6 +82,11 @@ type apiEndToEndEnv struct {
 }
 
 func setupAPIEndToEndEnv(t *testing.T) *apiEndToEndEnv {
+	t.Helper()
+	return setupAPIEndToEndEnvWithWebhook(t, config.ServerWebhook{})
+}
+
+func setupAPIEndToEndEnvWithWebhook(t *testing.T, listener config.ServerWebhook) *apiEndToEndEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -177,6 +187,7 @@ func setupAPIEndToEndEnv(t *testing.T) *apiEndToEndEnv {
 	provider := cluster.NewClientProvider(cli, logger.Sugar())
 
 	cfg := config.Config{Frontend: config.Frontend{BaseURL: "https://breakglass.example"}}
+	cfg.Server.Webhook = listener
 	auth := NewAuth(logger.Sugar(), cfg)
 
 	middleware := testIdentityMiddleware()
@@ -353,6 +364,160 @@ func TestEndToEndSessionFlowAuthorizesSAR(t *testing.T) {
 	resp := env.invokeSAR(t)
 	require.True(t, resp.Status.Allowed, "expected SAR to be allowed after approved session")
 	require.GreaterOrEqual(t, env.sarRequests, 1, "session SAR should have contacted the target cluster")
+}
+
+type stalledSARBody struct {
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (b stalledSARBody) Read([]byte) (int, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return 0, io.EOF
+}
+
+func TestAuthorizationInFlightLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		listener config.ServerWebhook
+	}{
+		{"main only", config.ServerWebhook{}},
+		{"dedicated only", config.ServerWebhook{ListenAddress: ":8443", DisableOnMainListener: true}},
+		{"dual", config.ServerWebhook{ListenAddress: ":8443"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAuthorizationInFlightLimit(t, tc.listener)
+		})
+	}
+}
+
+func testAuthorizationInFlightLimit(t *testing.T, listener config.ServerWebhook) {
+	const (
+		perCluster   = 32
+		largeUploads = 8
+		smallBody    = 16 << 10
+		source       = "192.0.2.1:443"
+		valid        = `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"user":"requester@example.com","resourceAttributes":{"verb":"get","resource":"namespaces"}}}`
+	)
+	env := setupAPIEndToEndEnvWithWebhook(t, listener)
+	t.Cleanup(env.Close)
+	t.Cleanup(env.server.Close)
+	var listeners []http.Handler
+	if !listener.DisableOnMainListener {
+		listeners = append(listeners, env.handler)
+	}
+	if listener.Enabled() {
+		listeners = append(listeners, env.server.webhookServer.Handler)
+	}
+	path := fmt.Sprintf(sarPathTemplate, env.clusterName)
+	legacy := strings.TrimPrefix(path, "/api")
+	post := func(h http.Handler, route string, body io.Reader) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, route, body)
+		req.RemoteAddr = source
+		req.Host = "localhost:8443"
+		req.Header.Set("X-Forwarded-Port", "8443")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	entered := make(chan struct{}, 128)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	unblock := sync.OnceFunc(func() { close(release); wg.Wait() })
+	defer unblock()
+	env.webhookController.SetCanDoFn(func(_ context.Context, _ *rest.Config, _ []string, sar authorizationv1.SubjectAccessReview, _ string) (bool, error) {
+		if sar.Spec.User == "panic@example.com" {
+			panic("authorization failed")
+		}
+		entered <- struct{}{}
+		<-release
+		return true, nil
+	})
+	waitForEntries := func(count int) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for range count {
+			select {
+			case <-entered:
+			case <-timeout:
+				t.Fatal("expected the request to be admitted")
+			}
+		}
+	}
+	// Either error leaking a slot would keep the last request below from entering.
+	require.Equal(t, http.StatusUnprocessableEntity, post(listeners[0], path, strings.NewReader("{")).Code)
+	require.Equal(t, http.StatusInternalServerError, post(listeners[0], legacy, strings.NewReader(strings.Replace(valid, "requester", "panic", 1))).Code)
+
+	// Unlike a recorder, net/http enforces the read deadline and can wait for an unread body.
+	server := httptest.NewServer(listeners[0])
+	t.Cleanup(server.Close)
+	upload := func(contentLength int, body string) *bufio.Reader {
+		conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 5*time.Second)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		require.NoError(t, conn.SetDeadline(time.Now().Add(20*time.Second)))
+		_, err = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n%s", path, contentLength, body)
+		require.NoError(t, err)
+		return bufio.NewReader(conn)
+	}
+	status := func(conn *bufio.Reader) int {
+		resp, err := http.ReadResponse(conn, nil)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode
+	}
+	admitted := upload(len(valid), valid)
+	waitForEntries(1)
+
+	// Stalled uploads, more than there are slots, must not block authorization.
+	for range 80 {
+		wg.Go(func() {
+			post(listeners[0], path, io.MultiReader(strings.NewReader("{"), stalledSARBody{entered, release}))
+		})
+	}
+	waitForEntries(80)
+	stalled := upload(100, "{")
+
+	large := strings.Repeat(" ", smallBody+1)
+	for range largeUploads {
+		wg.Go(func() {
+			post(listeners[0], path, io.MultiReader(strings.NewReader(large), stalledSARBody{entered, release}))
+		})
+	}
+	waitForEntries(largeUploads)
+	require.Equal(t, http.StatusTooManyRequests, status(upload(1<<20, large)), "large uploads are bounded")
+
+	for i := range perCluster - 1 {
+		wg.Go(func() {
+			w := post(listeners[i%len(listeners)], []string{path, legacy}[i%2], strings.NewReader(valid))
+			assert.Equal(t, http.StatusOK, w.Code)
+		})
+	}
+	waitForEntries(perCluster - 1)
+	for _, h := range listeners {
+		for _, route := range []string{path, legacy} {
+			w := post(h, route, strings.NewReader(valid))
+			require.Equal(t, http.StatusTooManyRequests, w.Code)
+			require.Contains(t, w.Body.String(), "TOO_MANY_REQUESTS")
+			require.Empty(t, w.Header().Get("Connection"), "keep the API server's connection")
+		}
+		other := post(h, fmt.Sprintf(sarPathTemplate, "other-cluster"), strings.NewReader(valid))
+		require.NotEqual(t, http.StatusTooManyRequests, other.Code, "one busy cluster must not block others")
+	}
+
+	// The read deadline ends the stalled upload, but not a request already being authorized.
+	require.Equal(t, http.StatusUnprocessableEntity, status(stalled))
+	unblock()
+	require.Equal(t, http.StatusOK, status(admitted))
+	for _, h := range listeners {
+		w := post(h, legacy, strings.NewReader(valid))
+		require.Equal(t, http.StatusOK, w.Code)
+		var review authorizationv1.SubjectAccessReview
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &review))
+		require.True(t, review.Status.Allowed, "reason: %s", review.Status.Reason)
+	}
 }
 
 func TestEndToEndSARDeniedWithoutSession(t *testing.T) {

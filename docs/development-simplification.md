@@ -88,7 +88,10 @@ the dedicated manager, external leadership gate, empty-Secret bootstrap,
 service SANs, CA identity, no-restart policy and the existing readiness channel.
 It does not enable the library's leader-only mounted-pair readiness mode:
 `Ensure` still checks PEM presence, as characterized before migration.
-`TestLibraryCertificateBootstrapEnvtest` exercises the real library path,
+The rotator creates its own namespace cache, independent of the manager's
+cache options. We pin [the upstream Secret name filter](https://github.com/open-policy-agent/cert-controller/commit/0299371ec71515b40427f82fe7410c19b3e93227)
+until a release includes it. `TestLibraryCertificateBootstrapEnvtest`
+exercises the real library path with Secret access restricted by name,
 including leaf and CA rotation, without the original test's injectable
 cert-controller hook. Controller names are scoped by namespace/Secret to avoid
 process-wide registration collisions.

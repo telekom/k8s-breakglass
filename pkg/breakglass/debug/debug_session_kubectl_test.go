@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -1418,7 +1420,7 @@ func TestKubectlDebugHandler_CanceledPreWritePersistsFailedOutcome(t *testing.T)
 	require.Len(t, stored.Status.KubectlDebugStatus.Operations, 1)
 	assert.Equal(t, breakglassv1alpha1.KubectlDebugOperationFailed, stored.Status.KubectlDebugStatus.Operations[0].State)
 	require.NotNil(t, prepared)
-	_, validationErr := stored.ValidateUpdate(context.Background(), prepared, stored)
+	_, validationErr := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), prepared, stored)
 	require.NoError(t, validationErr)
 }
 
@@ -1476,7 +1478,7 @@ func TestKubectlDebugHandler_ExpiryAfterIntentFailsOperationWithoutTargetWrite(t
 	require.Equal(t, breakglassv1alpha1.KubectlDebugOperationFailed, after.Status.KubectlDebugStatus.Operations[0].State)
 	require.NotNil(t, preparedBefore)
 	require.True(t, after.Status.ExpiresAt.Time.Equal(expiry.Time), "failure evidence must not change persisted expiry")
-	_, validationErr := after.ValidateUpdate(context.Background(), preparedBefore, after)
+	_, validationErr := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), preparedBefore, after)
 	require.NoError(t, validationErr)
 }
 

@@ -24,6 +24,10 @@ make build-bgctl
 ./bin/bgctl version
 ```
 
+`go install github.com/telekom/k8s-breakglass/cmd/bgctl@<version>` is not supported: the root
+`go.mod` uses the local api module through a `replace` directive, which `go install` rejects
+for remote modules. Build from a checkout or use a release binary.
+
 ### Option 2: Download Pre-built Binary
 
 ```bash

@@ -51,6 +51,25 @@ updates:
     allow:
       - dependency-type: "all"
     ignore:
+      # k8s.io 0.38 and kube-openapi from 2026-10 on use
+      # structured-merge-diff/v7. controller-runtime v0.25 uses v6 and does not
+      # compile with them. Drop these entries with controller-runtime v0.26.
+      # Listed one by one: k8s.io/klog/v2 has versions above 0.38.
+      - dependency-name: "k8s.io/api"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apiextensions-apiserver"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apimachinery"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apiserver"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/client-go"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/component-base"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/component-helpers"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/kube-openapi"
       # v0.32+ declares cel.dev/cel-go, not the legacy path used by Kubernetes.
       - dependency-name: "github.com/google/cel-go"
         versions: [">= 0.32.0"]
@@ -141,6 +160,12 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    # The Projections SHA and CLI version are also pinned as checkout refs and
+    # env values, which Dependabot does not update. Raise all of them together;
+    # see docs/projections-ci.md.
+    ignore:
+      - dependency-name: "githubnext/projections"
+      - dependency-name: "githubnext/projections/*"
     cooldown:
       default-days: 3
     schedule:

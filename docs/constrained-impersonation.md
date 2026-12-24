@@ -116,9 +116,29 @@ Four rules keep this safe:
 - **Only a clean authorization answer settles a spoke.** A network error, timeout or
   unrelated 500 leaves capability *undetermined and uncached*, so a transient blip
   cannot pin a spoke to legacy.
-- **Capability is re-detected every 10 minutes**, and a ClusterConfig change
-  invalidates the record immediately, so flipping the gate or the `support:` setting
-  takes effect without restarting the controller.
+- **Auto-detected capability expires after 10 minutes.** The next probe
+  re-detects it. When a replica observes a ClusterConfig spec change,
+  replacement, addition or deletion, it drops both the bare and
+  namespace-qualified records. Both the RBAC probe and debug sessions reuse
+  detections only for the same ClusterConfig UID and generation, even if a
+  replacement client is ready before the cache is cleared. Switching `support`
+  back to `Auto` never reuses a configured override. Status-only writes keep
+  both records warm.
+
+The cache is **local to the process**. A controller deploying a DebugSession
+as a ServiceAccount may never receive a SAR when authorization runs in a
+separate pool. On an `Auto` miss it runs the same detection against the
+deployment's validated spoke configuration. It does not resolve new
+credentials or send the probe as the deployment ServiceAccount.
+`support: Enabled` or `Disabled`, a warm detection, explicit `mode: legacy`
+and `probeMode: legacy` need no new probe.
+
+An unsupported verdict counts a downgrade for each constrained deployment
+attempt. An inconclusive UID probe, expired probe deadline or superseded
+client instead leaves the mode `unknown` in the deployment log, with no
+claimed constraint or downgrade. The requested identity and pre-write
+checks are unchanged. A capability verdict is not proof of the mode the
+spoke selected for a particular ServiceAccount; check the API server audit.
 
 ### Known limitation of the probe
 

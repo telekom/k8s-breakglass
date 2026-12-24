@@ -2,44 +2,33 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# Unprivileged half of the PR labeler: records the PR number as an artifact.
+# labeler-apply.yml runs on workflow_run with a write token and applies the
+# labels. This workflow runs PR-controlled code, so it gets no write access.
 name: PR Labeler
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
-  labeler:
-    name: Add Labels to PR
+  record:
+    name: Record PR number
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - name: Add labels based on changed files
-        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      - name: Save PR number
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p pr
+          printf '%s\n' "${PR_NUMBER}" > pr/number
+      - name: Upload PR number
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          configuration-path: .github/labeler.yml
-
-  size-label:
-    name: Add Size Label
-    runs-on: ubuntu-latest
-    steps:
-      - name: Add size label
-        uses: codelytv/pr-size-labeler@19c335e7695ba922de938806dd129f0a9b992644 # v1.12.0
-        with:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          xs_label: 'size/XS'
-          xs_max_size: 10
-          s_label: 'size/S'
-          s_max_size: 100
-          m_label: 'size/M'
-          m_max_size: 500
-          l_label: 'size/L'
-          l_max_size: 1000
-          xl_label: 'size/XL'
-          fail_if_xl: false
-          message_if_xl: >
-            This PR is quite large. Consider breaking it into smaller PRs for easier review.
+          name: pr-number
+          path: pr/number
+          retention-days: 1

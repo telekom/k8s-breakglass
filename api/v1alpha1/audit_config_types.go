@@ -17,13 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"context"
-
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // AuditConfigSpec defines the audit trail configuration.
@@ -515,53 +509,6 @@ type AuditConfig struct {
 	Status AuditConfigStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-auditconfig,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=auditconfigs,verbs=create;update,versions=v1alpha1,name=auditconfig.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
-// SetupWebhookWithManager registers webhooks for AuditConfig
-func (ac *AuditConfig) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &AuditConfig{}).
-		WithValidator(ac).
-		Complete()
-}
-
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (ac *AuditConfig) ValidateCreate(ctx context.Context, obj *AuditConfig) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateAuditConfig(obj)
-	if len(result.Errors) == 0 {
-		return result.Warnings, nil
-	}
-	return result.Warnings, apierrors.NewInvalid(
-		schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "AuditConfig"},
-		obj.Name,
-		result.Errors,
-	)
-}
-
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
-func (ac *AuditConfig) ValidateUpdate(ctx context.Context, oldObj, newObj *AuditConfig) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateAuditConfig(newObj)
-	if len(result.Errors) == 0 {
-		return result.Warnings, nil
-	}
-	return result.Warnings, apierrors.NewInvalid(
-		schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "AuditConfig"},
-		newObj.Name,
-		result.Errors,
-	)
-}
-
-// ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type
-func (ac *AuditConfig) ValidateDelete(ctx context.Context, obj *AuditConfig) (admission.Warnings, error) {
-	// No validation needed for delete
-	return nil, nil
-}
-
-// Ensure AuditConfig implements the Validator interface
-var _ admission.Validator[*AuditConfig] = &AuditConfig{}
-
 // +kubebuilder:object:root=true
 
 // AuditConfigList contains a list of AuditConfig.
@@ -572,5 +519,5 @@ type AuditConfigList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&AuditConfig{}, &AuditConfigList{})
+	objects = append(objects, &AuditConfig{}, &AuditConfigList{})
 }

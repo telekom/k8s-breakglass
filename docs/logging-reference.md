@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 468 | 348 | 376 | 272 | 0 | 0 | 0 |
+| controller | 469 | 349 | 377 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -444,17 +444,6 @@ concatenated message.
 
 ### controller
 
-#### `api/v1alpha1`
-
-| Level | Message | Fields | File |
-|---|---|---|---|
-| warn | `ensureClusterWideUniqueName called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateIdentityProviderFields called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateIdentityProviderRefs called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateMailProviderReference called without context, using fallback` |  | validation_helpers.go |
-| warn | `validateSessionIdentityProviderAuthorization called without context, using fallback` |  | validation_helpers.go |
-| error | `CRITICAL: ensureClusterWideUniqueIssuer called without context - creating timeout-bounded fallback` |  | validation_helpers.go |
-
 #### `cmd`
 
 | Level | Message | Fields | File |
@@ -463,7 +452,9 @@ concatenated message.
 | debug | `Scheme initialized with CRDs` | `types` | main.go |
 | info | `Audit service shut down successfully` |  | main.go |
 | info | `Breakglass controller shutdown complete` |  | main.go |
-| info | `Cache invalidation handlers disabled via --enable-controllers=false` |  | main.go |
+| info | `CRD admission webhook manager disabled via --enable-webhooks=false` |  | main.go |
+| info | `CRD admission webhook manager enabled via --enable-webhooks=true` |  | main.go |
+| info | `Cache invalidation handlers disabled` | `enable_api`, `enable_controllers` | main.go |
 | info | `Cleanup routine started` |  | main.go |
 | info | `Configuration loaded (redacted)` | `configPath`, `enableAPI`, `enableCleanup`, `enableFrontend`, `enableWebhooks`, `frontendBaseURL`, `trustedProxies` | main.go |
 | info | `Creating leader election lease` | `id`†, `namespace`† | main.go |
@@ -476,8 +467,6 @@ concatenated message.
 | info | `Received shutdown signal, initiating graceful shutdown` |  | main.go |
 | info | `Starting breakglass controller` | `version` | main.go |
 | info | `Waiting for all goroutines to finish` |  | main.go |
-| info | `Webhooks disabled via --enable-webhooks flag` |  | main.go |
-| info | `Webhooks enabled via --enable-webhooks flag` |  | main.go |
 | info | `identity_provider_set_on_api_server` | `type` | main.go |
 | info | `using specified kubeconfig context` | `context` | main.go |
 | warn | `--debug is deprecated; use --log-level=debug and, for this output format, --log-format=console` |  | main.go |
@@ -494,6 +483,17 @@ concatenated message.
 | warn | `Transitional kubernetes.approverGroupCaseInsensitiveFallback is enabled: approver groups may resolve by a unique case-insensitive Keycloak match` |  | main.go |
 | warn | `artifact storage shutdown error` | `error`† | main.go |
 | error | `background component failed, shutting down: %s` |  | main.go |
+
+#### `internal/webhook/v1alpha1`
+
+| Level | Message | Fields | File |
+|---|---|---|---|
+| warn | `ensureClusterWideUniqueName called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateIdentityProviderFields called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateIdentityProviderRefs called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateMailProviderReference called without context, using fallback` |  | validation_helpers.go |
+| warn | `validateSessionIdentityProviderAuthorization called without context, using fallback` |  | validation_helpers.go |
+| error | `CRITICAL: ensureClusterWideUniqueIssuer called without context - creating timeout-bounded fallback` |  | validation_helpers.go |
 
 #### `pkg/api`
 
@@ -1536,6 +1536,7 @@ concatenated message.
 | debug | `Resolved OIDC config from IdentityProvider` | `clientID`, `cluster`, `fallbackPolicy`, `hasRefreshTokenSecretRef`, `hasTokenExchange`, `identityProvider`, `issuerURL`, `server` | oidc.go |
 | debug | `Rotated refresh token key not found, falling back to original key` | `error`†, `rotatedKey` | oidc.go |
 | debug | `Skipping loopback kubeconfig host rewrite due to BREAKGLASS_DISABLE_LOOPBACK_REWRITE` | `host` | cache.go |
+| debug | `Starting a new OIDC generation without known inputs` | `cluster`, `error`† | cache.go |
 | debug | `Storing IDP Keycloak SA credentials for potential fallback` | `cluster`, `fallbackPolicy`, `identityProvider` | oidc.go |
 | debug | `Token exchange successful` | `expiresIn` | oidc.go |
 | debug | `Token exchange with actor successful` | `expiresIn`, `hasActorToken` | oidc.go |
@@ -1561,8 +1562,9 @@ concatenated message.
 | warn | `Cluster is operating in degraded auth mode (using fallback credentials)` | `cluster`, `namespace`† | oidc.go |
 | warn | `Cluster operating in degraded auth mode` | `cluster`, `namespace`† | oidc.go |
 | warn | `Cluster operating in degraded auth mode (using fallback credentials)` | `cluster`, `error`† | cache.go |
+| warn | `Did not persist rotated refresh token because its Secret changed` | `key`, `namespace`†, `secret` | oidc.go |
 | warn | `Failed to persist TOFU CA to secret` | `cluster`, `error`† | oidc.go |
-| warn | `Failed to persist rotated refresh token (best-effort)` | `error`†, `key`, `namespace`†, `secret` | oidc.go |
+| warn | `Failed to persist rotated refresh token, retrying at the next rotation` | `error`†, `key`, `namespace`†, `secret` | oidc.go |
 | warn | `InsecureSkipTLSVerify enabled for cluster connection - NOT recommended for production` | `cluster` | oidc.go |
 | warn | `Loaded pinned cluster CA from the legacy secret key; it will be migrated to the canonical key on the next TOFU write. Set caSecretRef.key explicitly to pin it.` | `canonicalKey`, `cluster`, `legacyKey`, `secret` | oidc.go |
 | warn | `Refresh token failed, falling back to client_credentials with degraded warning (fallbackPolicy=Warn)` | `cluster`, `namespace`† | oidc.go |
@@ -1835,12 +1837,13 @@ concatenated message.
 | debug | `Setting up DenyPolicy reconciler` |  | reconciler.go |
 | debug | `Setting up IdentityProvider reconciler` |  | reconciler.go |
 | debug | `Setting up MailProvider reconciler` |  | reconciler.go |
+| info | `API-only replica: enabling read-only AuditConfig reconciliation` |  | reconciler.go |
 | info | `AuditConfigs reloaded (aggregated)` | `configs`, `totalSinks` | reconciler.go |
 | info | `Health check handlers registered` |  | reconciler.go |
 | info | `Initializing metrics certificate watcher using provided certificates` | `metrics-cert-key`, `metrics-cert-name`, `metrics-cert-path` | reconciler.go |
 | info | `MailProvider changed, reloading mail service` | `provider` | reconciler.go |
 | info | `No enabled AuditConfigs found - audit logging stopped` |  | reconciler.go |
-| info | `Reconcilers disabled via --enable-controllers=false` |  | reconciler.go |
+| info | `Reconcilers disabled` | `enable_api`, `enable_controllers` | reconciler.go |
 | info | `Starting controller-runtime reconciler manager (no leader election at manager level)` |  | reconciler.go |
 | info | `Successfully registered AuditConfig reconciler` | `resyncPeriod` | reconciler.go |
 | info | `Successfully registered BreakglassEscalation reconciler` | `resyncPeriod` | reconciler.go |

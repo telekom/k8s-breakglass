@@ -54,18 +54,8 @@ type ClusterConfigReconciler struct {
 	Scheme *runtime.Scheme
 	Log    *zap.SugaredLogger
 
-	// OnClusterConfigChanged is invoked with the cluster name whenever a
-	// ClusterConfig is created, updated or deleted.
-	//
-	// It exists so that per-spoke caches keyed on ClusterConfig content can be
-	// invalidated promptly instead of waiting out their TTL. In particular the
-	// constrained-impersonation capability cache is dropped here, so that flipping
-	// spec.constrainedImpersonation.support takes effect on the next request rather
-	// than up to ten minutes later.
-	//
-	// It is a function rather than a direct call to keep this package free of a
-	// dependency on pkg/breakglass, which already imports pkg/config. Optional: a
-	// nil hook is skipped.
+	// OnClusterConfigChanged optionally reports the bare name on every reconcile,
+	// including status updates and deletion. It does not run on API-only pods.
 	OnClusterConfigChanged func(clusterName string)
 }
 
@@ -104,10 +94,6 @@ func (r *ClusterConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	clusterName := clusterConfig.Name
 
-	// Drop per-spoke caches derived from this ClusterConfig's content on every
-	// observed change, including deletion. Doing it unconditionally is deliberate:
-	// the reconciler does not diff spec, and re-detecting capability is cheap
-	// compared with honouring a stale support setting for the cache TTL.
 	r.notifyClusterConfigChanged(clusterName)
 
 	// Check if the ClusterConfig is being deleted

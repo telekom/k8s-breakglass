@@ -2055,64 +2055,19 @@ func (c *DebugSessionController) resolveImpersonationConfig(
 	return nil
 }
 
-// createImpersonatedClient creates a spoke cluster client that impersonates the specified ServiceAccount.
-// The SA is expected to exist in the spoke cluster, not the hub.
+// Use the exact privileged-operation snapshot. Resolving the cluster again
+// here could switch credentials in the middle of a deployment.
 func (c *DebugSessionController) createImpersonatedClient(
-	ctx context.Context,
-	clusterName string,
-	impConfig *breakglassv1alpha1.ImpersonationConfig,
-) (ctrlclient.Client, error) {
-	// Get base REST config for spoke cluster.
-	//
-	// GetRESTConfig returns the *shared* cached *rest.Config pointer held in the
-	// ClientProvider cache for this spoke. It MUST NOT be mutated in place: every
-	// other consumer of that cluster's cached config (webhook SAR checks, cleanup,
-	// workload deployment, clientsets) would inherit whatever we wrote until the
-	// cache entry expires, and concurrent reconciles would race on the same struct.
-	// Always copy before touching any field. See group_checker.go and
-	// session_controller_approval_utils.go for the same pattern.
-	sharedCfg, err := c.ccProvider.GetRESTConfig(ctx, clusterName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get REST config for cluster %s: %w", clusterName, err)
-	}
-	return c.createImpersonatedClientFromRESTConfig(ctx, sharedCfg, clusterName, impConfig)
-}
-
-// createImpersonatedClientFromRESTConfig derives the impersonated client from
-// the already validated privileged-operation config. Callers performing a
-// multi-write operation must pass that exact snapshot; resolving the cluster
-// again here could reintroduce rotated credentials or bypass its fence.
-func (c *DebugSessionController) createImpersonatedClientFromRESTConfig(
 	ctx context.Context,
 	baseRestCfg *rest.Config,
 	clusterName string,
+	configured *breakglassv1alpha1.ClusterConfig,
 	impConfig *breakglassv1alpha1.ImpersonationConfig,
 ) (ctrlclient.Client, error) {
-	if baseRestCfg == nil {
-		return nil, fmt.Errorf("base REST config for cluster %s is nil", clusterName)
+	restCfg, err := c.impersonatedRESTConfig(ctx, baseRestCfg, clusterName, configured, impConfig)
+	if err != nil {
+		return nil, err
 	}
-	restCfg := rest.CopyConfig(baseRestCfg)
-
-	// If impersonation is configured, set up impersonation.
-	//
-	// Note that the resulting wire format is unchanged from before constrained
-	// impersonation existed: KEP-5284 adds no headers, and a ServiceAccount target
-	// with only the username set is exactly what the API server needs to select
-	// `serviceaccount` mode. So on a spoke that supports the feature this request is
-	// automatically constrained, and on an older spoke it is the same legacy
-	// impersonation it has always been — the same bytes either way.
-	// GetRESTConfig returns a POINTER INTO THE PROVIDER'S TTL CACHE, shared by every
-	// caller for this spoke — the webhook's RBAC probe and session SAR checks
-	// included. Writing Impersonate onto it would poison all of them for the rest of
-	// the cache TTL, silently running unrelated requests as the impersonated
-	// identity. Copy before mutating.
-	if impConfig != nil {
-		restCfg = rest.CopyConfig(restCfg)
-		if err := c.applyImpersonation(ctx, restCfg, clusterName, impConfig); err != nil {
-			return nil, err
-		}
-	}
-
 	client, err := ctrlclient.New(restCfg, ctrlclient.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create client for cluster %s: %w", clusterName, err)

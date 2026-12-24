@@ -1,6 +1,6 @@
 module github.com/telekom/k8s-breakglass/utils/network-debug/pwru
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/cilium/pwru
 
@@ -19,15 +19,15 @@ require (
 	github.com/leonhwangprojects/bice v0.1.3 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/mattn/go-runewidth v0.0.31 // indirect
+	github.com/mattn/go-runewidth v0.0.33 // indirect
 	github.com/mdlayher/netlink v1.11.2 // indirect
 	github.com/mdlayher/socket v0.8.0 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/tklauser/ps v0.0.4 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
-	golang.org/x/arch v0.33.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/arch v0.34.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	rsc.io/c2go v0.0.0-20170620140410-520c22818a08 // indirect
 )

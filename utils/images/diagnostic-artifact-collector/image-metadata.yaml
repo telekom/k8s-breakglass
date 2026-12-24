@@ -11,8 +11,8 @@ base:
   image: busybox:1.38
   digest: sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
 build:
-  image: golang:1.27.4
-  digest: sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
+  image: golang:1.27.5
+  digest: sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
   purpose: static-stdlib-uploader-and-pinned-ca-bundle
 runtime:
   # The image default and all uploader/summary containers are unprivileged.
@@ -70,8 +70,8 @@ dependencies:
     digest: sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
     license: GPL-2.0-only
   - name: golang
-    version: 1.27.4
-    digest: sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
+    version: 1.27.5
+    digest: sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
     purpose: static uploader and safe-copy build toolchain
 contract:
   schema_version: diagnostic-artifact/v1

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -130,7 +132,7 @@ func assertOperationMergeAdmission(t *testing.T, current, merged []breakglassv1a
 	before := &breakglassv1alpha1.DebugSession{Spec: breakglassv1alpha1.DebugSessionSpec{Cluster: "cluster", TemplateRef: "template", RequestedBy: "alice"}, Status: breakglassv1alpha1.DebugSessionStatus{KubectlDebugStatus: &breakglassv1alpha1.KubectlDebugStatus{Operations: current}}}
 	after := before.DeepCopy()
 	after.Status.KubectlDebugStatus.Operations = merged
-	if _, err := after.ValidateUpdate(context.Background(), before, after); err != nil {
+	if _, err := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), before, after); err != nil {
 		t.Fatalf("merged status rejected by admission: %v", err)
 	}
 }

@@ -18,6 +18,7 @@ The breakglass configuration file controls:
 
 - **OIDC/IDP authentication** - Configured via **IdentityProvider CRDs**. See [Identity Provider documentation](identity-provider.md).
 - **Email notifications** - Configured via **MailProvider CRDs**. See [Mail Provider documentation](mail-provider.md).
+- **Deployment roles** - [Authorization replicas](scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas) still watch ClusterConfigs, Secret metadata and [AuditConfigs](audit-config.md) with controllers disabled. Keep browser and REST traffic on controller-enabled pods for provider discovery and mail reload.
 
 For the ports these settings open and the peers the manager connects to, see
 [Network flows](network-flows.md).
@@ -1180,10 +1181,11 @@ Breakglass implements multi-tier rate limiting to protect against DoS attacks wh
 
 | Tier | Limit | Burst | Scope | Applied To |
 |------|-------|-------|-------|------------|
-| Public (unauthenticated) | 20 req/s | 50 | Per IP | All requests (before auth) |
+| Main API (before auth) | 20 req/s | 50 | Per IP | Except static assets and the registered SAR POSTs |
 | Authenticated (unauthenticated path) | 10 req/s | 20 | Per IP | Public API endpoints without valid JWT |
 | Authenticated (with valid JWT) | 50 req/s | 100 | Per user | Public API endpoints with valid JWT |
-| SAR Webhook | 1000 req/s | 5000 | Per IP | SubjectAccessReview from spoke clusters |
+| SAR Webhook | 1000 req/s | 5000 | Per IP | SubjectAccessReview POSTs, shared across both aliases and listeners in one pod |
+| Session creation | 10 req/min | 1 | Per user | `POST /api/breakglassSessions` in addition to ordinary API limits |
 
 > **Note:** The session-creation-specific rate limiter for `POST /api/breakglassSessions` emits a `Retry-After` header (integer seconds) on `429` responses. Other rate limiters (global per-IP, authenticated per-user middleware) do not emit `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, or `X-RateLimit-Reset` headers. Clients should implement exponential backoff for `429` responses without these headers.
 
@@ -1191,7 +1193,7 @@ Breakglass implements multi-tier rate limiting to protect against DoS attacks wh
 
 1. **Static asset exclusions:** Requests to `/assets/` and `/favicon` paths bypass the public rate limiter.
 
-2. **Dual-layer limiting:** Requests to authentication-optional endpoints (e.g., `/api/config`) hit the global per-IP limiter first, then the authenticated limiter. Authenticated users get significantly higher limits (50 req/s vs 10 req/s).
+2. **Dual-layer limiting:** Requests to authentication-optional endpoints (e.g., `/api/config`) hit the main per-IP limiter first, then the authenticated limiter. The per-IP ceiling still applies to valid users. SAR POSTs use the separate SAR limiter instead.
 
 3. **IP-based vs User-based limiting:**
    - Unauthenticated requests are limited by source IP
@@ -1199,7 +1201,7 @@ Breakglass implements multi-tier rate limiting to protect against DoS attacks wh
    - On auth-optional endpoints (e.g., `/api/config`), the middleware extracts user identity from the JWT `email` claim with fallback to `sub` (subject)
    - Behind proxies, ensure `trustedProxies` is configured correctly for accurate IP detection
 
-4. **Rate limits are currently hardcoded.** For custom limits, modify `pkg/ratelimit/ratelimit.go` and rebuild. The `DefaultAPIConfig()`, `DefaultAuthenticatedAPIConfig()`, and `DefaultSARConfig()` functions define the default values.
+4. **Inbound and outbound limits are independent.** `pkg/ratelimit/ratelimit.go` defines HTTP admission per source IP. `pkg/cluster/cache.go` defines separate webhook client defaults per spoke. Both start at 1,000/s with burst 5,000 for authorization. `ClusterConfig.spec.qps` and `spec.burst` control outbound spoke clients, not HTTP admission. See [hub and spoke budgets](./performance.md#understand-overload).
 
 5. **Memory management:** Rate limiter entries are automatically cleaned up. Unused per-IP entries expire after 5 minutes; per-user entries expire after 10 minutes. Cleanup runs every 60 seconds.
 

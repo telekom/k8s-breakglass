@@ -34,6 +34,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
 )
 
 // TestFixturesAreValid validates that all YAML fixture files in e2e/fixtures/
@@ -175,7 +176,7 @@ func validateFixtureObject(obj runtime.Object) error {
 			return fmt.Errorf("validation errors: %v", r.Errors)
 		}
 	case *breakglassv1alpha1.ClusterConfig:
-		if r := breakglassv1alpha1.ValidateClusterConfig(o); len(r.Errors) > 0 {
+		if r := webhookv1alpha1.ValidateClusterConfig(o); len(r.Errors) > 0 {
 			return fmt.Errorf("validation errors: %v", r.Errors)
 		}
 	case *breakglassv1alpha1.DebugSessionTemplate:
@@ -191,7 +192,7 @@ func validateFixtureObject(obj runtime.Object) error {
 			return fmt.Errorf("validation errors: %v", r.Errors)
 		}
 	case *breakglassv1alpha1.IdentityProvider:
-		if r := breakglassv1alpha1.ValidateIdentityProvider(o); len(r.Errors) > 0 {
+		if r := webhookv1alpha1.ValidateIdentityProvider(o); len(r.Errors) > 0 {
 			return fmt.Errorf("validation errors: %v", r.Errors)
 		}
 	case *breakglassv1alpha1.MailProvider:

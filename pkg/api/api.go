@@ -210,16 +210,17 @@ func NewServer(log *zap.Logger, cfg config.Config,
 	// handler panicked.
 	engine.Use(accessLog(log), recoverPanics(log))
 
-	// Basic per-IP rate limiter for public/unauthenticated endpoints
-	// This applies to all requests before authentication (e.g., /api/config, /api/identity-provider)
-	// Uses a moderate limit: 20 req/s per IP, burst of 50
-	// Authenticated endpoints have separate, more generous per-user limits applied in their handlers
-	// Static assets are excluded from rate limiting as they are immutable cached resources
 	publicRateLimiter := ratelimit.New(ratelimit.DefaultAPIConfig())
-	engine.Use(publicRateLimiter.MiddlewareWithExclusions([]string{
-		"/assets/", // Static assets (JS, CSS, fonts)
-		"/favicon", // Favicon files
-	}))
+	limitAPI := publicRateLimiter.MiddlewareWithExclusions([]string{"/assets/", "/favicon"})
+	engine.Use(func(c *gin.Context) {
+		// Only the two registered POST routes have the controller's own SAR budget.
+		const route = "/" + webhookBasePath + webhook.AuthorizePath
+		if path := c.FullPath(); c.Request.Method == http.MethodPost && (path == "/api"+route || path == route) {
+			c.Next()
+			return
+		}
+		limitAPI(c)
+	})
 
 	// Configure trusted proxies for X-Forwarded-For headers
 	// Only trust proxies that are explicitly configured (typically the ingress/load balancer)
@@ -658,6 +659,7 @@ func (s *Server) RegisterAll(controllers []APIController) error {
 	apiGroup := s.gin.Group("/api")
 	for _, c := range controllers {
 		isWebhook := c.BasePath() == webhookBasePath
+		handlers := c.Handlers()
 		if isWebhook && s.config.Server.Webhook.Enabled() {
 			if err := s.registerWebhookListener(c); err != nil {
 				return err
@@ -673,16 +675,18 @@ func (s *Server) RegisterAll(controllers []APIController) error {
 				s.gin.Any("/"+webhookBasePath+"/*path", notServed)
 				continue
 			}
+			// Both main aliases share one cap. Only the dedicated engine can use the reserve.
+			handlers = append(handlers, webhook.ReserveDedicatedSARCapacity())
 		}
 		// Register under /api/<base>
-		if err := c.Register(apiGroup.Group(c.BasePath(), c.Handlers()...)); err != nil {
+		if err := c.Register(apiGroup.Group(c.BasePath(), handlers...)); err != nil {
 			return err
 		}
 		// For backwards compatibility, register the webhook authorizer under the legacy root path as well.
 		// Only do this for the webhook controller to avoid exposing all handlers at the root.
 		if isWebhook {
 			rootGroup := s.gin.Group("")
-			if err := c.Register(rootGroup.Group(c.BasePath(), c.Handlers()...)); err != nil {
+			if err := c.Register(rootGroup.Group(c.BasePath(), handlers...)); err != nil {
 				return err
 			}
 		}

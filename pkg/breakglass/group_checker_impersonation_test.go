@@ -6,18 +6,99 @@ package breakglass
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
-
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 )
+
+func TestSharedWebhookClientKeepsEachProbeIdentityLocal(t *testing.T) {
+	groups := map[string][]string{"empty": nil, "one": {"readers"}, "many": {"writers", "reviewers"}}
+	var probes, sessions atomic.Int32
+	spoke := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Empty(t, r.Header.Get(transport.ImpersonateUIDHeader))
+		for header := range r.Header {
+			assert.False(t, strings.HasPrefix(header, transport.ImpersonateUserExtraHeaderPrefix), header)
+		}
+		switch r.URL.Path {
+		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			var review authorizationv1.SelfSubjectAccessReview
+			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
+				http.Error(w, "invalid review", http.StatusBadRequest)
+				return
+			}
+			name := review.Spec.ResourceAttributes.Name
+			assert.Equal(t, AuthCheckerUsername, r.Header.Get(transport.ImpersonateUserHeader))
+			assert.Equal(t, groups[name], r.Header.Values(transport.ImpersonateGroupHeader))
+			probes.Add(1)
+			fmt.Fprintf(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":%t}}`, name == "one")
+		case "/apis/authorization.k8s.io/v1/subjectaccessreviews":
+			assert.Empty(t, r.Header.Get(transport.ImpersonateUserHeader))
+			assert.Empty(t, r.Header.Values(transport.ImpersonateGroupHeader))
+			sessions.Add(1)
+			fmt.Fprint(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":false}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer spoke.Close()
+	rc := &rest.Config{Host: spoke.URL, QPS: -1, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	auth, err := cluster.NewAuthorizationClient(rc)
+	require.NoError(t, err)
+	clients := &cluster.WebhookClients{Config: rc, Authorization: auth}
+	ProbeCapabilityCache().RecordProbe(t.Name(), impersonation.ModeUserInfo, true, "v1.36.0")
+	t.Cleanup(func() { ForgetProbeCapability(t.Name()) })
+	var wg sync.WaitGroup
+	for range 8 {
+		for name, subjectGroups := range groups {
+			wg.Go(func() {
+				sar := authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+					ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces", Name: name},
+				}}
+				ok, err := CanGroupsDoWithClients(t.Context(), clients, subjectGroups, sar, t.Name(), nil)
+				assert.NoError(t, err)
+				assert.Equal(t, name == "one", ok)
+			})
+		}
+		wg.Go(func() {
+			_, err := auth.SubjectAccessReviews().Create(t.Context(), &authorizationv1.SubjectAccessReview{}, metav1.CreateOptions{})
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	require.EqualValues(t, 24, probes.Load(), "every probe must reach the spoke")
+	require.EqualValues(t, 8, sessions.Load())
+
+	// A kubeconfig's impersonation defaults must not augment the functional probe.
+	configured := rest.CopyConfig(rc)
+	configured.Impersonate = rest.ImpersonationConfig{
+		UserName: "configured", UID: "configured-uid", Groups: []string{"configured-group"},
+		Extra: map[string][]string{"source": {"configured"}},
+	}
+	sar := probeSAR()
+	sar.Spec.ResourceAttributes.Name = "one"
+	allowed, err := CanGroupsDoConstrained(t.Context(), configured, groups["one"], sar, t.Name(), nil)
+	require.NoError(t, err)
+	require.True(t, allowed)
+}
 
 // restConfigStub is a non-nil rest.Config pointing at an unroutable address. Tests
 // use it to prove that argument validation happens before any network call: if it
@@ -92,9 +173,9 @@ func TestResolveProbeCapability_HonoursExplicitClusterConfig(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &breakglassv1alpha1.ConstrainedImpersonationConfig{Support: tc.support}
-
-			got := resolveProbeCapability("some-spoke", cfg)
+			cc := &breakglassv1alpha1.ClusterConfig{}
+			cc.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{Support: tc.support}
+			got := ProbeCapabilityFor("some-spoke", cc)
 
 			assert.Equal(t, tc.wantSupport, got.Support)
 			assert.Equal(t, tc.wantVia, got.DetectedVia)
@@ -109,9 +190,11 @@ func TestResolveProbeCapability_AutoUsesProbeCache(t *testing.T) {
 	t.Cleanup(func() { probeCapabilities.Forget(cluster) })
 
 	// Nothing detected yet: unknown, which means "attempt constrained".
-	got := resolveProbeCapability(cluster, &breakglassv1alpha1.ConstrainedImpersonationConfig{
+	cc := &breakglassv1alpha1.ClusterConfig{}
+	cc.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
 		Support: breakglassv1alpha1.ConstrainedImpersonationAuto,
-	})
+	}
+	got := ProbeCapabilityFor(cluster, cc)
 	assert.Equal(t, impersonation.SupportUnknown, got.Support)
 	assert.True(t, got.UsesConstrained(),
 		"an undetected spoke must attempt the constrained path so the fallback decides")
@@ -120,9 +203,7 @@ func TestResolveProbeCapability_AutoUsesProbeCache(t *testing.T) {
 	// straight to legacy without paying for a guaranteed-denied attempt.
 	probeCapabilities.RecordProbe(cluster, impersonation.ModeUserInfo, false, "v1.31.0")
 
-	got = resolveProbeCapability(cluster, &breakglassv1alpha1.ConstrainedImpersonationConfig{
-		Support: breakglassv1alpha1.ConstrainedImpersonationAuto,
-	})
+	got = ProbeCapabilityFor(cluster, cc)
 	assert.Equal(t, impersonation.SupportNo, got.Support)
 	assert.False(t, got.UsesConstrained())
 }
@@ -133,7 +214,7 @@ func TestResolveProbeCapability_NilConfigDefaultsToAuto(t *testing.T) {
 	cluster := "nil-cfg-spoke-" + t.Name()
 	t.Cleanup(func() { probeCapabilities.Forget(cluster) })
 
-	got := resolveProbeCapability(cluster, nil)
+	got := ProbeCapabilityFor(cluster, nil)
 
 	assert.Equal(t, impersonation.SupportUnknown, got.Support)
 	assert.True(t, got.UsesConstrained())
@@ -152,12 +233,8 @@ func TestResolveProbeCapability_PerSpokeIsolation(t *testing.T) {
 	probeCapabilities.RecordProbe(modern, impersonation.ModeUserInfo, true, "v1.36.1")
 	probeCapabilities.RecordProbe(legacy, impersonation.ModeUserInfo, false, "v1.31.0")
 
-	auto := &breakglassv1alpha1.ConstrainedImpersonationConfig{
-		Support: breakglassv1alpha1.ConstrainedImpersonationAuto,
-	}
-
-	gotModern := resolveProbeCapability(modern, auto)
-	gotLegacy := resolveProbeCapability(legacy, auto)
+	gotModern := ProbeCapabilityFor(modern, &breakglassv1alpha1.ClusterConfig{})
+	gotLegacy := ProbeCapabilityFor(legacy, &breakglassv1alpha1.ClusterConfig{})
 
 	assert.Equal(t, impersonation.SupportYes, gotModern.Support)
 	assert.True(t, gotModern.UsesConstrained())

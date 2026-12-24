@@ -11,8 +11,46 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/telekom/k8s-breakglass/pkg/config"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 )
+
+func TestAuthorizationHasSeparateSharedBudget(t *testing.T) {
+	s := NewServer(zap.NewNop(), config.Config{Server: config.Server{
+		AllowedOrigins: []string{"https://example.com"}, Webhook: config.ServerWebhook{ListenAddress: ":8443"},
+	}}, false, nil)
+	t.Cleanup(s.Close)
+	const canonical = "/api/breakglass/webhook/authorize/spoke"
+	const legacy = "/breakglass/webhook/authorize/spoke"
+	remaining := 102
+	require.NoError(t, s.RegisterAll([]APIController{limitedStubWebhook{limit: &remaining}}))
+	request := func(h http.Handler, method, path string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		return w.Code
+	}
+	for range 50 {
+		require.Equal(t, http.StatusOK, request(s.Handler(), http.MethodPost, canonical))
+		require.Equal(t, http.StatusOK, request(s.Handler(), http.MethodPost, legacy))
+	}
+	require.Equal(t, http.StatusOK, request(s.Handler(), http.MethodGet, "/api/config"))
+	for _, target := range []struct{ method, path string }{
+		{http.MethodGet, canonical}, {http.MethodPost, canonical + "/extra"}, {http.MethodPost, legacy + "/extra"},
+	} {
+		var status int
+		for range 100 {
+			status = request(s.Handler(), target.method, target.path)
+			if status == http.StatusTooManyRequests {
+				break
+			}
+		}
+		require.Equal(t, http.StatusTooManyRequests, status, target.path)
+	}
+	require.Equal(t, http.StatusOK, request(s.Handler(), http.MethodPost, canonical))
+	require.Equal(t, http.StatusOK, request(s.webhookServer.Handler, http.MethodPost, legacy))
+	require.Equal(t, http.StatusTooManyRequests, request(s.Handler(), http.MethodPost, legacy))
+	require.Equal(t, http.StatusTooManyRequests, request(s.webhookServer.Handler, http.MethodPost, canonical))
+}
 
 func TestAPIServerRateLimiting(t *testing.T) {
 	gin.SetMode(gin.TestMode)

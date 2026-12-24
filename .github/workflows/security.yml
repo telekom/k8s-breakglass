@@ -47,7 +47,12 @@ jobs:
       - name: Run govulncheck
         id: scan
         continue-on-error: true
-        run: govulncheck ./...
+        run: |
+          # Scan both modules even if the first scan fails.
+          status=0
+          if ! govulncheck ./...; then status=1; fi
+          if ! (cd api && govulncheck ./...); then status=1; fi
+          exit "$status"
 
       - name: Report security scan status
         if: always() && (steps.install.outcome != 'success' || steps.scan.outcome != 'success')
@@ -103,7 +108,7 @@ jobs:
         run: echo '::warning title=Security scan advisory::gosec reported findings or could not complete. Review the complete scan logs.'
 
       - name: Upload gosec results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         with:
@@ -194,7 +199,7 @@ jobs:
           path: trivy-fs-results.sarif
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         with:
