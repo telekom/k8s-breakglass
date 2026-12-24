@@ -19,8 +19,8 @@ ClusterConfig reference changes/deletion remove dependencies, and concurrent
 refresh cannot repopulate the cache after invalidation completes. Privileged
 client tests fence Secret and inherited IdentityProvider resource versions,
 ClusterConfig versions, specs and UIDs, including credential rotation during
-construction, without relying on watchers. A forced privileged rebuild with unchanged
-credential inputs keeps the OIDC credential generation, so clients already acquired for debug
+construction, without relying on watchers. A forced privileged rebuild with unchanged,
+previously verified credential inputs keeps the OIDC credential generation, so clients already acquired for debug
 deployments and terminal recordings are not superseded, while Secret and
 ClusterConfig invalidations still retire it. A refresh-token Secret with a
 rotated key is identified by its UID and every other data key: the

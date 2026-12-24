@@ -372,6 +372,9 @@ The webhook logs the policy
 name and zero-based rule path (for example, `spec.impersonationRules[1]`
 for the second rule). The caller receives a generic fail-closed denial.
 
+Hubs before Kubernetes 1.30 do not ratchet CRD validation by default: they also
+reject later updates to a stored policy that still has such a rule.
+
 Before upgrading, list the rules that need migration:
 
 ```bash
