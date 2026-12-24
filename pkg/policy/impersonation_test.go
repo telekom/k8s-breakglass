@@ -339,13 +339,20 @@ func TestImpersonationSelectorDistinguishesUnavailableAndUnlabeled(t *testing.T)
 	}
 }
 
-func TestImpersonationNamespaceWildcardOnlyMatchesServiceAccountIdentities(t *testing.T) {
+func TestImpersonationNamespaceRuleMatches(t *testing.T) {
 	rule := breakglassv1alpha1.ImpersonationDenyRule{
 		Namespaces: &breakglassv1alpha1.NamespaceFilter{Patterns: []string{"*"}},
 	}
 	user := identityAction("impersonate:user-info", "users", "target")
-	if matched, err := impersonationRuleMatches(rule, user); err != nil || matched {
-		t.Fatalf("wildcard matched a non-namespaced identity: %v, %v", matched, err)
+	if matched, err := impersonationRuleMatches(rule, user); err != nil || !matched {
+		t.Fatalf("stored wildcard rule lost its denial of a user: %v, %v", matched, err)
+	}
+	named := breakglassv1alpha1.ImpersonationDenyRule{Namespaces: &breakglassv1alpha1.NamespaceFilter{
+		Patterns:      []string{"prod"},
+		SelectorTerms: []breakglassv1alpha1.NamespaceSelectorTerm{{MatchLabels: map[string]string{"env": "prod"}}},
+	}}
+	if matched, err := impersonationRuleMatches(named, user); err != nil || matched {
+		t.Fatalf("named namespace matched a user: %v, %v", matched, err)
 	}
 	sa := identityAction("impersonate", "serviceaccounts", "worker")
 	sa.IdentityNamespace = "prod"

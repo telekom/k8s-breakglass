@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -91,20 +92,44 @@ type OIDCTokenProvider struct {
 	// the same IdentityProvider snapshot used to build an OIDC config.
 	resolvedSecretRefs map[string][]breakglassv1alpha1.SecretKeyReference
 	fallbackMu         sync.RWMutex
-	// rotatedWrites remembers the Secret versions this replica wrote when it
-	// persisted a replacement one-use refresh token. Those writes change only
-	// the rotated key, so neither the Secret watcher nor the privileged input
-	// fence may treat them as an external credential change.
-	rotatedWrites map[types.UID][]string
-	rotatedMu     sync.Mutex
 }
 
-// cachedToken stores a token with its expiry time and refresh token
+// cachedToken is one credential generation of one cluster. Except for
+// writeGate, OIDCTokenProvider.mu guards the fields.
 type cachedToken struct {
-	accessToken string
-	expiresAt   time.Time
-	refreshTokenSource
+	accessToken  string
+	expiresAt    time.Time
+	refreshToken string
+	// stored is the token the Secret last held as far as this generation knows.
+	// It lags behind refreshToken after a failed write, so the next rotation can
+	// still replace it.
+	stored refreshTokenSource
+	// inputs are the credential inputs a privileged operation verified for this
+	// generation, or nil if none did.
+	inputs map[string]string
+
+	writeGate sync.Mutex // serializes writes to the Secret
+	// pending is open while pendingSecret is written: the watch event can
+	// arrive before PATCH returns the new resourceVersion.
+	pending       chan struct{}
+	pendingSecret string
+	writes        []rotatedWrite
 }
+
+// rotatedWrite is one Secret update that only stored a rotated refresh token.
+type rotatedWrite struct {
+	secret   string
+	uid      types.UID
+	from, to string // resourceVersions
+}
+
+const (
+	// A slow informer can deliver several rotations at once.
+	maxRotatedWrites = 8
+	// The issuer has already consumed the old token, so a cancelled request must
+	// not stop the write. The Secret watcher may wait for it.
+	rotatedWriteTimeout = 5 * time.Second
+)
 
 // Bind a refresh grant to the Secret it came from without retaining the Secret.
 type refreshTokenSource struct {
@@ -152,7 +177,6 @@ func NewOIDCTokenProvider(k8s client.Client, log *zap.SugaredLogger) *OIDCTokenP
 		issuerTOFUCAs:      make(map[string][]byte),
 		fallbackCreds:      make(map[string]*fallbackCredentials),
 		resolvedSecretRefs: make(map[string][]breakglassv1alpha1.SecretKeyReference),
-		rotatedWrites:      make(map[types.UID][]string),
 	}
 }
 
@@ -426,24 +450,27 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 	key := tokenCacheKey(namespace, clusterName)
 	p.mu.RLock()
 	current := p.tokens[key] == entry
-	cached := *entry
+	accessToken, expiresAt, refreshToken, stored := entry.accessToken, entry.expiresAt, entry.refreshToken, entry.stored
 	p.mu.RUnlock()
 	if !current {
 		return "", remoteclient.ErrSuperseded
 	}
 
 	// Return cached token if still valid (with buffer for proactive refresh)
-	if time.Now().Add(TokenRefreshBuffer).Before(cached.expiresAt) {
-		p.log.Debugw("Using cached token", "cluster", clusterName, "namespace", namespace, "expiresAt", cached.expiresAt)
-		return cached.accessToken, nil
+	if time.Now().Add(TokenRefreshBuffer).Before(expiresAt) {
+		p.log.Debugw("Using cached token", "cluster", clusterName, "namespace", namespace, "expiresAt", expiresAt)
+		return accessToken, nil
 	}
 
-	finishRefresh := func(token *tokenResponse, source refreshTokenSource) (string, error) {
+	finishRefresh := func(token *tokenResponse, consumed string, fromSecret *refreshTokenSource) (string, error) {
 		// The write can trigger our own invalidation. A retired grant cannot
 		// enter the cache, but the issuer may already have consumed its token.
-		published := p.publishToken(key, entry, token, source.secretUID)
-		if published || token.RefreshToken != source.refreshToken {
-			p.persistRotatedRefreshToken(ctx, oidc, namespace, token.RefreshToken, source)
+		published := p.publishToken(key, entry, token, fromSecret)
+		if fromSecret != nil {
+			stored = *fromSecret
+		}
+		if published || token.RefreshToken != consumed {
+			p.persistRotatedRefreshToken(ctx, oidc, namespace, entry, published, token.RefreshToken, stored)
 		}
 		if !published {
 			return "", remoteclient.ErrSuperseded
@@ -452,12 +479,12 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 	}
 
 	// Step 1: Try to refresh using cached refresh token if available
-	if cached.refreshToken != "" {
+	if refreshToken != "" {
 		p.log.Debugw("Attempting token refresh from cache", "cluster", clusterName, "namespace", namespace)
-		token, err := p.refreshToken(ctx, oidc, cached.refreshToken)
+		token, err := p.refreshToken(ctx, oidc, refreshToken)
 		if err == nil {
 			p.log.Debugw("Token refreshed successfully from cache", "cluster", clusterName, "namespace", namespace, "expiresIn", token.ExpiresIn)
-			return finishRefresh(token, cached.refreshTokenSource)
+			return finishRefresh(token, refreshToken, nil)
 		}
 		p.log.Warnw("Cached refresh token failed, trying next auth method", "cluster", clusterName, "namespace", namespace, "error", err)
 	}
@@ -467,7 +494,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 		token, source, err := p.refreshTokenFromSecret(ctx, oidc, namespace)
 		if err == nil {
 			p.log.Debugw("Token refreshed from secret", "cluster", clusterName, "namespace", namespace, "expiresIn", token.ExpiresIn)
-			return finishRefresh(token, source)
+			return finishRefresh(token, source.refreshToken, &source)
 		}
 
 		// Refresh from secret failed — evaluate fallback policy
@@ -475,7 +502,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 
 		token, fallbackErr := p.evaluateFallback(ctx, clusterName, oidc, namespace, err)
 		if token != nil {
-			if !p.publishToken(key, entry, token, "") {
+			if !p.publishToken(key, entry, token, &refreshTokenSource{}) {
 				return "", remoteclient.ErrSuperseded
 			}
 			if errors.Is(fallbackErr, ErrDegradedAuth) {
@@ -512,7 +539,7 @@ func (p *OIDCTokenProvider) getTokenFor(ctx context.Context, clusterName string,
 	}
 
 	// Cache the token (including refresh token if provided)
-	if !p.publishToken(key, entry, token, "") {
+	if !p.publishToken(key, entry, token, &refreshTokenSource{}) {
 		return "", remoteclient.ErrSuperseded
 	}
 
@@ -565,84 +592,129 @@ func (p *OIDCTokenProvider) readBestRefreshToken(ctx context.Context, oidc *brea
 }
 
 // ApplyObject can create a deleted Secret or force ownership over a newer grant.
-// Patch only the rotated key, rechecking the consumed token on every conflict.
-func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace, newRefreshToken string, source refreshTokenSource) {
+// Patch only the rotated key, and only while the Secret still holds the token
+// this generation last read or wrote. That comparison survives failed writes:
+// the next rotation stores its own token instead of leaving a consumed one.
+// stored is only used for a grant that was not published to the cache.
+func (p *OIDCTokenProvider) persistRotatedRefreshToken(ctx context.Context, oidc *breakglassv1alpha1.OIDCAuthConfig, namespace string, entry *cachedToken, published bool, newRefreshToken string, stored refreshTokenSource) {
 	ref, key := oidc.RefreshTokenSecretRef, oidc.RotatedRefreshTokenKey
-	if ref == nil || key == "" || newRefreshToken == "" || source.refreshToken == "" ||
+	if ref == nil || key == "" ||
 		key == breakglassv1alpha1.ResolveSecretKey(ref, breakglassv1alpha1.DefaultRefreshTokenSecretKey) {
 		return
 	}
+	if ref.Namespace != "" {
+		namespace = ref.Namespace
+	}
+	secretKey := cacheKey(namespace, ref.Name)
 
-	// Hold the write gate across the patch and the recording of its version, so
-	// the Secret watcher either observes the exact version written here or
-	// reports a real external change.
-	p.rotatedMu.Lock()
-	defer p.rotatedMu.Unlock()
+	entry.writeGate.Lock()
+	defer entry.writeGate.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotatedWriteTimeout)
+	defer cancel()
+	p.mu.Lock()
+	if published {
+		// A concurrent rotation may already have replaced this one.
+		newRefreshToken, stored = entry.refreshToken, entry.stored
+	}
+	if newRefreshToken == "" || stored.refreshToken == "" {
+		p.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	entry.pending, entry.pendingSecret = done, secretKey
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		entry.pending = nil
+		p.mu.Unlock()
+		close(done)
+	}()
+
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current, secret, err := p.readBestRefreshToken(ctx, oidc, namespace)
 		if err != nil {
 			return err
 		}
-		if current != source || !secret.DeletionTimestamp.IsZero() || string(secret.Data[key]) == newRefreshToken {
+		if string(secret.Data[key]) == newRefreshToken {
+			return nil
+		}
+		if current != stored || !secret.DeletionTimestamp.IsZero() {
+			p.log.Warnw("Did not persist rotated refresh token because its Secret changed",
+				"secret", secret.Name, "namespace", secret.Namespace, "key", key)
 			return nil
 		}
 		before := secret.DeepCopy()
 		secret.Data[key] = []byte(newRefreshToken)
+		want := secret.DeepCopy()
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 		if err := p.k8s.Patch(ctx, secret, patch, client.FieldOwner(utils.FieldOwnerController)); err != nil {
 			return err
 		}
-		p.noteRotatedTokenWriteLocked(secret.UID, secret.ResourceVersion)
+		p.mu.Lock()
+		entry.stored = refreshTokenSource{newRefreshToken, secret.UID}
+		// Admission may have changed another credential in the same Secret.
+		if maps.EqualFunc(want.Data, secret.Data, bytes.Equal) {
+			entry.writes = append(entry.writes, rotatedWrite{secretKey, secret.UID, before.ResourceVersion, secret.ResourceVersion})
+			entry.writes = entry.writes[max(0, len(entry.writes)-maxRotatedWrites):]
+		}
+		p.mu.Unlock()
 		p.log.Infow("Persisted rotated refresh token",
 			"secret", secret.Name, "namespace", secret.Namespace, "key", key)
 		return nil
 	})
 	if err != nil {
-		if ref.Namespace != "" {
-			namespace = ref.Namespace
-		}
-		p.log.Warnw("Failed to persist rotated refresh token (best-effort)",
+		p.log.Warnw("Failed to persist rotated refresh token, retrying at the next rotation",
 			"secret", ref.Name, "namespace", namespace, "key", key, "error", err)
 	}
 }
 
-// maxRotatedTokenWriteHistory bounds the remembered self-written Secret
-// versions per Secret. A slow informer can deliver several rotations in order.
-const maxRotatedTokenWriteHistory = 8
-
-// noteRotatedTokenWriteLocked records one Secret version written by this
-// replica when it persisted a rotated refresh token. Caller must hold rotatedMu.
-func (p *OIDCTokenProvider) noteRotatedTokenWriteLocked(uid types.UID, resourceVersion string) {
-	if uid == "" || resourceVersion == "" {
-		return
-	}
-	if p.rotatedWrites == nil {
-		p.rotatedWrites = make(map[types.UID][]string)
-	}
-	writes := append(p.rotatedWrites[uid], resourceVersion)
-	if len(writes) > maxRotatedTokenWriteHistory {
-		writes = writes[len(writes)-maxRotatedTokenWriteHistory:]
-	}
-	p.rotatedWrites[uid] = writes
-}
-
-// RotatedTokenWrite reports whether this exact Secret version was written by
-// this replica when it persisted a rotated refresh token. That update changes
-// only the rotated key, so the credential generation it refreshed stays
-// current. A replaced Secret (different UID), an external write or any other
-// version is not recognized and remains a credential change.
-func (p *OIDCTokenProvider) RotatedTokenWrite(uid types.UID, resourceVersion string) bool {
-	if p == nil || uid == "" || resourceVersion == "" {
+// ownRotation reports whether this cluster's current generation made every
+// change between two observed versions of a Secret, only to store its rotated
+// refresh token. Another cluster's write does not count: it consumed the token
+// this generation still holds. Unknown and external versions do not count.
+func (p *OIDCTokenProvider) ownRotation(clusterKey, secretKey string, old, current *metav1.PartialObjectMetadata) bool {
+	if p == nil || old == nil || old.UID == "" || old.UID != current.UID || !current.DeletionTimestamp.IsZero() {
 		return false
 	}
-	p.rotatedMu.Lock()
-	defer p.rotatedMu.Unlock()
-	for _, written := range p.rotatedWrites[uid] {
-		if written == resourceVersion {
-			return true
+	p.mu.RLock()
+	entry := p.tokens[clusterKey]
+	if entry != nil && entry.pending != nil && entry.pendingSecret == secretKey {
+		pending := entry.pending
+		p.mu.RUnlock()
+		<-pending
+		p.mu.RLock()
+	}
+	defer p.mu.RUnlock()
+	if entry == nil || p.tokens[clusterKey] != entry {
+		return false
+	}
+	version := old.ResourceVersion
+	for _, write := range entry.writes {
+		if write.secret == secretKey && write.uid == current.UID && write.from == version {
+			version = write.to
+			if version == current.ResourceVersion {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// builtFrom reports whether the cluster's current generation is known to use
+// exactly these credential inputs.
+func (p *OIDCTokenProvider) builtFrom(clusterKey string, inputs map[string]string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	entry := p.tokens[clusterKey]
+	return entry != nil && entry.inputs != nil && maps.Equal(entry.inputs, inputs)
+}
+
+// startGeneration replaces the cluster's token. Its grants read the inputs
+// later, so they never use older ones than recorded here.
+func (p *OIDCTokenProvider) startGeneration(clusterKey string, inputs map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tokens[clusterKey] = &cachedToken{inputs: inputs}
 }
 
 // evaluateFallback handles the fallback logic when the primary refresh token flow fails.
@@ -735,22 +807,24 @@ func isInvalidGrantError(err error) bool {
 }
 
 // Invalidation detaches the entry. An in-flight grant must not recreate or overwrite it.
-func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse, secretUID types.UID) bool {
+// stored is the Secret token the grant used, or nil for a refresh from the cache.
+func (p *OIDCTokenProvider) publishToken(key string, entry *cachedToken, token *tokenResponse, stored *refreshTokenSource) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.tokens[key] != entry {
 		return false
 	}
-	*entry = cachedToken{
-		accessToken:        token.AccessToken,
-		expiresAt:          time.Now().Add(time.Duration(token.ExpiresIn) * time.Second),
-		refreshTokenSource: refreshTokenSource{token.RefreshToken, secretUID},
+	entry.accessToken = token.AccessToken
+	entry.expiresAt = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
+	entry.refreshToken = token.RefreshToken
+	if stored != nil {
+		entry.stored = *stored
 	}
 	return true
 }
 
 func (p *OIDCTokenProvider) cacheTokenWithNamespace(namespace, clusterName string, token *tokenResponse) {
-	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token, "")
+	p.publishToken(tokenCacheKey(namespace, clusterName), p.tokenEntry(namespace, clusterName), token, &refreshTokenSource{})
 }
 
 // Deprecated: cacheToken stores a token in the cache using an empty namespace.

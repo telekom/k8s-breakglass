@@ -107,8 +107,13 @@ for outbound client budgets, shared source IPs and scaling limits.
 **Source:** `ratelimit.DefaultSARConfig()`
 
 Each webhook controller also admits **64 concurrent SARs total** across
-both listeners, both aliases, all clusters and all IPs. A slot covers the
-body read (up to 1 MiB) and the whole authorization call.
+both listeners, both aliases, all clusters and all IPs. One cluster can use
+at most **32** of them, so an unresponsive spoke cannot block the others. A
+slot covers the whole authorization call, not the upload.
+
+The body must arrive within **five seconds**. Up to 16 KiB needs no slot, so
+stalled uploads do not block authorization. Larger bodies (up to 1 MiB) are
+limited to **eight** uploads at a time per pod.
 
 When both listeners serve SARs, the two main aliases together can use at
 most **56 slots**, leaving eight reserved for the dedicated listener.
@@ -116,11 +121,11 @@ Main traffic cannot borrow idle reserved slots. The dedicated listener
 can use all 64 when available. If only one listener serves SARs, it gets
 all 64. The reservation does not split the per-IP token bucket.
 
-At either concurrency limit the handler returns `429 Too Many Requests` without queuing or reading
-the body, even for an IP with tokens remaining. This request still spends a
+At any of these limits the handler returns `429 Too Many Requests` without
+queuing, even for an IP with tokens remaining. This request still spends a
 token. The error message is `Too many concurrent SubjectAccessReviews, please
-try again later`. HTTP/1 connections are closed on this rejection so a slow
-upload cannot delay the response.
+try again later`. When a large upload is rejected, its HTTP/1 connection is
+closed so the rest of the body cannot delay the response.
 
 ## Response Format
 
@@ -233,7 +238,7 @@ See [Security Best Practices](./security-best-practices.md#rate-limiting) for co
 
 3. **Automated tooling:** Scripts or CI/CD pipelines making rapid API calls. Consider adding delays between requests or authenticating for higher limits.
 
-4. **Concurrent SARs:** Slow uploads or a delayed hub or spoke can exhaust the main listener's 56 slots in dual-listener mode or the pod's 64 slots. Compare listener 429s, live-read latency and traffic distribution across replicas. A different IP does not bypass the concurrency limit.
+4. **Concurrent SARs:** A delayed spoke can exhaust its cluster's 32 slots. A delayed hub can exhaust the main listener's 56 slots in dual-listener mode or the pod's 64 slots. Compare listener 429s, live-read latency and traffic distribution across replicas. A different IP does not bypass the concurrency limit.
 
 ### Verifying rate limiter behavior
 

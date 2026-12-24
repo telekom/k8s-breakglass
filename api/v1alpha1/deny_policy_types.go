@@ -136,7 +136,8 @@ type ImpersonationDenyRule struct {
 
 	// namespaces restricts the rule to ServiceAccount identity checks in matching
 	// namespaces. Only meaningful for the serviceaccounts identity resource, which
-	// is the sole namespaced identity kind.
+	// is the sole namespaced identity kind. The pattern "*" also matches identities
+	// without a namespace, so it does not limit the rule to ServiceAccounts.
 	// +optional
 	Namespaces *NamespaceFilter `json:"namespaces,omitempty"`
 

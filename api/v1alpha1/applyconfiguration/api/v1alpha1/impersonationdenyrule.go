@@ -43,7 +43,8 @@ type ImpersonationDenyRuleApplyConfiguration struct {
 	Identities []string `json:"identities,omitempty"`
 	// namespaces restricts the rule to ServiceAccount identity checks in matching
 	// namespaces. Only meaningful for the serviceaccounts identity resource, which
-	// is the sole namespaced identity kind.
+	// is the sole namespaced identity kind. The pattern "*" also matches identities
+	// without a namespace, so it does not limit the rule to ServiceAccounts.
 	Namespaces *NamespaceFilterApplyConfiguration `json:"namespaces,omitempty"`
 	// extraKeys restricts the rule to userextras checks for specific extra keys.
 	// Supports glob-style wildcards. Only meaningful with the userextras identity

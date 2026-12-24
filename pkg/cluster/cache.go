@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
@@ -749,13 +752,29 @@ func (p *ClientProvider) GetRESTConfigForCleanupOperation(ctx context.Context, n
 
 // A forced rebuild is not a rotation. Let an overlapping caller finish its
 // read before evicting, while informer invalidations still fence it immediately.
-func (p *ClientProvider) evictForOperation(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig) error {
+//
+// An OIDC token generation survives only if it was built from the same inputs.
+// Nothing watches IdentityProviders here, and Secret events can lag. Without
+// known inputs a new generation starts.
+func (p *ClientProvider) evictForOperation(ctx context.Context, cc *breakglassv1alpha1.ClusterConfig, inputs map[string]string) error {
 	key := cacheKey(cc.Namespace, cc.Name)
+	oidc := usesOIDC(cc) && p.oidcProvider != nil
+	if inputs != nil {
+		inputs = maps.Clone(inputs)
+		inputs["clusterconfig"] = fmt.Sprintf("%s/%d", cc.UID, cc.Generation)
+	}
 	for {
 		p.mu.Lock()
 		read := p.kubeconfigReads[key]
 		if read == nil {
-			p.rebuildClusterLocked(key)
+			if oidc && (inputs == nil || !p.oidcProvider.builtFrom(key, inputs)) {
+				p.evictClusterLocked(key)
+				if inputs != nil {
+					p.oidcProvider.startGeneration(key, inputs)
+				}
+			} else {
+				p.rebuildClusterLocked(key)
+			}
 			p.mu.Unlock()
 			metrics.ClusterCacheInvalidations.WithLabelValues("cluster_update").Inc()
 			return nil
@@ -775,9 +794,9 @@ func (p *ClientProvider) evictForOperation(ctx context.Context, cc *breakglassv1
 // A forced rebuild of the same cluster is not a credential rotation. The OIDC
 // token generation, its Secret tracking and the cluster's circuit-breaker
 // budget survive, so clients already acquired for DebugSession deployments and
-// terminal recordings keep working. Only evictClusterLocked, which ClusterConfig
-// and Secret invalidations call, retires the credential generation. Caller MUST
-// hold p.mu as a write lock.
+// terminal recordings keep working. Only evictClusterLocked, for changed
+// credential inputs, retires the credential generation. Caller MUST hold p.mu
+// as a write lock.
 func (p *ClientProvider) rebuildClusterLocked(clusterKey string) {
 	entry := p.rest[clusterKey]
 	p.releaseCachedKubeconfigLocked(clusterKey)
@@ -796,6 +815,10 @@ func (p *ClientProvider) rebuildClusterLocked(clusterKey string) {
 	}
 }
 
+func usesOIDC(cc *breakglassv1alpha1.ClusterConfig) bool {
+	return cc.Spec.OIDCAuth != nil || cc.Spec.OIDCFromIdentityProvider != nil
+}
+
 func (p *ClientProvider) getRESTConfigForOperation(ctx context.Context, name string, cleanup bool) (*rest.Config, *breakglassv1alpha1.ClusterConfig, error) {
 	// Resolve through the hub client without trusting a provider alias.
 	var configured *breakglassv1alpha1.ClusterConfig
@@ -811,12 +834,20 @@ func (p *ClientProvider) getRESTConfigForOperation(ctx context.Context, name str
 			return nil, nil, err
 		}
 	}
-	if err := p.evictForOperation(ctx, configured); err != nil {
+	var inputs map[string]string
+	if usesOIDC(configured) {
+		var err error
+		// Preflight can create a missing CA pin, and reports other missing inputs.
+		if inputs, err = p.capturePrivilegedInputVersionsWithReader(ctx, configured, p.k8s); err != nil {
+			p.log.Debugw("Starting a new OIDC generation without known inputs", "cluster", name, "error", err)
+		}
+	}
+	if err := p.evictForOperation(ctx, configured, inputs); err != nil {
 		return nil, nil, err
 	}
 	// OIDC preflight can persist CA pins or rotated tokens before the snapshot.
 	// Kubeconfig resolution needs no throwaway client or extra Secret GET.
-	if configured.Spec.OIDCAuth != nil || configured.Spec.OIDCFromIdentityProvider != nil {
+	if usesOIDC(configured) {
 		if _, err := p.GetRESTConfig(ctx, name); err != nil {
 			return nil, nil, err
 		}
@@ -837,7 +868,7 @@ func (p *ClientProvider) getRESTConfigForOperation(ctx context.Context, name str
 		return nil, nil, fmt.Errorf("cached privileged client inputs are stale")
 	}
 	// Force construction after the first live snapshot, even on a concurrent cache fill.
-	if err := p.evictForOperation(ctx, live); err != nil {
+	if err := p.evictForOperation(ctx, live, before); err != nil {
 		return nil, nil, err
 	}
 	cfg, rebuilt, err := p.getRESTConfig(ctx, name)
@@ -1604,28 +1635,33 @@ func (p *ClientProvider) IsOIDCSecretTracked(namespace, name string) bool {
 // InvalidateOIDCSecrets removes all cached entries for clusters that reference
 // the given OIDC-related secret (refresh token, client secret, subject token, CA).
 func (p *ClientProvider) InvalidateOIDCSecrets(namespace, name string) {
-	key := cacheKey(namespace, name)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	clusters, ok := p.oidcSecretToClusters[key]
-	if !ok {
-		return
+	p.invalidateOIDCSecrets(cacheKey(namespace, name), nil, nil)
+}
+
+// invalidateOIDCSecrets keeps clusters whose own token rotations are the only
+// changes between old and current, and reports whether it evicted any other.
+func (p *ClientProvider) invalidateOIDCSecrets(key string, old, current *metav1.PartialObjectMetadata) bool {
+	p.mu.RLock()
+	clusters := slices.Collect(maps.Keys(p.oidcSecretToClusters[key]))
+	p.mu.RUnlock()
+	// This can wait for a racing PATCH, so don't hold p.mu.
+	clusters = slices.DeleteFunc(clusters, func(cluster string) bool {
+		return p.oidcProvider.ownRotation(cluster, key, old, current)
+	})
+	if len(clusters) == 0 {
+		return false
 	}
 	metrics.ClusterCacheInvalidations.WithLabelValues("oidc_secret_update").Inc()
-	// Copy cluster keys to a slice before iterating to avoid panic from
-	// evictClusterLocked mutating oidcSecretToClusters during iteration.
-	clusterKeys := make([]string, 0, len(clusters))
-	for cluster := range clusters {
-		clusterKeys = append(clusterKeys, cluster)
-	}
-	for _, cluster := range clusterKeys {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, cluster := range clusters {
 		p.log.Debugw("Invalidating cluster cache due to OIDC secret change",
 			"cluster", cluster, "secret", key)
 		p.evictClusterLocked(cluster)
 	}
 	p.log.Infow("Invalidated cluster caches due to OIDC secret change",
-		"secret", key, "clusterCount", len(clusterKeys))
-	delete(p.oidcSecretToClusters, key)
+		"secret", key, "clusterCount", len(clusters))
+	return true
 }
 
 func (p *ClientProvider) evictClusterLocked(clusterKey string) {

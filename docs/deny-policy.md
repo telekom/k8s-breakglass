@@ -359,6 +359,8 @@ falling through to RBAC or breakglass session authorization.
 
 For `impersonationRules`, `namespaces` matches only the impersonated
 ServiceAccount's namespace, never the target resource's namespace. The
+pattern `"*"` also matches users, groups and other identities without a
+namespace. Set `identityResources: ["serviceaccounts"]` to limit it. The
 DenyPolicy CRD rejects new combinations of `actionVerbs` and non-empty
 `namespaces` (`patterns` or `selectorTerms`) even with the validating
 webhook disabled. The webhook enforces the same rule on create and update.

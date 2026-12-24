@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 469 | 349 | 375 | 272 | 0 | 0 | 0 |
+| controller | 469 | 349 | 376 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -1529,13 +1529,13 @@ concatenated message.
 | debug | `ClusterConfig caches invalidated due to Secret delete` | `secret` | watchers.go |
 | debug | `ClusterConfig caches invalidated due to Secret update` | `secret` | watchers.go |
 | debug | `Invalidating cluster cache due to OIDC secret change` | `cluster`, `secret` | cache.go |
-| debug | `Kept OIDC caches after controller-written rotated refresh token` | `secret` | watchers.go |
 | debug | `Loaded cluster CA from secret` | `cluster`, `key`, `secret` | oidc.go |
 | debug | `No CA configured and TOFU disabled; using system trust store` | `cluster` | oidc.go |
 | debug | `REST config cache expired` | `cluster`, `expiredAt` | cache.go |
 | debug | `Resolved OIDC config from IdentityProvider` | `clientID`, `cluster`, `fallbackPolicy`, `hasRefreshTokenSecretRef`, `hasTokenExchange`, `identityProvider`, `issuerURL`, `server` | oidc.go |
 | debug | `Rotated refresh token key not found, falling back to original key` | `error`†, `rotatedKey` | oidc.go |
 | debug | `Skipping loopback kubeconfig host rewrite due to BREAKGLASS_DISABLE_LOOPBACK_REWRITE` | `host` | cache.go |
+| debug | `Starting a new OIDC generation without known inputs` | `cluster`, `error`† | cache.go |
 | debug | `Storing IDP Keycloak SA credentials for potential fallback` | `cluster`, `fallbackPolicy`, `identityProvider` | oidc.go |
 | debug | `Token exchange successful` | `expiresIn` | oidc.go |
 | debug | `Token exchange with actor successful` | `expiresIn`, `hasActorToken` | oidc.go |
@@ -1561,8 +1561,9 @@ concatenated message.
 | warn | `Cluster is operating in degraded auth mode (using fallback credentials)` | `cluster`, `namespace`† | oidc.go |
 | warn | `Cluster operating in degraded auth mode` | `cluster`, `namespace`† | oidc.go |
 | warn | `Cluster operating in degraded auth mode (using fallback credentials)` | `cluster`, `error`† | cache.go |
+| warn | `Did not persist rotated refresh token because its Secret changed` | `key`, `namespace`†, `secret` | oidc.go |
 | warn | `Failed to persist TOFU CA to secret` | `cluster`, `error`† | oidc.go |
-| warn | `Failed to persist rotated refresh token (best-effort)` | `error`†, `key`, `namespace`†, `secret` | oidc.go |
+| warn | `Failed to persist rotated refresh token, retrying at the next rotation` | `error`†, `key`, `namespace`†, `secret` | oidc.go |
 | warn | `InsecureSkipTLSVerify enabled for cluster connection - NOT recommended for production` | `cluster` | oidc.go |
 | warn | `Loaded pinned cluster CA from the legacy secret key; it will be migrated to the canonical key on the next TOFU write. Set caSecretRef.key explicitly to pin it.` | `canonicalKey`, `cluster`, `legacyKey`, `secret` | oidc.go |
 | warn | `Refresh token failed, falling back to client_credentials with degraded warning (fallbackPolicy=Warn)` | `cluster`, `namespace`† | oidc.go |

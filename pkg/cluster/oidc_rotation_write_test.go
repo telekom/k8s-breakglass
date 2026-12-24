@@ -49,6 +49,8 @@ func TestSecretWatcherIgnoresControllerRotatedRefreshToken(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "seed", <-grants)
 
+	before := secret.DeepCopy()
+	before.ResourceVersion = "999" // the fake client's first version
 	var written corev1.Secret
 	require.NoError(t, hub.Get(ctx, ctrlclient.ObjectKeyFromObject(secret), &written))
 	require.Equal(t, "rotated-1", string(written.Data["rotated"]))
@@ -65,20 +67,15 @@ func TestSecretWatcherIgnoresControllerRotatedRefreshToken(t *testing.T) {
 	handler := secretInvalidationHandler(provider, nil)
 
 	// The controller's own rotated-token write is not an external change.
-	require.True(t, provider.oidcProvider.RotatedTokenWrite(written.UID, written.ResourceVersion))
-	handler.OnUpdate(nil, meta(written.UID, written.ResourceVersion))
+	handler.OnUpdate(meta(before.UID, before.ResourceVersion), meta(written.UID, written.ResourceVersion))
 	require.NotNil(t, provider.oidcProvider.tokens[key], "own rotation must keep the credential generation")
 	require.NotNil(t, provider.rest["hub/spoke"], "own rotation must keep the warm client")
 
-	// A replacement Secret never reuses a recorded version, even though the
-	// stored history belongs to another UID.
-	require.False(t, provider.oidcProvider.RotatedTokenWrite("replacement-uid", written.ResourceVersion))
-
 	// Any external write still invalidates the token and the client.
 	written.Data["seed"] = []byte("rotated-externally")
+	own := written.ResourceVersion
 	require.NoError(t, hub.Update(ctx, &written))
-	require.False(t, provider.oidcProvider.RotatedTokenWrite(written.UID, written.ResourceVersion))
-	handler.OnUpdate(nil, meta(written.UID, written.ResourceVersion))
+	handler.OnUpdate(meta(written.UID, own), meta(written.UID, written.ResourceVersion))
 	require.Nil(t, provider.oidcProvider.tokens[key])
 	require.Nil(t, provider.rest["hub/spoke"])
 }

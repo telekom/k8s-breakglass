@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -155,8 +154,11 @@ func (wc *WebhookController) parseSARRequest(c *gin.Context) (*authorizeState, b
 	s.phases = NewSARPhaseTracker(s.clusterName, wc.log)
 	s.phases.StartPhase() // Start parse phase
 
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSARBodySize)
-	bodyBytes, rerr := io.ReadAll(c.Request.Body)
+	bodyBytes, rerr := wc.readSARBody(c)
+	if errors.Is(rerr, errTooManyLargeSARs) {
+		rejectBusySAR(c, true)
+		return nil, false
+	}
 	if rerr != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(rerr, &maxErr) {

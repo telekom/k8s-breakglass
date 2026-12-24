@@ -100,7 +100,7 @@ not change any of these independent budgets:
 | Path | Default budget | Effect of saturation |
 | --- | --- | --- |
 | Incoming SAR POSTs | 1,000/s / 5,000 per source IP per pod, shared by both aliases and listeners | HTTP 429 before evaluating the SAR |
-| Concurrent SARs | 64 per pod across all IPs, aliases and listeners, from body read through authorization. When both listeners serve SARs, the main listener can use at most 56. | HTTP 429 without queuing or reading another SAR body, even with tokens remaining |
+| Concurrent SARs | 64 per pod across all IPs, aliases and listeners, and 32 per cluster. When both listeners serve SARs, the main listener can use at most 56. | HTTP 429 without queuing, even with tokens remaining |
 | Other main API requests, excluding static assets | 20/s / 50 per IP; `/api/config` without authentication also has 10/s / 20 | HTTP 429; authenticated and session creation limits still apply independently |
 | Outgoing webhook calls to one spoke | 1,000/s / 5,000 per cached target per pod, shared by capability discovery, functional RBAC probes, fallback SARs, pod and namespace reads | client-go waits for tokens or fails against the request deadline. Set both [`spec.qps` and `spec.burst`](./cluster-config.md#client-configuration) to override. |
 | Live reads on the hub | Without an explicit `kubernetes.context`, controller-runtime sets unset QPS to `-1` (no client throttle). Explicit context loading keeps client-go defaults of 5/s / 10 when unset. | Client-side waits when limited; Kubernetes API Priority and Fairness, network and server capacity still apply in either case. |
@@ -114,11 +114,13 @@ two spoke calls per decision would use 1,000 tokens/s at 500 decisions/s.
 New replicas start with fresh buckets and cold caches. Two pods double
 the theoretical admission budget only when traffic reaches both.
 
-The concurrency limit bounds accepted raw bodies to `64 × 1 MiB = 64 MiB`
-at a time, **not** total memory. Buffer growth, decoded requests, caches,
-connections and HTTP/TLS overhead cost extra. It does not limit open sockets.
+Raw bodies being uploaded cost at most 16 KiB per open request plus
+`8 × 1 MiB` for larger ones, and requests being authorized have finished
+uploading. Neither bounds total memory. Buffer growth, decoded requests, caches,
+connections and HTTP/TLS overhead cost extra. The limits do not cover open sockets.
+One cluster can use 32 of the 64 slots.
 When both listeners serve SARs, eight slots are reserved for the dedicated
-listener so stalled main uploads cannot occupy all 64. The dedicated listener
+listener so main traffic cannot occupy all 64. The dedicated listener
 can use all 64 slots when free, as can either listener if it serves SARs
 alone. At 100 ms average handler time, that is at most about 640 SARs/s per
 pod, or 560/s for main traffic in dual-listener mode. The reserve does not
@@ -153,7 +155,7 @@ for the same name and generation until expiry or invalidation.
 If 64 lookups overlap one cold kubeconfig GET on a replica, one failed GET
 answers the whole group, including both name forms. There is no negative
 credential cache: the next lookup can recover immediately. A stalled GET
-can still occupy all 64 SAR slots until it finishes or callers time out.
+can still occupy that cluster's 32 SAR slots until it finishes or callers time out.
 
 For a namespaced policy denial, budget zero Namespace GETs for a name
 pattern or one for a label selector when auditing is explicitly disabled.

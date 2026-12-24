@@ -39,11 +39,11 @@ func TestSSAEnvtestRotatedRefreshTokenConcurrentWriters(t *testing.T) {
 	}
 	seed()
 	original, _ := read()
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "first", original)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "first", original)
 	first, live := read()
 	require.Equal(t, "first", first.refreshToken)
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "first", first)
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "", first)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "first", first)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "", first)
 	require.EqualValues(t, 1, c.Patches.Load())
 
 	// A concurrent rotation between the live read and the patch must win.
@@ -52,7 +52,7 @@ func TestSSAEnvtestRotatedRefreshTokenConcurrentWriters(t *testing.T) {
 		live.Data["rotated"] = []byte("winner")
 		require.NoError(t, apiClient.Update(ctx, live))
 	}
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "late", first)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "late", first)
 	winner, live := read()
 	require.Equal(t, "winner", winner.refreshToken)
 	require.EqualValues(t, 2, c.Patches.Load())
@@ -63,7 +63,7 @@ func TestSSAEnvtestRotatedRefreshTokenConcurrentWriters(t *testing.T) {
 		live.Data["other"] = []byte("preserve")
 		require.NoError(t, apiClient.Update(ctx, live))
 	}
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "next", winner)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "next", winner)
 	next, live := read()
 	require.Equal(t, "next", next.refreshToken)
 	require.EqualValues(t, 4, c.Patches.Load())
@@ -72,10 +72,10 @@ func TestSSAEnvtestRotatedRefreshTokenConcurrentWriters(t *testing.T) {
 	require.Equal(t, "gitops", live.Labels["app.kubernetes.io/managed-by"])
 
 	require.NoError(t, apiClient.Delete(ctx, live))
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "late", next)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "late", next)
 	require.True(t, apierrors.IsNotFound(apiClient.Get(ctx, key, &corev1.Secret{})))
 	seed()
-	provider.persistRotatedRefreshToken(ctx, config, "ignored", "late", original)
+	provider.persistRotatedRefreshToken(ctx, config, "ignored", &cachedToken{}, false, "late", original)
 	_, replacement := read()
 	require.NotEqual(t, live.UID, replacement.UID)
 	require.NotContains(t, replacement.Data, "rotated")

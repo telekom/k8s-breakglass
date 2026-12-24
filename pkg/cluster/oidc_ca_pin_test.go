@@ -304,7 +304,7 @@ func TestRotatedRefreshTokenDoesNotClobberSeed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, seed, got.refreshToken)
 
-	provider.persistRotatedRefreshToken(ctx, oidc, "default", rotated, got)
+	provider.persistRotatedRefreshToken(ctx, oidc, "default", &cachedToken{}, false, rotated, got)
 
 	var secret corev1.Secret
 	require.NoError(t, provider.k8s.Get(ctx,

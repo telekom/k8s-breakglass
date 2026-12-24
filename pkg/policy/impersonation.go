@@ -115,14 +115,13 @@ func impersonationRuleMatches(r breakglassv1alpha1.ImpersonationDenyRule, act Im
 		// A stored mixed rule must not silently lose its action denial on upgrade.
 		return false, fmt.Errorf("invalid rule for %q: actionVerbs and namespaces cannot be combined", act.Verb.Raw)
 	}
-	if act.IdentityResource != impersonation.ResourceServiceAccounts {
-		return false, nil
-	}
+	// "*" also matches the empty namespace of users, groups and other identities
+	// without one. Stored rules rely on that to deny every impersonation.
 	matcher := utils.NewNamespaceMatcher(r.Namespaces)
 	if matcher.Matches(act.IdentityNamespace) {
 		return true, nil
 	}
-	if !matcher.RequiresNamespaceLabels() {
+	if act.IdentityResource != impersonation.ResourceServiceAccounts || !matcher.RequiresNamespaceLabels() {
 		return false, nil
 	}
 	labels := act.NamespaceLabels

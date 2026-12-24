@@ -46,6 +46,7 @@ const (
 	maxSARBodySize      = 1 << 20 // 1 MiB
 	maxInFlightSARs     = 64
 	dedicatedSARReserve = 8
+	mainSARListenerFlag = "breakglass.mainSARListener"
 )
 
 const auditNamespaceLabelLookupTimeout = 500 * time.Millisecond
@@ -346,7 +347,8 @@ type WebhookController struct {
 	// tests).
 	attachedEmit    func(context.Context, *audit.Event) audit.EmitResult
 	rateLimiter     *ratelimit.IPRateLimiter // per-IP rate limiter for SAR requests
-	inFlightSARs    atomic.Int32             // shared by both listeners, aliases and all client IPs
+	sarSlots        sarSlots                 // shared by both listeners, aliases and all client IPs
+	largeSARUploads atomic.Int32             // bodies above smallSARBodySize being read
 	activityTracker *ActivityTracker         // optional buffered session activity tracker (#314)
 }
 
@@ -980,42 +982,32 @@ func (b *WebhookController) Handlers() []gin.HandlerFunc {
 }
 
 // ReserveDedicatedSARCapacity caps only the main listener when both serve SARs.
-// Main requests still compete for the controller's global slots after this check.
 func ReserveDedicatedSARCapacity() gin.HandlerFunc {
-	slots := make(chan struct{}, maxInFlightSARs-dedicatedSARReserve)
-	return func(c *gin.Context) {
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-			c.Next()
-		default:
-			rejectBusySAR(c)
-		}
-	}
+	return func(c *gin.Context) { c.Set(mainSARListenerFlag, true) }
 }
 
-func rejectBusySAR(c *gin.Context) {
+func rejectBusySAR(c *gin.Context, bodyUnread bool) {
 	c.Abort()
 	// Don't let net/http wait for a slow HTTP/1 upload before sending the 429.
-	if c.Request.ProtoMajor == 1 {
+	if bodyUnread && c.Request.ProtoMajor == 1 {
 		c.Header("Connection", "close")
 	}
 	apiresponses.RespondTooManyRequests(c, "Too many concurrent SubjectAccessReviews, please try again later")
 }
 
 func (wc *WebhookController) handleAuthorize(c *gin.Context) {
-	if wc.inFlightSARs.Add(1) > maxInFlightSARs {
-		wc.inFlightSARs.Add(-1)
-		rejectBusySAR(c)
-		return
-	}
-	defer wc.inFlightSARs.Add(-1)
-
 	// Phase 1: Parse & validate SAR request
 	s, ok := wc.parseSARRequest(c)
 	if !ok {
 		return
 	}
+
+	release, ok := wc.sarSlots.acquire(s.clusterName, c.GetBool(mainSARListenerFlag))
+	if !ok {
+		rejectBusySAR(c, false)
+		return
+	}
+	defer release()
 
 	// Phase 2: Resolve cluster configuration
 	if !wc.resolveClusterConfig(c, s) {
