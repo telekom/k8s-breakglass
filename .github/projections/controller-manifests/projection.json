@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
+  "id": "controller-manifests",
+  "title": "Controller manifests and RBAC",
+  "description": "The controller's Deployment, RBAC, webhook and optional component manifests under config/, and what refers to what. Kustomize overlays are not rendered; the CRDs are covered by api-public-api.",
+  "extractor": "kubernetes-resources",
+  "renderer": "infrastructure",
+  "inputs": {
+    "paths": [
+      "config/deployment/**",
+      "config/rbac/**",
+      "config/webhook/**",
+      "config/components/**"
+    ]
+  }
+}

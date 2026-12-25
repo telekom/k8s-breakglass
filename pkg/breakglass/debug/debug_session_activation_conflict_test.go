@@ -81,15 +81,27 @@ func TestActivationRetriesAuxiliaryStatusConflict(t *testing.T) {
 			_, err = c.activateSession(ctx, current, template, nil)
 			require.NoError(t, err)
 			require.NoError(t, c.client.Get(ctx, client.ObjectKeyFromObject(ds), current))
-			require.Equal(t, breakglassv1alpha1.DebugSessionStateActive, current.Status.State)
 			require.EqualValues(t, 1, current.Status.ActivityCount)
 			require.Equal(t, expiry, current.Status.ExpiresAt)
 			require.Len(t, current.Status.AuxiliaryResourceStatuses, 1)
-			require.NotEmpty(t, current.Status.AuxiliaryResourceStatuses[0].UID)
-			require.Len(t, current.Status.DeployedResources, 1, "retry must reconcile the existing workload inventory entry")
+			status := current.Status.AuxiliaryResourceStatuses[0]
+			if strings.HasSuffix(phase, "outcome") {
+				require.NotEmpty(t, status.CreateOperationID)
+				require.Empty(t, status.UID, "a lost outcome must not acquire ownership during recovery")
+				require.Contains(t, status.Error, "creation outcome is unresolved")
+			} else {
+				require.NotEmpty(t, status.UID)
+			}
 			var prerequisite corev1.ConfigMap
 			require.NoError(t, target.Get(ctx, client.ObjectKey{Namespace: "breakglass-debug", Name: "security-precondition"}, &prerequisite))
 			require.NoError(t, target.List(ctx, &workloads))
+			if phase == "outcome" {
+				require.Equal(t, breakglassv1alpha1.DebugSessionStateFailed, current.Status.State)
+				require.Empty(t, workloads.Items, "an unresolved prerequisite must not permit deployment")
+				return
+			}
+			require.Equal(t, breakglassv1alpha1.DebugSessionStateActive, current.Status.State)
+			require.Len(t, current.Status.DeployedResources, 1)
 			require.Len(t, workloads.Items, 1)
 		})
 	}

@@ -85,3 +85,20 @@ func TestLogFormats(t *testing.T) {
 		t.Fatalf("bad LOG_FORMAT: exit %d, stderr %q", code, out)
 	}
 }
+
+// TestTextLogEscapesLineBreaks proves an error message cannot forge a second
+// text log line.
+func TestTextLogEscapesLineBreaks(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "text")
+	t.Setenv("LOG_LEVEL", "error")
+
+	var buf bytes.Buffer
+	log, err := newLogger(&buf, helperName, helperPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Error("bad\r\nfake: injected")
+	if got := buf.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `bad\r\nfake: injected`) {
+		t.Fatalf("text log was not one escaped line: %q", got)
+	}
+}

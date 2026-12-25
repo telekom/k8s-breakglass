@@ -182,7 +182,7 @@ func (r *TerminalRecorder) Write(direction TerminalRecordingDirection, payload [
 	frame[0] = terminalRecordingFrameVersion
 	frame[1] = byte(direction)
 	// time.Since uses the monotonic clock, so offsets never go backwards.
-	binary.BigEndian.PutUint64(frame[2:10], uint64(time.Since(r.started)))
+	binary.BigEndian.PutUint64(frame[2:10], uint64(time.Since(r.started))) // #nosec G115 -- monotonic elapsed time since time.Now() is never negative.
 	binary.BigEndian.PutUint64(frame[10:18], uint64(len(payload)))
 	copy(frame[18:18+sha256.Size], r.previous[:])
 	copy(frame[terminalRecordingFrameHeaderSize:], payload)
@@ -222,7 +222,7 @@ func (r *TerminalRecorder) Finalize() (TerminalRecording, error) {
 			}
 			frame := make([]byte, terminalRecordingFrameHeaderSize)
 			frame[0], frame[1] = terminalRecordingFrameVersion, terminalRecordingDirectionOutput
-			binary.BigEndian.PutUint64(frame[2:10], uint64(time.Since(r.started)))
+			binary.BigEndian.PutUint64(frame[2:10], uint64(time.Since(r.started))) // #nosec G115 -- monotonic elapsed time since time.Now() is never negative.
 			_, _ = r.bytes.Write(frame)
 			r.frames = 1
 			if r.flush != nil {

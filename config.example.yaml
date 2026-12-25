@@ -5,6 +5,7 @@ server:
   # clientAuth: none # optional mutual TLS: none (default), request, verifyIfGiven, require
   # clientCAFile: /some/client-ca.pem # PEM bundle; required for verifyIfGiven and require
   # tlsReloadDisabled: false # transitional: true reads the TLS files once at startup instead of reloading them
+  # tlsAcceptPlainHTTP: false # migration only: true also serves plain HTTP on the HTTPS port
   # webhook: # optional dedicated mTLS listener for the SAR authorization webhook
   #   listenAddress: :8443
   #   clientAuth: require

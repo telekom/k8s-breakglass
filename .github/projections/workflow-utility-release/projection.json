@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
+  "id": "workflow-utility-release",
+  "title": "Workflow: utility image release",
+  "description": "Job graph, triggers, permissions, and needs edges of .github/workflows/utility-release.yml.",
+  "extractor": "github-actions-jobs",
+  "renderer": "github-actions",
+  "inputs": {
+    "workflowPath": ".github/workflows/utility-release.yml"
+  }
+}

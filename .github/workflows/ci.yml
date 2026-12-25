@@ -58,7 +58,9 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Verify formatting
-        run: go fmt ./... | tee /dev/stderr | wc -l | grep -q '^0$' || { echo 'Please run make fmt'; exit 1; }
+        run: make fmt && git diff --exit-code -- '*.go' || { echo 'Please run make fmt'; exit 1; }
+      - name: Verify api/v1alpha1 stays free of controller dependencies
+        run: make verify-api-deps
       - name: Install tools (controller-gen, kustomize, golangci-lint)
         run: make controller-gen kustomize golangci-lint
       - name: Lint
@@ -87,7 +89,7 @@ jobs:
         if: ${{ always() && env.CODECOV_TOKEN != '' }}
         with:
           token: ${{ env.CODECOV_TOKEN }}
-          files: cover-controller.out
+          files: cover-controller.out,cover-api.out
           flags: controller
           fail_ci_if_error: false
 
@@ -133,7 +135,9 @@ jobs:
   crd-validation:
     name: CRD Schema & API Server Validation
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Takes ~15 min on main already; api/ is a separate module, so its tests
+    # compile separately (go -C api test).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -158,7 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.15.0'
           cache: 'npm'
@@ -221,7 +225,7 @@ jobs:
       - name: Get latest release tag
         id: get_release
         run: |
-          LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          LATEST_TAG=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo "")
           if [ -z "$LATEST_TAG" ]; then
             echo "No previous release found, skipping comparison"
             echo "has_previous_release=false" >> $GITHUB_OUTPUT
@@ -377,7 +381,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.15.0'
           cache: 'npm'
@@ -571,7 +575,9 @@ jobs:
       - name: Verify formatting
         run: test -z "$(gofmt -l $(git ls-files '*.go') | tee /dev/stderr)" || { echo 'Please run make fmt'; exit 1; }
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go -C api vet ./...
 
   build-image:
     name: Build Image
@@ -722,6 +728,7 @@ jobs:
       packages: write
       id-token: write  # Required for actions/attest-build-provenance
       attestations: write  # Required to persist attestations
+      artifact-metadata: write  # Record the published image's storage location
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Buildx
@@ -796,7 +803,7 @@ jobs:
           done <<< "$TAGS"
           docker images | grep breakglass | head -10
       - name: Generate SBOM (Syft)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         id: sbom
         if: ${{ steps.push_check.outputs.can_push == 'true' }}
         with:
@@ -1849,7 +1856,7 @@ jobs:
           df -h /
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.15.0'
           cache: 'npm'
@@ -2486,6 +2493,7 @@ jobs:
             api-skip: '^Test(OIDC|Debug|Escalation)'
           - shard: artifacts-local
           - shard: artifacts-s3
+          - shard: ui
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2913,6 +2921,45 @@ jobs:
           KAFKA_TEST: "true"
           # Enable audit webhook tests
           AUDIT_WEBHOOK_TEST: "true"
+
+      - name: Set up Node.js for multi-cluster UI
+        if: matrix.shard == 'ui'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.15.0'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install multi-cluster UI test dependencies
+        if: matrix.shard == 'ui'
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run real multi-cluster UI regression
+        if: matrix.shard == 'ui'
+        run: |
+          echo '127.0.0.1 e2e-keycloak' | sudo tee -a /etc/hosts
+          kubectl --kubeconfig "$E2E_HUB_KUBECONFIG" create -f e2e/fixtures/escalations/ui-multicluster.yaml
+          kubectl --kubeconfig "$E2E_HUB_KUBECONFIG" wait \
+            --for=condition=Ready breakglassescalation/ui-multicluster-targets \
+            -n breakglass-system --timeout=90s
+          cd frontend
+          npx playwright test --config=playwright.multicluster.config.ts
+        env:
+          BREAKGLASS_UI_URL: http://localhost:8080
+          BREAKGLASS_API_URL: http://localhost:8080
+
+      - name: Upload multi-cluster UI evidence
+        if: ${{ always() && matrix.shard == 'ui' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-multicluster
+          path: |
+            frontend/playwright-report-multicluster/
+            frontend/test-results-multicluster/
+          retention-days: 7
 
       - name: Run OIDC E2E tests (hub cluster)
         if: matrix.shard == 'api-oidc'

@@ -228,45 +228,13 @@ func (c *DebugSessionAPIController) handleRenewDebugSession(ctx *gin.Context) {
 	}
 	newExpiry := metav1.NewTime(session.Status.ExpiresAt.Add(extendBy))
 
-	// Check renewal constraints
-	if session.Status.ResolvedTemplate != nil && session.Status.ResolvedTemplate.Constraints != nil {
-		constraints := session.Status.ResolvedTemplate.Constraints
-
-		// Check if renewals are allowed (defaults to true if not set)
-		if constraints.AllowRenewal != nil && !*constraints.AllowRenewal {
-			apiresponses.RespondForbidden(ctx, "session renewals are not allowed by template")
-			return
-		}
-
-		// Check max renewals (nil means use default of 3, 0 means no renewals allowed)
-		if constraints.MaxRenewals != nil {
-			maxRenewals := *constraints.MaxRenewals
-			if maxRenewals == 0 || session.Status.RenewalCount >= maxRenewals {
-				apiresponses.RespondForbidden(ctx, fmt.Sprintf("maximum renewals (%d) reached", maxRenewals))
-				return
-			}
-		} else {
-			// Default max renewals is 3
-			if session.Status.RenewalCount >= 3 {
-				apiresponses.RespondForbidden(ctx, "maximum renewals (3) reached")
-				return
-			}
-		}
-
-		// Check total duration would not exceed max
-		if constraints.MaxDuration != "" {
-			maxDur, err := breakglassv1alpha1.ParseDuration(constraints.MaxDuration)
-			if err == nil {
-				if session.Status.StartsAt == nil {
-					apiresponses.RespondBadRequest(ctx, "session has no start time")
-					return
-				}
-				if newExpiry.Time.After(session.Status.StartsAt.Add(maxDur)) {
-					apiresponses.RespondForbidden(ctx, fmt.Sprintf("extension would exceed maximum duration of %s", constraints.MaxDuration))
-					return
-				}
-			}
-		}
+	if session.Status.StartsAt == nil {
+		apiresponses.RespondBadRequest(ctx, "session has no start time")
+		return
+	}
+	if denial := debugSessionRenewalDenial(session, newExpiry.Time); denial != "" {
+		apiresponses.RespondForbidden(ctx, denial)
+		return
 	}
 
 	originalUID := session.UID
@@ -290,24 +258,9 @@ func (c *DebugSessionAPIController) handleRenewDebugSession(ctx *gin.Context) {
 
 		newExpiry = metav1.NewTime(live.Status.ExpiresAt.Add(extendBy))
 		newRenewalCount = live.Status.RenewalCount + 1
-		if constraints := live.Status.ResolvedTemplate; constraints != nil && constraints.Constraints != nil {
-			limits := constraints.Constraints
-			maxRenewals := int32(3)
-			if limits.MaxRenewals != nil {
-				maxRenewals = *limits.MaxRenewals
-			}
-			exceedsMaxDuration := false
-			if limits.MaxDuration != "" {
-				if maxDuration, parseErr := breakglassv1alpha1.ParseDuration(limits.MaxDuration); parseErr == nil {
-					exceedsMaxDuration = live.Status.StartsAt == nil ||
-						newExpiry.Time.After(live.Status.StartsAt.Add(maxDuration))
-				}
-			}
-			if (limits.AllowRenewal != nil && !*limits.AllowRenewal) ||
-				maxRenewals == 0 || live.Status.RenewalCount >= maxRenewals || exceedsMaxDuration {
-				renewalConflict = true
-				return fmt.Errorf("debug session renewal constraints changed")
-			}
+		if live.Status.StartsAt == nil || debugSessionRenewalDenial(live, newExpiry.Time) != "" {
+			renewalConflict = true
+			return fmt.Errorf("debug session renewal constraints changed")
 		}
 
 		session = live
@@ -353,6 +306,40 @@ func (c *DebugSessionAPIController) handleRenewDebugSession(ctx *gin.Context) {
 	c.emitDebugSessionAuditEvent(apiCtx, audit.EventDebugSessionRenewed, session, identity.username, "Debug session renewed")
 
 	ctx.JSON(http.StatusOK, publicDebugSession(session))
+}
+
+// Activation and renewal share these bounds so a template without a
+// constraints block cannot be renewed past the lifetime it was approved for.
+const (
+	defaultDebugSessionMaxDuration = 4 * time.Hour
+	defaultDebugSessionMaxRenewals = int32(3)
+)
+
+// debugSessionRenewalDenial returns why renewing session up to newExpiry is not
+// allowed, or "" when it is. Callers must ensure Status.StartsAt is set.
+func debugSessionRenewalDenial(session *breakglassv1alpha1.DebugSession, newExpiry time.Time) string {
+	maxRenewals := defaultDebugSessionMaxRenewals
+	maxDur := defaultDebugSessionMaxDuration
+	maxDurLabel := "4h"
+	if rt := session.Status.ResolvedTemplate; rt != nil && rt.Constraints != nil {
+		limits := rt.Constraints
+		if limits.AllowRenewal != nil && !*limits.AllowRenewal {
+			return "session renewals are not allowed by template"
+		}
+		if limits.MaxRenewals != nil {
+			maxRenewals = *limits.MaxRenewals
+		}
+		if d, err := breakglassv1alpha1.ParseDuration(limits.MaxDuration); err == nil && d > 0 {
+			maxDur, maxDurLabel = d, limits.MaxDuration
+		}
+	}
+	if maxRenewals <= 0 || session.Status.RenewalCount >= maxRenewals {
+		return fmt.Sprintf("maximum renewals (%d) reached", maxRenewals)
+	}
+	if newExpiry.After(session.Status.StartsAt.Add(maxDur)) {
+		return fmt.Sprintf("extension would exceed maximum duration of %s", maxDurLabel)
+	}
+	return ""
 }
 
 // extendTrackedJobDeadlines keeps Kubernetes Job termination aligned with a

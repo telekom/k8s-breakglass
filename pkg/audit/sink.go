@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -108,7 +109,12 @@ func redactURL(raw string) string {
 	if safe == "[redacted invalid URL]" {
 		return "<invalid-url>"
 	}
-	return safe
+	u, err := url.Parse(safe)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	u.Path, u.RawPath = "", ""
+	return u.String()
 }
 
 // NewLogSink creates a new LogSink.

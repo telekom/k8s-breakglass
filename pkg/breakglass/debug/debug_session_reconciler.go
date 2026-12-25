@@ -319,7 +319,7 @@ func acknowledgementCRDServed(mapper meta.RESTMapper) (bool, error) {
 	}
 }
 
-// +kubebuilder:rbac:groups=breakglass.t-caas.telekom.com,resources=debugsessions,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=breakglass.t-caas.telekom.com,resources=debugsessions,verbs=get;list;watch;create;update;patch;delete;set-requester
 // +kubebuilder:rbac:groups=breakglass.t-caas.telekom.com,resources=debugsessioncleanupacknowledgements,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=breakglass.t-caas.telekom.com,resources=debugsessioncleanupacknowledgements/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=breakglass.t-caas.telekom.com,resources=debugsessions/status,verbs=get;update;patch
@@ -1761,20 +1761,20 @@ func (c *DebugSessionController) sendToWebhookDestinations(ctx context.Context, 
 		return
 	}
 
-	for _, dest := range ds.Status.ResolvedTemplate.Audit.Destinations {
+	for index, dest := range ds.Status.ResolvedTemplate.Audit.Destinations {
 		if dest.Type != "webhook" || dest.URL == "" {
 			continue
 		}
 
-		go func(destination breakglassv1alpha1.AuditDestination) {
+		go func(destination breakglassv1alpha1.AuditDestination, destinationIndex int) {
 			if err := c.sendWebhookEvent(ctx, destination, eventType, ds, payload); err != nil {
 				c.log.Warnw("Failed to send audit event to webhook destination",
-					"url", destination.URL,
+					"destinationIndex", destinationIndex,
 					"eventType", eventType,
 					"session", ds.Name,
 					"error", err)
 			}
-		}(dest)
+		}(dest, index)
 	}
 }
 
@@ -1797,12 +1797,12 @@ func (c *DebugSessionController) sendWebhookEvent(ctx context.Context, dest brea
 
 	jsonData, err := json.Marshal(fullPayload)
 	if err != nil {
-		return fmt.Errorf("failed to marshal payload: %w", err)
+		return errors.New("failed to marshal audit payload")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest.URL, bytes.NewReader(jsonData))
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return errors.New("failed to create audit webhook request")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -1813,7 +1813,7 @@ func (c *DebugSessionController) sendWebhookEvent(ctx context.Context, dest brea
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		return errors.New("failed to send audit webhook request")
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -2055,64 +2055,19 @@ func (c *DebugSessionController) resolveImpersonationConfig(
 	return nil
 }
 
-// createImpersonatedClient creates a spoke cluster client that impersonates the specified ServiceAccount.
-// The SA is expected to exist in the spoke cluster, not the hub.
+// Use the exact privileged-operation snapshot. Resolving the cluster again
+// here could switch credentials in the middle of a deployment.
 func (c *DebugSessionController) createImpersonatedClient(
-	ctx context.Context,
-	clusterName string,
-	impConfig *breakglassv1alpha1.ImpersonationConfig,
-) (ctrlclient.Client, error) {
-	// Get base REST config for spoke cluster.
-	//
-	// GetRESTConfig returns the *shared* cached *rest.Config pointer held in the
-	// ClientProvider cache for this spoke. It MUST NOT be mutated in place: every
-	// other consumer of that cluster's cached config (webhook SAR checks, cleanup,
-	// workload deployment, clientsets) would inherit whatever we wrote until the
-	// cache entry expires, and concurrent reconciles would race on the same struct.
-	// Always copy before touching any field. See group_checker.go and
-	// session_controller_approval_utils.go for the same pattern.
-	sharedCfg, err := c.ccProvider.GetRESTConfig(ctx, clusterName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get REST config for cluster %s: %w", clusterName, err)
-	}
-	return c.createImpersonatedClientFromRESTConfig(ctx, sharedCfg, clusterName, impConfig)
-}
-
-// createImpersonatedClientFromRESTConfig derives the impersonated client from
-// the already validated privileged-operation config. Callers performing a
-// multi-write operation must pass that exact snapshot; resolving the cluster
-// again here could reintroduce rotated credentials or bypass its fence.
-func (c *DebugSessionController) createImpersonatedClientFromRESTConfig(
 	ctx context.Context,
 	baseRestCfg *rest.Config,
 	clusterName string,
+	configured *breakglassv1alpha1.ClusterConfig,
 	impConfig *breakglassv1alpha1.ImpersonationConfig,
 ) (ctrlclient.Client, error) {
-	if baseRestCfg == nil {
-		return nil, fmt.Errorf("base REST config for cluster %s is nil", clusterName)
+	restCfg, err := c.impersonatedRESTConfig(ctx, baseRestCfg, clusterName, configured, impConfig)
+	if err != nil {
+		return nil, err
 	}
-	restCfg := rest.CopyConfig(baseRestCfg)
-
-	// If impersonation is configured, set up impersonation.
-	//
-	// Note that the resulting wire format is unchanged from before constrained
-	// impersonation existed: KEP-5284 adds no headers, and a ServiceAccount target
-	// with only the username set is exactly what the API server needs to select
-	// `serviceaccount` mode. So on a spoke that supports the feature this request is
-	// automatically constrained, and on an older spoke it is the same legacy
-	// impersonation it has always been — the same bytes either way.
-	// GetRESTConfig returns a POINTER INTO THE PROVIDER'S TTL CACHE, shared by every
-	// caller for this spoke — the webhook's RBAC probe and session SAR checks
-	// included. Writing Impersonate onto it would poison all of them for the rest of
-	// the cache TTL, silently running unrelated requests as the impersonated
-	// identity. Copy before mutating.
-	if impConfig != nil {
-		restCfg = rest.CopyConfig(restCfg)
-		if err := c.applyImpersonation(ctx, restCfg, clusterName, impConfig); err != nil {
-			return nil, err
-		}
-	}
-
 	client, err := ctrlclient.New(restCfg, ctrlclient.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create client for cluster %s: %w", clusterName, err)

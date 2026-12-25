@@ -145,6 +145,11 @@ Webhook delivery always uses `POST`, does not follow redirects, and succeeds
 only for a `2xx` response. Redirect and other response codes keep required
 audit delivery pending.
 
+Webhook sink diagnostics show only the URL origin, not its path or query.
+Debug-session webhook failure logs identify the destination by its index in
+the resolved template and report the failure stage or HTTP status, rather
+than transport error details.
+
 ### Chat Notifications (Slack and Mattermost)
 
 Set `webhook.payloadFormat: slack` to post approval notifications to a Slack or
@@ -390,12 +395,14 @@ emitters do not populate from target clusters. Inclusion selector terms match
 only events carrying labels; they are not a general namespace label lookup.
 
 **Upgrade compatibility:** enabled AuditConfigs containing
-`excludeNamespaces.selectorTerms` are rejected during reload. The last working
-configuration remains active, and the new configuration is reported with
-`Ready=False` / `ReloadFailed` (see [Reload failures](#reload-failures)). Convert selector exclusions to namespace patterns
-before upgrading or applying the configuration. On initial startup there is no
-previous configuration to retain. Adding labels to individual events does not
-make selector exclusions supported by AuditConfig.
+`excludeNamespaces.selectorTerms` are rejected during reload with
+`Ready=False` / `ReloadFailed`. An invalid addition leaves the working
+pipeline active only if **every** running AuditConfig is still present,
+enabled and unchanged. An invalid edit to a running config, or removing or
+disabling one while another is rejected, stops new delivery and makes
+API-only replicas unready. At startup or after disablement there is no
+pipeline to retain. See [Reload failures](#reload-failures). Convert selector
+exclusions to namespace patterns before upgrading or applying the configuration.
 
 Direct users of the filtered-sink library can supply namespace labels and use
 selector exclusions; absent labels fail closed in that lower-level API.
@@ -510,6 +517,16 @@ sinks:
 ```
 
 ## Reload failures
+
+Each API replica loads and refreshes its own pipeline, even with
+`--enable-controllers=false`. These API-only pods only **read** AuditConfigs;
+the controller pool owns status and reconciliation Events. Allow cluster-wide
+`get`, `list` and `watch` on AuditConfigs, credential reads in the controller
+namespace and access to each destination, including Event permissions for a
+Kubernetes sink. The API-only manager's `/readyz` fails while the pipeline
+is unavailable, including before initial sync. An intentionally disabled
+configuration or a retained working pipeline passes this check. It does not
+probe sink delivery; monitor each pod's queues and errors separately.
 
 A reload builds the new sinks (Secret reads, TLS and SASL setup) without
 blocking audit emitters or the authorization webhook, and within 30 seconds.

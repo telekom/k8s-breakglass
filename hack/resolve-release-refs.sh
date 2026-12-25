@@ -3,9 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Resolve the catalogue's public utility tags once, before release preparation,
-# and transfer only the resulting immutable manifest digests to that job.
-# Consumers of this directory must never fall back to the mutable chart tags.
+# Verify the signed build digests and check that the corresponding tags match.
 
 set -Eeuo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +13,7 @@ source "${script_dir}/validate-release-tag.sh"
 values_file="${1:?catalogue values file is required}"
 output_dir="${2:?release reference directory is required}"
 release_tag="${3:?utility release tag is required}"
+digest_dir="${4:?signed utility digest directory is required}"
 
 [[ -f "${values_file}" ]] || { echo "catalogue values file is missing: ${values_file}" >&2; exit 1; }
 validate_release_tag "${release_tag}" || {
@@ -52,12 +51,7 @@ done < <(UTILITY_RELEASE_TAG="${release_tag}" ruby -ryaml -e '
     image = images.fetch(key)
     repository = image.fetch("repository").to_s
     tag = ENV.fetch("UTILITY_RELEASE_TAG")
-    digest = ""
     abort("#{key} repository must be exactly #{expected_repository}") unless repository == expected_repository
-    abort("#{key} must specify either a tag or digest") if tag.empty? && digest.empty?
-    abort("#{key} cannot specify both tag and digest") unless tag.empty? || digest.empty?
-    abort("#{key} digest is not immutable") unless digest.empty? || digest.match?(/\Asha256:[0-9a-f]{64}\z/)
-    abort("#{key} tag contains unsafe characters") unless tag.empty? || tag.match?(/\A[0-9A-Za-z._-]+\z/)
     name = case key
       when "networkRepair" then "node"
       when "diagnosticArtifactCollector" then "diagnostic-artifact-collector"
@@ -65,7 +59,7 @@ done < <(UTILITY_RELEASE_TAG="${release_tag}" ruby -ryaml -e '
       when "clusterValidation" then "cluster-validator"
       else key
     end
-    puts [name, repository, tag, digest].join("|")
+    puts [name, repository, tag].join("|")
   end
 ' "${values_file}")
 
@@ -75,20 +69,15 @@ tmp_dir="$(mktemp -d "${output_dir}.tmp.XXXXXX")"
 trap 'rm -rf "${tmp_dir}"' EXIT
 
 for record in "${records[@]}"; do
-  IFS='|' read -r name repository tag digest <<<"${record}"
-  if [[ -z "${digest}" ]]; then
-    digests=()
-    while IFS= read -r resolved_digest; do
-      digests+=("${resolved_digest}")
-    done < <(docker buildx imagetools inspect "${repository}:${tag}" | awk '/^Digest:[[:space:]]+sha256:[0-9a-f]{64}$/ { print $2 }')
-    [ "${#digests[@]}" -eq 1 ] || {
-      echo "expected exactly one manifest digest for ${repository}:${tag}" >&2
-      exit 1
-    }
-    digest="${digests[0]}"
-  fi
+  IFS='|' read -r name repository tag <<<"${record}"
+  digest="$(<"${digest_dir}/${repository##*/}.digest")"
   [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
-    echo "resolved non-immutable digest for ${name}: ${digest}" >&2
+    echo "invalid signed build digest for ${name}" >&2
+    exit 1
+  }
+  resolved_digest="$(docker buildx imagetools inspect "${repository}:${tag}" | awk '$1 == "Digest:" { print $2 }')"
+  [[ "${resolved_digest}" == "${digest}" ]] || {
+    echo "published tag does not match signed build digest for ${name}" >&2
     exit 1
   }
   subject="${repository}@${digest}"

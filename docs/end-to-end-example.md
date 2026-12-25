@@ -315,9 +315,9 @@ clusters:
   name: breakglass
 users:
 - name: kube-apiserver
-  user:
-    # Token is optional - can use mTLS instead
-    token: <WEBHOOK_TOKEN>
+  # Breakglass does not read a bearer token. Leave the user empty, or opt in
+  # to mTLS with client-certificate-data/client-key-data (see clientAuth).
+  user: {}
 contexts:
 - context:
     cluster: breakglass

@@ -213,6 +213,15 @@ type Server struct {
 	// will be removed in a future release.
 	// +optional
 	TLSReloadDisabled bool `yaml:"tlsReloadDisabled,omitempty"`
+	// TLSAcceptPlainHTTP makes the HTTPS listener at ListenAddress serve
+	// plain HTTP as well: a connection whose first byte does not start a TLS
+	// handshake is served without TLS. It lets a proxy in front of the
+	// server move from HTTP to HTTPS without failed requests; turn it off
+	// when the move is done. Needs TLSCertFile and TLSKeyFile and no client
+	// certificate policy. The dedicated webhook listener never accepts plain
+	// HTTP.
+	// +optional
+	TLSAcceptPlainHTTP bool `yaml:"tlsAcceptPlainHTTP,omitempty"`
 	// Webhook optionally serves the SubjectAccessReview authorization webhook
 	// on a dedicated mTLS listener. Empty Webhook.ListenAddress keeps the
 	// webhook on ListenAddress only.
@@ -529,6 +538,23 @@ func (s Server) ValidateWebhook() error {
 	}
 	if w.IdentityRequired() && mode != tls.VerifyClientCertIfGiven && mode != tls.RequireAndVerifyClientCert {
 		return errors.New("server.webhook.requireCommonNameMatch needs server.webhook.clientAuth verifyIfGiven or require")
+	}
+	return nil
+}
+
+// ValidatePlainHTTP checks server.tlsAcceptPlainHTTP. It fails without
+// server TLS, and with a client certificate policy, because a plain HTTP
+// connection carries no client certificate.
+func (s Server) ValidatePlainHTTP() error {
+	if !s.TLSAcceptPlainHTTP {
+		return nil
+	}
+	if s.TLSCertFile == "" || s.TLSKeyFile == "" {
+		return errors.New("server.tlsAcceptPlainHTTP needs server.tlsCertFile and server.tlsKeyFile")
+	}
+	if mode, ok := clientAuthTypes[s.ClientAuth]; !ok || mode != tls.NoClientCert {
+		return fmt.Errorf("server.tlsAcceptPlainHTTP cannot be combined with server.clientAuth %q: "+
+			"a plain HTTP connection carries no client certificate", s.ClientAuth)
 	}
 	return nil
 }

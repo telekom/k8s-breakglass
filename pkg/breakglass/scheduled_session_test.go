@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/audit"
 	"go.uber.org/zap"
@@ -78,7 +80,7 @@ func TestScheduledSessionValidation(t *testing.T) {
 			}
 
 			// Test validation
-			_, err := session.ValidateCreate(context.Background(), session)
+			_, err := (&webhookv1alpha1.BreakglassSessionCustomValidator{}).ValidateCreate(context.Background(), session)
 			if (err != nil) != tt.validationError {
 				t.Errorf("%s: validation error mismatch. Expected error: %v, got error: %v", tt.name, tt.validationError, err)
 			}

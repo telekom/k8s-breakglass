@@ -15,6 +15,11 @@ import (
 	"time"
 )
 
+// IncrementalCrashFixtureCommand releases a bounded prefix after the first input
+// line and holds the rest behind a second gate. Crash tests release only the first
+// gate, so deleting the controller cannot race the producer finishing its output.
+const IncrementalCrashFixtureCommand = `echo ready; read line; head -c 131072 /dev/zero | tr '\0' a; read line || exit; head -c 400000 /dev/zero | tr '\0' a; echo unreached`
+
 // TerminalStreamResult is the client-visible outcome of one recorded stream.
 type TerminalStreamResult struct {
 	StatusCode  int

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
+  "id": "frontend-dependencies",
+  "title": "Frontend npm dependencies",
+  "description": "npm packages required by the Vue/TypeScript frontend workspace under frontend/.",
+  "extractor": "workspace-dependencies",
+  "renderer": "dependencies",
+  "inputs": {
+    "root": "frontend"
+  },
+  "presentation": {
+    "versionAttributes": [
+      "version",
+      "resolved"
+    ]
+  }
+}

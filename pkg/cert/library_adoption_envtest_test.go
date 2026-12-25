@@ -16,6 +16,8 @@ import (
 	"go.uber.org/zap"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -35,6 +37,7 @@ func TestLibraryCertificateBootstrapEnvtest(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, admissionv1.AddToScheme(scheme))
+	require.NoError(t, rbacv1.AddToScheme(scheme))
 	apiClient, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	ctx := context.Background()
@@ -53,10 +56,29 @@ func TestLibraryCertificateBootstrapEnvtest(t *testing.T) {
 		}},
 	}
 	require.NoError(t, apiClient.Create(ctx, webhook))
+	// Kubernetes only allows this user to list/watch Secrets with a matching metadata.name selector.
+	rotator, err := environment.AddUser(envtest.User{Name: namespace}, nil)
+	require.NoError(t, err)
+	require.NoError(t, apiClient.Create(ctx, &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: namespace},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{key.Name}, Verbs: []string{"get", "list", "watch", "update"}},
+			{APIGroups: []string{admissionv1.GroupName}, Resources: []string{"validatingwebhookconfigurations"}, Verbs: []string{"get", "list", "watch", "update"}},
+		},
+	}))
+	require.NoError(t, apiClient.Create(ctx, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: namespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: namespace},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: namespace}},
+	}))
+	restricted, err := client.New(rotator.Config(), client.Options{Scheme: scheme})
+	require.NoError(t, err)
+	err = restricted.List(ctx, &corev1.SecretList{}, client.InNamespace(namespace))
+	require.True(t, apierrors.IsForbidden(err), "unfiltered Secret LIST must be forbidden, got %v", err)
 	certDir := t.TempDir()
 	ready := make(chan struct{})
 	leadership := make(chan struct{})
-	certManager := NewManager(cfg, key.Name, key.Namespace, certDir, webhook.Name, ready, leadership, zap.NewNop().Sugar())
+	certManager := NewManager(rotator.Config(), key.Name, key.Namespace, certDir, webhook.Name, ready, leadership, zap.NewNop().Sugar())
 	require.Nil(t, certManager.rotatorAdder, "exercise the real library registration, not the characterization hook")
 	managerCtx, cancel := context.WithCancel(ctx)
 	result := make(chan error, 1)

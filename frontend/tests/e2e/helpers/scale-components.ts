@@ -217,8 +217,7 @@ export async function findAvailableEscalationCard(
     // Find a card that has a visible "Request access" button
     for (let i = 0; i < count; i++) {
       const card = cards.nth(i);
-      const requestButton = card.locator('[data-testid="request-access-button"]');
-      if (await requestButton.isVisible({ timeout: 1000 }).catch(() => false)) {
+      if (await selectAvailableCluster(page, card)) {
         return card;
       }
     }
@@ -266,8 +265,7 @@ export async function getAvailableEscalationCards(page: Page): Promise<import("@
 
   for (let i = 0; i < count; i++) {
     const card = cards.nth(i);
-    const requestButton = card.locator('[data-testid="request-access-button"]');
-    if (await requestButton.isVisible({ timeout: 500 }).catch(() => false)) {
+    if (await selectAvailableCluster(page, card)) {
       availableCards.push(card);
     }
   }
@@ -313,8 +311,7 @@ export async function findEscalationCardByName(
       if (policyName === escalationName || (name && name.trim() === escalationName)) {
         // If we need the card to be available, check for request button
         if (requireAvailable) {
-          const requestButton = card.locator('[data-testid="request-access-button"]');
-          if (await requestButton.isVisible({ timeout: 1000 }).catch(() => false)) {
+          if (await selectAvailableCluster(page, card)) {
             return card;
           }
           // Card found but not available
@@ -346,6 +343,23 @@ export async function findEscalationCardByName(
   }
 
   return card;
+}
+
+async function selectAvailableCluster(page: Page, card: import("@playwright/test").Locator): Promise<boolean> {
+  const requestButton = card.locator('[data-testid="request-access-button"]');
+  if (await requestButton.isVisible()) return true;
+  const picker = card.locator('[data-testid="cluster-select"]');
+  if (!(await picker.isVisible())) return false;
+  const id = await picker.getAttribute("id");
+  if (!id) return false;
+  const options = picker.locator('scale-dropdown-select-item:not([value=""])');
+  for (let i = 0; i < (await options.count()); i++) {
+    const cluster = await options.nth(i).getAttribute("value");
+    if (!cluster) continue;
+    await selectScaleDropdownOption(page, `[id="${id}"]`, cluster);
+    if (await requestButton.isVisible()) return true;
+  }
+  return false;
 }
 
 /**

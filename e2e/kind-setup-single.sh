@@ -798,8 +798,7 @@ clusters:
     insecure-skip-tls-verify: true
 users:
 - name: kube-apiserver
-  user:
-    token: dGhpc2lzanVzdGFkdW1teXRva2VuYXN3ZXNob3VsZG5vdG5lZWRvbmVoZXJl
+  user: {}
 current-context: webhook
 contexts:
 - name: webhook
@@ -1091,7 +1090,10 @@ cp "$TLS_DIR/server.key" "$KUSTOMIZE_CERTS_DIR/"
 # Install cert-manager to provide Certificate and Issuer CRDs
 # This is needed for the dev overlay which references these types
 log 'Installing cert-manager...'
-KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.13.3/cert-manager.yaml
+# GitHub release downloads intermittently fail (e.g. HTTP 618); retry instead of failing the whole setup.
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$TDIR/cert-manager.yaml" \
+  https://github.com/cert-manager/cert-manager/releases/download/v1.13.3/cert-manager.yaml
+KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL apply -f "$TDIR/cert-manager.yaml"
 log 'Waiting for cert-manager to be ready...'
 KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL wait --for=condition=available --timeout=120s -n cert-manager deployment/cert-manager
 KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL wait --for=condition=available --timeout=120s -n cert-manager deployment/cert-manager-webhook
@@ -1973,9 +1975,9 @@ fi
 # Start audit webhook receiver port-forward (for audit webhook tests)
 AUDIT_WEBHOOK_RECEIVER_PORT=8090
 log "Starting audit webhook receiver port-forward on port: $AUDIT_WEBHOOK_RECEIVER_PORT"
-start_keepalive_port_forward "$DEV_NS" "audit-webhook-receiver" ${AUDIT_WEBHOOK_RECEIVER_PORT} 80 >/dev/null 2>&1 || true
+start_keepalive_port_forward "$DEV_NS" "breakglass-audit-webhook-receiver" "$AUDIT_WEBHOOK_RECEIVER_PORT" 80 >/dev/null 2>&1 || true
 sleep 2
-if curl -s "http://localhost:${AUDIT_WEBHOOK_RECEIVER_PORT}/health" >/dev/null 2>&1; then
+if curl -fs "http://localhost:${AUDIT_WEBHOOK_RECEIVER_PORT}/health" >/dev/null 2>&1; then
   log "Audit webhook receiver ready at http://localhost:${AUDIT_WEBHOOK_RECEIVER_PORT}"
 else
   log "Warning: Audit webhook receiver not accessible on port ${AUDIT_WEBHOOK_RECEIVER_PORT} (tests may fail)"

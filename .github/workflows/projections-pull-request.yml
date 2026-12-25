@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+# Comments on a PR with what it changes in the projections. Runs from main with
+# upstream's code only, never the PR's, so it is safe for fork and Dependabot PRs.
+# See docs/projections-ci.md.
+name: Projections pull request
+
+on:
+  workflow_run:
+    workflows: [Projections]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  # A PR's newer run replaces its older one; each main commit's run is compared on its own.
+  group: projections-pull-request-${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha || format('{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
+  cancel-in-progress: ${{ github.event.workflow_run.event == 'pull_request' }}
+
+jobs:
+  pull-request:
+    if: ${{ github.event.workflow_run.conclusion != 'cancelled' }}
+    uses: githubnext/projections/.github/workflows/pull-request.yml@a5a4b2e521c846dc565c538f1d0a781e648fbda4 # v0.12.0
+    permissions:
+      actions: read # the runs and their artifacts
+      contents: read # merge commits
+      pull-requests: write # the comment and the Artifacts tab
+    with:
+      retention-days: 7
+      html: true
+      pr-artifacts: true
+
+  images:
+    needs: pull-request
+    if: ${{ !cancelled() && needs.pull-request.result != 'skipped' }}
+    uses: githubnext/projections/.github/workflows/pull-request-images.yml@a5a4b2e521c846dc565c538f1d0a781e648fbda4 # v0.12.0
+    permissions:
+      actions: read # the compared runs
+      contents: write # the images, on projections-snapshots
+      pull-requests: write # the comment

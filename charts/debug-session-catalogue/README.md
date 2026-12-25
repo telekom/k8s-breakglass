@@ -105,11 +105,16 @@ images:
 Images are an interface, not a dependency of this chart: each image must
 provide the command in its profile's `command`/`args` values and should be
 reviewed for the capabilities requested by that profile. Restricted profiles
-run as UID/GID 65532 with a read-only root filesystem and no added
-capabilities. The network utility is therefore elevated and disabled by
-default because its packet and node inspection tools require root/capability
-access. Mutable tags are not valid release inputs and must not be used in
-production.
+run as UID/GID 65532 with a read-only root filesystem and drop all Linux
+capabilities. They can run DNS and connection checks, but including `tcpdump`
+in the image does not let it open a packet socket: that requires `NET_RAW`.
+To capture traffic from a specific Pod, use the
+[approved selected-Pod capture workflow](../../utils/network-debug/RUNBOOK.md#server-owned-selected-pod-capture)
+where configured. Do not grant `NET_RAW` to a restricted profile.
+
+The network utility profile is elevated and disabled by default because its
+packet and node inspection tools require root and additional capabilities.
+Mutable tags are not valid release inputs and must not be used in production.
 
 The `storage-diagnostics` profile mounts the image's `/scratch`, `/reports`,
 and writable `/tmp` paths. The `dump-access` profile mounts the approved source

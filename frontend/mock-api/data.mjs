@@ -1,5 +1,7 @@
 import { randomUUID } from "crypto";
 
+const now = () => new Date(process.env.MOCK_API_FIXED_TIME || Date.now());
+
 export const CURRENT_USER_EMAIL = "mock.user@breakglass.dev";
 export const PARTNER_USER_EMAIL = "partner.user@breakglass.dev";
 export const MOCK_APPROVER_GROUPS = ["platform-emergency", "platform-oncall", "prod-approvers"];
@@ -18,7 +20,7 @@ const mockDebugPodTemplates = [
   {
     metadata: {
       name: "netshoot-base",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Netshoot Debug Pod",
@@ -46,7 +48,7 @@ const mockDebugPodTemplates = [
   {
     metadata: {
       name: "alpine-minimal",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Alpine Minimal",
@@ -75,7 +77,7 @@ const mockDebugPodTemplates = [
   {
     metadata: {
       name: "busybox-tools",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "BusyBox Tools",
@@ -100,7 +102,7 @@ const mockDebugSessionTemplates = [
   {
     metadata: {
       name: "standard-debug",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Standard Debug Access",
@@ -237,7 +239,7 @@ const mockDebugSessionTemplates = [
   {
     metadata: {
       name: "ephemeral-debug",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Ephemeral Container Debug",
@@ -319,7 +321,7 @@ const mockDebugSessionTemplates = [
   {
     metadata: {
       name: "node-debug",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Node-Level Debug",
@@ -457,7 +459,7 @@ const mockDebugSessionTemplates = [
   {
     metadata: {
       name: "lab-debug",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Lab Cluster Debug",
@@ -497,7 +499,7 @@ const mockDebugSessionTemplates = [
   {
     metadata: {
       name: "logs-only",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Logs Only Access",
@@ -528,7 +530,7 @@ const mockDebugSessionTemplates = [
   {
     metadata: {
       name: "storage-benchmark",
-      creationTimestamp: new Date().toISOString(),
+      creationTimestamp: now().toISOString(),
     },
     spec: {
       displayName: "Storage Benchmark",
@@ -601,14 +603,14 @@ function baseDebugSession({
   canApprove,
   canReject,
 }) {
-  const creationTimestamp = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const creationTimestamp = new Date(now().getTime() - 30 * 60 * 1000).toISOString();
   const startsAt =
-    scheduledStartTime || (state === "Active" ? new Date(Date.now() - 15 * 60 * 1000).toISOString() : undefined);
+    scheduledStartTime || (state === "Active" ? new Date(now().getTime() - 15 * 60 * 1000).toISOString() : undefined);
   const expiresAt =
     state === "Active" || state === "PendingApproval"
-      ? new Date(Date.now() + expiresInMinutes * 60 * 1000).toISOString()
+      ? new Date(now().getTime() + expiresInMinutes * 60 * 1000).toISOString()
       : state === "Expired"
-        ? new Date(Date.now() - 30 * 60 * 1000).toISOString()
+        ? new Date(now().getTime() - 30 * 60 * 1000).toISOString()
         : undefined;
 
   return {
@@ -648,8 +650,8 @@ function baseDebugSession({
       ],
       allowedPods,
       ...(allowedPodOperations && { allowedPodOperations }),
-      ...(approvedBy && { approvedBy, approvedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString() }),
-      ...(rejectedBy && { rejectedBy, rejectedAt: new Date().toISOString(), rejectionReason }),
+      ...(approvedBy && { approvedBy, approvedAt: new Date(now().getTime() - 20 * 60 * 1000).toISOString() }),
+      ...(rejectedBy && { rejectedBy, rejectedAt: now().toISOString(), rejectionReason }),
     },
     mock: {
       owner: requestedBy,
@@ -678,7 +680,7 @@ const mockDebugSessions = [
         displayName: "Partner User",
         email: PARTNER_USER_EMAIL,
         role: "participant",
-        joinedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        joinedAt: new Date(now().getTime() - 10 * 60 * 1000).toISOString(),
       },
     ],
   }),
@@ -757,7 +759,7 @@ const mockDebugSessions = [
     cluster: "production-apac",
     state: "Pending",
     reason: "Scheduled maintenance window debugging",
-    scheduledStartTime: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+    scheduledStartTime: new Date(now().getTime() + 2 * 60 * 60 * 1000).toISOString(),
     allowedPodOperations: { exec: true, attach: true, logs: true, portForward: true },
   }),
   // Additional session: Logs-only for support team
@@ -857,9 +859,9 @@ export function updateDebugSessionState(name, state, opts = {}) {
 
   if (state === "Active") {
     session.status.approvedBy = opts.approvedBy || CURRENT_USER_EMAIL;
-    session.status.approvedAt = new Date().toISOString();
-    session.status.startsAt = new Date().toISOString();
-    session.status.expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    session.status.approvedAt = now().toISOString();
+    session.status.startsAt = now().toISOString();
+    session.status.expiresAt = new Date(now().getTime() + 60 * 60 * 1000).toISOString();
     session.status.allowedPods = [
       {
         name: `netshoot-${randomUUID().slice(0, 5)}`,
@@ -873,13 +875,13 @@ export function updateDebugSessionState(name, state, opts = {}) {
 
   if (state === "Failed" || state === "Rejected") {
     session.status.rejectedBy = opts.rejectedBy || CURRENT_USER_EMAIL;
-    session.status.rejectedAt = new Date().toISOString();
+    session.status.rejectedAt = now().toISOString();
     session.status.rejectionReason = opts.reason || "Rejected via mock API";
   }
 
   if (state === "Terminated") {
     session.status.terminatedBy = CURRENT_USER_EMAIL;
-    session.status.terminatedAt = new Date().toISOString();
+    session.status.terminatedAt = now().toISOString();
     session.status.terminationReason = opts.reason || "Terminated by user";
   }
 
@@ -896,7 +898,7 @@ export function joinDebugSession(name, role = "viewer") {
     session.status.participants.push({
       user: CURRENT_USER_EMAIL,
       role,
-      joinedAt: new Date().toISOString(),
+      joinedAt: now().toISOString(),
     });
   }
 
@@ -909,7 +911,7 @@ export function leaveDebugSession(name) {
 
   const participant = session.status.participants?.find((p) => p.user === CURRENT_USER_EMAIL);
   if (participant && participant.role !== "owner") {
-    participant.leftAt = new Date().toISOString();
+    participant.leftAt = now().toISOString();
   }
 
   return session;
@@ -921,7 +923,7 @@ export function renewDebugSession(name, extendBy = "1h") {
 
   // Parse extendBy (simple parsing for mock)
   const hours = parseInt(extendBy) || 1;
-  session.status.expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+  session.status.expiresAt = new Date(now().getTime() + hours * 60 * 60 * 1000).toISOString();
   session.status.renewalCount = (session.status.renewalCount || 0) + 1;
 
   return session;
@@ -1104,7 +1106,7 @@ export function getTemplateClusters(templateName) {
         required: template.spec.requiresApproval,
         approverGroups: template.spec.approverGroups,
       },
-      status: { healthy: true, lastChecked: new Date().toISOString() },
+      status: { healthy: true, lastChecked: now().toISOString() },
     };
 
     // If there are multiple bindings, include bindingOptions array
@@ -1157,7 +1159,6 @@ const buildGroupRange = (prefix, count) =>
 const LARGE_APPROVER_STACK = buildGroupRange("mega-approver", 24);
 const LARGE_REQUESTER_STACK = buildGroupRange("mega-requester", 18);
 
-const now = () => new Date();
 const minutesFromNow = (minutes) => new Date(now().getTime() + minutes * 60 * 1000).toISOString();
 
 const azureIssuer = "https://login.microsoftonline.com/partners-tenant/v2.0";
@@ -1863,7 +1864,7 @@ export function updateSessionState(name, state, opts = {}) {
   if (state === "Canceled") {
     session.status.reason = opts.reason || "Canceled via mock API";
     session.status.reasonEnded = opts.reasonEnded || "canceled";
-    session.status.canceledAt = opts.canceledAt || new Date().toISOString();
+    session.status.canceledAt = opts.canceledAt || now().toISOString();
   }
   if (state === "Dropped") {
     session.status.reason = opts.reason || "Session dropped";

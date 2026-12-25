@@ -1272,14 +1272,6 @@ func TestDebugSession_E2E_PodCopy(t *testing.T) {
 		return false
 	}, defaultTimeout, defaultInterval, "source ephemeral container must actually run before copying")
 
-	// Ensure debug-copies namespace exists
-	debugCopiesNs := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "debug-copies",
-		},
-	}
-	_ = cli.Create(ctx, debugCopiesNs)
-
 	// Create kubectl-debug session template with pod copy enabled
 	template := &breakglassv1alpha1.DebugSessionTemplate{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1288,11 +1280,11 @@ func TestDebugSession_E2E_PodCopy(t *testing.T) {
 		Spec: breakglassv1alpha1.DebugSessionTemplateSpec{
 			DisplayName:     "E2E Pod Copy Template",
 			Mode:            breakglassv1alpha1.DebugSessionModeKubectlDebug,
-			TargetNamespace: "debug-copies",
+			TargetNamespace: targetPod.Namespace,
 			KubectlDebug: &breakglassv1alpha1.KubectlDebugConfig{
 				PodCopy: &breakglassv1alpha1.PodCopyConfig{
 					Enabled:         true,
-					TargetNamespace: "debug-copies",
+					TargetNamespace: targetPod.Namespace,
 					TTL:             "1h",
 				},
 			},
@@ -1332,14 +1324,14 @@ func TestDebugSession_E2E_PodCopy(t *testing.T) {
 
 	// Create pod copy via API
 	copyResult, err := api.CreatePodCopy(ctx, t, session.Name, helpers.PodCopyRequest{
-		Namespace:  "default",
+		Namespace:  targetPod.Namespace,
 		PodName:    targetPod.Name,
 		DebugImage: helpers.GetTmuxDebugImage(),
 	})
 
 	require.NoError(t, err, "Pod copy must succeed with a pre-existing source ephemeral container")
 	require.NotEmpty(t, copyResult.CopyName)
-	require.Equal(t, "debug-copies", copyResult.CopyNamespace)
+	require.Equal(t, targetPod.Namespace, copyResult.CopyNamespace)
 	copyPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      copyResult.CopyName,

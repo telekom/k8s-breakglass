@@ -510,8 +510,8 @@ Never force-remove a Pod/finalizer/Lease merely because a timestamp expired.
 Run the focused unit and snapshot tests:
 
 ```sh
-go test ./api/v1alpha1 ./api/v1alpha1/applyconfiguration/ssa ./pkg/breakglass/debug \
-  -run '^Test(NodeMaintenance|Kexec)' -count=1
+go -C api test ./v1alpha1 ./v1alpha1/applyconfiguration/ssa -run '^Test(NodeMaintenance|Kexec)' -count=1
+go test ./internal/ssatest ./pkg/breakglass/debug -run '^Test(NodeMaintenance|Kexec)' -count=1
 ```
 
 `bash hack/node-maintenance-controller-kind.sh` creates an owned disposable Kind

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -363,12 +365,12 @@ func TestApplyDebugSessionStatusRecordsExpiredPreparedOutcome(t *testing.T) {
 				require.True(t, breakglassv1alpha1.AllowsExpiredActiveEphemeralOperationOutcome(old.Status, desired.Status, time.Now()))
 
 				require.NoError(t, ApplyDebugSessionStatus(context.Background(), fakeClient, desired))
-				_, err := desired.ValidateUpdate(context.Background(), old, desired)
+				_, err := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, desired)
 				require.NoError(t, err)
 
 				invalid := desired.DeepCopy()
 				invalid.Status.Message = "unrelated status change"
-				_, err = invalid.ValidateUpdate(context.Background(), old, invalid)
+				_, err = (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, invalid)
 				require.Error(t, err)
 
 				for _, alter := range []func(*breakglassv1alpha1.DebugSessionStatus){
@@ -392,7 +394,7 @@ func TestApplyDebugSessionStatusRecordsExpiredPreparedOutcome(t *testing.T) {
 					alter(&invalid.Status)
 					require.False(t, breakglassv1alpha1.AllowsExpiredActiveEphemeralOperationOutcome(old.Status, invalid.Status, time.Now()))
 					require.Error(t, validateDebugSessionStatusMutation(old.Status, invalid.Status, time.Now()))
-					_, err := invalid.ValidateUpdate(context.Background(), old, invalid)
+					_, err := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, invalid)
 					require.Error(t, err)
 				}
 			})
@@ -456,17 +458,17 @@ func TestDebugSessionValidateUpdatePreparedOperationCompleteness(t *testing.T) {
 			operation := valid
 			test.mutate(&operation)
 			old, newObj := newSession(operation)
-			_, err := newObj.ValidateUpdate(context.Background(), old, newObj)
+			_, err := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, newObj)
 			require.Error(t, err)
 		})
 	}
 	_, unchanged := newSession(breakglassv1alpha1.KubectlDebugOperation{ID: "legacy", State: breakglassv1alpha1.KubectlDebugOperationPrepared})
 	old := unchanged.DeepCopy()
 	unchanged.Status.Message = "legacy operation retained"
-	_, err := unchanged.ValidateUpdate(context.Background(), old, unchanged)
+	_, err := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, unchanged)
 	require.NoError(t, err)
 	old, accepted := newSession(valid)
-	_, err = accepted.ValidateUpdate(context.Background(), old, accepted)
+	_, err = (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, accepted)
 	require.NoError(t, err)
 }
 

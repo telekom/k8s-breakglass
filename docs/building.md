@@ -152,6 +152,7 @@ directories without introducing another published base image.
 | Dependency surface | Update owner |
 | --- | --- |
 | Root `go.mod` / `go.sum`, including indirect modules | Dependabot `gomod` |
+| `api/go.mod` / `api/go.sum` (minimum versions for consumers of the api module) | By hand, when the api code needs newer dependencies or `govulncheck` flags a minimum |
 | Source-built utility tools: `utils/network-debug/pwru` (pwru) and `utils/images/storage-debug/kubestr` (kubestr) `go.mod` / `go.sum`, including the linked `golang.org/x/*` modules | Dependabot `gomod` |
 | Frontend `package.json` / `package-lock.json`, production and development dependencies | Dependabot `npm` |
 | Pinned actions in `.github/workflows/` | Dependabot `github-actions` |
@@ -174,8 +175,11 @@ their own module under `hack/tools/<tool>/` with a `tool` directive.
 Dependabot `gomod` updates only the tool modules in those `go.mod`/`go.sum`
 files; `make <tool>` and the `install-kind` composite action build the tool
 from them, and `go.sum` authenticates every downloaded module. Separate modules
-keep each tool on exactly its own upstream dependency graph. The exception is
-gosec's `golang.org/x/tools` floor, raised manually ahead of gosec's own
+keep each tool on its own upstream dependency graph, with explicit dependency
+floors for security fixes. Updating the controller module does not update
+these separate tool modules. For gosec, validate a dependency refresh with
+`go -C hack/tools/gosec mod verify` and build the scanner from that module.
+gosec's `golang.org/x/tools` floor is also raised manually ahead of its own
 requirement when a new Go export-data format needs it. Minor/patch tool
 releases arrive together in one `go-tools-minor-patch` PR across all
 `hack/tools/*` modules, each major tool release in its own `go-tools-major` PR,

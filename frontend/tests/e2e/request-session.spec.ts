@@ -64,12 +64,6 @@ test.describe.serial("Request Session via UI", () => {
     // Fill request form - wait for modal animation to complete
     await waitForScaleModal(page, '[data-testid="request-modal"]');
 
-    // Select cluster (if multiple available)
-    const clusterSelect = page.locator('[data-testid="cluster-select"]');
-    if (await clusterSelect.isVisible()) {
-      await clusterSelect.selectOption({ index: 0 });
-    }
-
     // Enter reason
     const reason = "UI E2E Test - Debugging production issue 12345";
     await fillScaleTextarea(page, '[data-testid="reason-input"]', reason);

@@ -11,9 +11,97 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
+	"github.com/telekom/k8s-breakglass/pkg/breakglass"
+	"github.com/telekom/k8s-breakglass/pkg/cli"
+	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/config"
+	"github.com/telekom/k8s-breakglass/pkg/impersonation"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	crcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+type cacheManager struct {
+	ctrl.Manager
+	informers *informertest.FakeInformers
+}
+
+func (m cacheManager) GetCache() crcache.Cache { return m.informers }
+
+func TestAPIOnlyInvalidatesWarmClusterAlias(t *testing.T) {
+	ctx := t.Context()
+	log := zap.NewNop().Sugar()
+	scheme := runtime.NewScheme()
+	require.NoError(t, breakglassv1alpha1.AddToScheme(scheme))
+	scheme.AddKnownTypeWithName(corev1.SchemeGroupVersion.WithKind("Secret"), &metav1.PartialObjectMetadata{})
+	mgr := cacheManager{informers: &informertest.FakeInformers{Scheme: scheme}}
+	first := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "one"}}
+	first.Spec.ConstrainedImpersonation = &breakglassv1alpha1.ConstrainedImpersonationConfig{
+		Support: breakglassv1alpha1.ConstrainedImpersonationDisabled,
+	}
+	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first).Build()
+	provider := cluster.NewClientProvider(hub, log)
+	cfg := &cli.Config{EnableAPI: true, EnableControllers: false}
+	require.NoError(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log))
+	_, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
+	require.NoError(t, err)
+
+	capabilities := breakglass.ProbeCapabilityCache()
+	for _, key := range []string{first.Name, "one/spoke", "two/spoke"} {
+		t.Cleanup(func() { breakglass.ForgetProbeCapability(key) })
+		capabilities.RecordConfigured(key, impersonation.SupportNo, impersonation.ModeLegacy)
+	}
+	second := &breakglassv1alpha1.ClusterConfig{ObjectMeta: metav1.ObjectMeta{Name: first.Name, Namespace: "two"}}
+	require.NoError(t, hub.Create(ctx, second))
+	informer, err := mgr.informers.FakeInformerFor(ctx, second)
+	require.NoError(t, err)
+	informer.Add(second)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get(first.Name).Support)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get("two/spoke").Support)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get("one/spoke").Support)
+	_, err = provider.GetAcrossAllNamespaces(ctx, first.Name)
+	require.ErrorContains(t, err, "multiple ClusterConfigs")
+	capabilities.RecordProbe("two/spoke", impersonation.ModeUserInfo, true, "v1.36.0")
+	require.NoError(t, hub.Delete(ctx, second))
+	informer.Delete(second)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get("two/spoke").Support)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get("one/spoke").Support)
+	found, err := provider.GetAcrossAllNamespaces(ctx, first.Name)
+	require.NoError(t, err)
+	require.Equal(t, first.Namespace, found.Namespace)
+
+	capabilities.RecordConfigured(first.Name, impersonation.SupportNo, impersonation.ModeLegacy)
+	statusOnly := first.DeepCopy()
+	statusOnly.ResourceVersion = "status-update"
+	informer.Update(first, statusOnly)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get(first.Name).Support)
+	require.Equal(t, impersonation.SupportNo, capabilities.Get("one/spoke").Support)
+	next := statusOnly.DeepCopy()
+	next.Generation++
+	next.ResourceVersion = "spec-update"
+	next.Spec.ConstrainedImpersonation.Support = breakglassv1alpha1.ConstrainedImpersonationAuto
+	informer.Update(statusOnly, next)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get(first.Name).Support)
+	require.Equal(t, impersonation.SupportUnknown, capabilities.Get("one/spoke").Support)
+
+	mgr.informers.Error = errors.New("watch unavailable")
+	require.ErrorIs(t, registerClusterCacheHandlers(ctx, cfg, mgr, provider, log), mgr.informers.Error)
+	require.ErrorIs(t, registerClusterCacheHandlers(ctx, &cli.Config{EnableControllers: true}, mgr, provider, log), mgr.informers.Error)
+
+	core, logs := observer.New(zap.InfoLevel)
+	require.NoError(t, registerClusterCacheHandlers(ctx, &cli.Config{EnableFrontend: true}, mgr, provider, zap.New(core).Sugar()))
+	entries := logs.All()
+	require.Len(t, entries, 1)
+	require.Subset(t, entries[0].ContextMap(), map[string]any{"enable_api": false, "enable_controllers": false})
+}
 
 func TestResolveStringConfig(t *testing.T) {
 	tests := []struct {
@@ -184,5 +272,16 @@ func TestServerWebhookTLSValidatedWithHTTPListener(t *testing.T) {
 	err := validateServerTLS(server, true)
 	if err == nil || !strings.Contains(err.Error(), "server.webhook.clientAuth") {
 		t.Fatalf("HTTP listener enabled: want server.webhook error, got %v", err)
+	}
+}
+
+func TestServerPlainHTTPValidatedWithHTTPListener(t *testing.T) {
+	server := config.Server{ListenAddress: ":8080", TLSAcceptPlainHTTP: true}
+	if err := validateServerTLS(server, false); err != nil {
+		t.Fatalf("HTTP listener disabled: %v", err)
+	}
+	err := validateServerTLS(server, true)
+	if err == nil || !strings.Contains(err.Error(), "server.tlsAcceptPlainHTTP") {
+		t.Fatalf("HTTP listener enabled: want server.tlsAcceptPlainHTTP error, got %v", err)
 	}
 }

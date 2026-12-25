@@ -340,6 +340,41 @@ describe("BreakglassService", () => {
     expect(historicalEntry.sessionActive).toBeNull();
   });
 
+  it("keeps the approval deadline and the scheduled start on the card's session", async () => {
+    mockClient.get
+      .mockResolvedValueOnce({
+        data: [
+          { spec: { allowed: { groups: ["ops"], clusters: ["alpha"] }, escalatedGroup: "ops" } },
+          { spec: { allowed: { groups: ["sec"], clusters: ["beta"] }, escalatedGroup: "sec" } },
+        ],
+      })
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({
+        data: [
+          {
+            metadata: { name: "pending-1" },
+            spec: { grantedGroup: "ops", cluster: "alpha" },
+            status: { state: "Pending", timeoutAt: "2026-12-01T01:00:00Z" },
+          },
+          {
+            metadata: { name: "scheduled-1" },
+            spec: { grantedGroup: "sec", cluster: "beta", scheduledStartTime: "2026-12-01T02:00:00Z" },
+            status: { state: "WaitingForScheduledTime" },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ data: [] });
+
+    const breakglasses = await service.getBreakglasses();
+
+    const pending = breakglasses.find((bg) => bg.cluster === "alpha") as Breakglass;
+    expect(pending.sessionPending?.status?.timeoutAt).toBe("2026-12-01T01:00:00Z");
+
+    const scheduled = breakglasses.find((bg) => bg.cluster === "beta") as Breakglass;
+    expect(scheduled.sessionPending?.status?.state).toBe("WaitingForScheduledTime");
+    expect(scheduled.sessionPending?.spec?.scheduledStartTime).toBe("2026-12-01T02:00:00Z");
+  });
+
   it("includes provided reason when requesting breakglass for test-user", async () => {
     const fakeAuth2 = {
       getAccessToken: async () => "tok",

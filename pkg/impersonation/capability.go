@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // Support is a spoke's detected constrained-impersonation capability.
@@ -61,6 +63,10 @@ type Capability struct {
 
 	// DeterminedAt is when the record was written.
 	DeterminedAt time.Time
+
+	// A name can be reused before the informer clears the old verdict.
+	ClusterConfigUID        types.UID
+	ClusterConfigGeneration int64
 }
 
 // UsesConstrained reports whether breakglass should build a constrained identity

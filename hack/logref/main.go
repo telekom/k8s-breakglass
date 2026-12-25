@@ -88,7 +88,7 @@ func run(root string, check bool) error {
 	if check {
 		return fmt.Errorf("%s is out of date with the log calls in the code; run `go run ./hack/logref` and commit the result", docPath)
 	}
-	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil { // #nosec G703 -- fixed docPath under the developer-supplied repository root.
 		return fmt.Errorf("write %s: %w", docPath, err)
 	}
 	return nil
@@ -258,7 +258,8 @@ func scan(root string) (map[string]*entry, map[string]bool, error) {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel != "." && skipDir(path, d.Name()) {
+			// api/ is a nested module, but it ships in the controller.
+			if rel != "." && rel != "api" && skipDir(path, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

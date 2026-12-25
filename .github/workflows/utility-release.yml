@@ -84,7 +84,11 @@ jobs:
       - name: Validate GitHub Actions workflow schemas
         # The repository's workflow shell blocks have a separate ShellCheck
         # policy; keep actionlint focused on workflow/schema/expression errors.
-        run: go -C hack/tools/actionlint tool actionlint -ignore 'SC[0-9]+' "${GITHUB_WORKSPACE}"/.github/workflows/*.yml
+        # actionlint v1.7.12 does not know the `queue` key of `concurrency` yet.
+        run: >-
+          go -C hack/tools/actionlint tool actionlint -ignore 'SC[0-9]+'
+          -ignore 'unexpected key "queue" for "concurrency"'
+          "${GITHUB_WORKSPACE}"/.github/workflows/*.yml
       - name: Export declared image matrix
         id: matrix
         run: echo "matrix=$(hack/utility-release-contract.sh matrix | jq -c '[.[] as $image | ["linux/amd64", "linux/arm64"][] as $platform | $image + {platform:$platform}]')" >>"${GITHUB_OUTPUT}"
@@ -218,7 +222,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Resume verified image or build immutable digest first
         id: resolve
         env:
@@ -268,7 +272,7 @@ jobs:
           exit 1
       - name: Generate complete linux/amd64 SPDX SBOM
         if: steps.resolve.outputs.reuse != 'true'
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ steps.resolve.outputs.amd64_subject }}
           format: spdx-json
@@ -277,7 +281,7 @@ jobs:
           upload-release-assets: false
       - name: Generate complete linux/arm64 SPDX SBOM
         if: steps.resolve.outputs.reuse != 'true'
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ steps.resolve.outputs.arm64_subject }}
           format: spdx-json

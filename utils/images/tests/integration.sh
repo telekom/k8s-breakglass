@@ -231,7 +231,7 @@ echo "checking storage-report command modes and real tools"
 dry_output=$(run_storage_read_only --path /scratch --size-mb 1 \
     --runtime-seconds 1 --ioping-count 1 --dry-run)
 printf '%s\n' "$dry_output" | grep -F 'schema_version=storage-debug/v1' >/dev/null
-printf '%s\n' "$dry_output" | grep -F 'filename=/scratch/.storage-debug-fio.XXXXXX' >/dev/null
+printf '%s\n' "$dry_output" | grep -F 'filename=/proc/self/fd/3' >/dev/null
 
 stdout_output=$(run_storage --path /scratch --size-mb 1 --runtime-seconds 1 --ioping-count 1)
 printf '%s\n' "$stdout_output" | grep -F 'fio_status=pass' >/dev/null

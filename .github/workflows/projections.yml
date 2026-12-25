@@ -1,0 +1,130 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+# SPDX-License-Identifier: Apache-2.0
+
+# Extracts the projections in .github/projections/ from a PR's merge commit or
+# from main. projections-pull-request.yml comments on the PR afterwards.
+# See docs/projections-ci.md.
+name: Projections
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: projections-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Runs PR code (Go type checking, helm template): read-only and no secrets.
+  projections:
+    name: Projections
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the first parent, for the catalogue's diffs
+          persist-credentials: false
+      # Pinned to a commit, the action would install the latest CLI. Read the
+      # release from the pins' version comment, which Dependabot updates too.
+      - name: Read the pinned Projections release
+        id: pin
+        run: |
+          pins="$(sed -nE 's|^ +(- )?uses: githubnext/projections[^@]*@||p' .github/workflows/*.yml | sort -u)"
+          if [[ ! "${pins}" =~ ^[0-9a-f]{40}\ \#\ (v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Pin every githubnext/projections use to the same '<commit> # vX.Y.Z', found: ${pins//$'\n'/, }"
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >>"${GITHUB_OUTPUT}"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            api/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.1
+      - name: Extract and enforce projections
+        id: project
+        uses: githubnext/projections@a5a4b2e521c846dc565c538f1d0a781e648fbda4 # v0.12.0
+        with:
+          version: ${{ steps.pin.outputs.version }}
+          trust: true
+          fail-on-error: true
+          enforce: true
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 0 }}
+      - name: Test the structural rules
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+        run: |
+          for rules in .github/projections/*/rules.yaml; do
+            "${PROJECTIONS_CLI}" check -p "$(basename "$(dirname "${rules}")")" --trust --no-render
+          done
+      # The PR comment needs main's saved extraction of the exact merge base.
+      # This compares with the merge's first parent, whether or not it has one.
+      - name: Compare the merge with its first parent
+        if: github.event_name == 'pull_request'
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
+        run: |
+          # Exit status 1 is a projection that failed on one side, such as a
+          # base definition of a file the PR removed: "Diff unavailable".
+          "${PROJECTIONS_CLI}" compare --all --artifact "${ARTIFACT_DIR}" --trust \
+            HEAD^1..HEAD --output "${RUNNER_TEMP}/comparisons.json" || [[ $? == 1 ]]
+      - name: Build the catalogue
+        env:
+          PROJECTIONS_CLI: ${{ steps.project.outputs.cli-path }}
+          ARTIFACT_DIR: ${{ steps.project.outputs.directory }}
+          COMPARISONS: ${{ github.event_name == 'pull_request' && format('{0}/comparisons.json', runner.temp) || '' }}
+        run: |
+          .github/scripts/projections-site.sh "${ARTIFACT_DIR}" "${RUNNER_TEMP}/catalogue" "${COMPARISONS}"
+          .github/scripts/test-projections-pages.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: projections-html
+          path: ${{ runner.temp }}/catalogue
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  # The catalogue on https://telekom.github.io/k8s-breakglass/, for main and
+  # same-repository PRs. Fork and Dependabot PRs have a read-only token.
+  publish:
+    name: Publish Projections on GitHub Pages
+    needs: projections
+    if: >-
+      ${{ github.repository == 'telekom/k8s-breakglass' &&
+          (github.event_name == 'push' ||
+           (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    concurrency:
+      group: projections-pages-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # gh-pages
+      pull-requests: read # which previews are still open
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: projections-html
+          path: ${{ runner.temp }}/catalogue
+      - name: Publish the catalogue and remove closed PRs' previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.pull_request.number || 'main' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: .github/scripts/projections-pages.sh "${TARGET}" "${RUNNER_TEMP}/catalogue"

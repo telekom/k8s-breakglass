@@ -357,6 +357,63 @@ cannot be listed/evaluated, or namespace labels required for a selector-based
 namespace rule cannot be loaded, the authorization request is denied instead of
 falling through to RBAC or breakglass session authorization.
 
+For `impersonationRules`, `namespaces` matches only the impersonated
+ServiceAccount's namespace, never the target resource's namespace. The
+pattern `"*"` also matches users, groups and other identities without a
+namespace. Set `identityResources: ["serviceaccounts"]` to limit it. The
+DenyPolicy CRD rejects new combinations of `actionVerbs` and non-empty
+`namespaces` (`patterns` or `selectorTerms`) even with the validating
+webhook disabled. The webhook enforces the same rule on create and update.
+An empty filter is allowed. Updating the CRD does not rewrite stored rules.
+For a stored mixed rule, the authorization webhook denies actions matching
+its scope, mode, verb, resource and API group without reading namespace
+labels. Other actions and identity checks are unaffected by this rule.
+The webhook logs the policy
+name and zero-based rule path (for example, `spec.impersonationRules[1]`
+for the second rule). The caller receives a generic fail-closed denial.
+
+Hubs before Kubernetes 1.30 do not ratchet CRD validation by default: they also
+reject later updates to a stored policy that still has such a rule.
+
+Before upgrading, list the rules that need migration:
+
+```bash
+kubectl get denypolicies -o json | jq -r '.items[] | .metadata.name as $n
+  | (.spec.impersonationRules // []) | to_entries[]
+  | select((.value.actionVerbs // [] | length) > 0
+      and (((.value.namespaces.patterns // []) + (.value.namespaces.selectorTerms // [])) | length) > 0)
+  | "\($n): spec.impersonationRules[\(.key)]"'
+```
+
+Remove `namespaces` from them to retain the action denial. Apply
+the updated DenyPolicy CRD before rolling out the controller. Only add
+a separate `serviceaccounts` identity rule with `namespaces` if you also want
+to deny those identities. The two rules deny independently, not as an
+intersection.
+
+The webhook reads the identity namespace's labels
+only after scope, mode and identity match and no namespace name pattern
+already denies the request. It shares one live lookup across impersonation,
+resource and session rules for this SAR. A missing namespace or failed
+required lookup denies impersonation; a successful read of an unlabeled
+namespace still evaluates `DoesNotExist`.
+
+### Collection requests
+
+Collection requests are evaluated conservatively because a SubjectAccessReview
+does not identify every object selected by a list, watch, or delete-collection
+request. A matching rule with `resourceNames` can therefore deny a nameless
+`list`/`watch`, or a `deletecollection`, when the requested collection could
+contain a protected name. A named `get` or a named `list`/`watch` that does not
+match `resourceNames` keeps the usual name-by-name behavior.
+
+A namespace-less `list`/`watch` can overlap a rule with namespace patterns or
+selector terms, so that request is denied when the rule otherwise matches.
+SubjectAccessReview does not distinguish an all-namespaces request from a
+cluster-scoped collection. To avoid blocking unrelated cluster-scoped
+collections, limit namespace-filtered rules to the resource kinds they are
+intended to protect instead of using a resource wildcard.
+
 > **Debug Session Override:** Active debug sessions bypass deny policy evaluation
 > for pod-level operations. When a user has an active `DebugSession` authorizing a
 > specific pod and operation, the webhook grants access **before** deny policies

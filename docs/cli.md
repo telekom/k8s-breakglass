@@ -24,6 +24,10 @@ make build-bgctl
 ./bin/bgctl version
 ```
 
+`go install github.com/telekom/k8s-breakglass/cmd/bgctl@<version>` is not supported: the root
+`go.mod` uses the local api module through a `replace` directive, which `go install` rejects
+for remote modules. Build from a checkout or use a release binary.
+
 ### Option 2: Download Pre-built Binary
 
 ```bash
@@ -216,6 +220,9 @@ that satisfies it, so restricted templates need no extra flags:
 
 Fields set in the template's `kubectlDebug.ephemeralContainers.securityContext`
 still replace the requested values on the server.
+For a non-privileged template, the server also sets an omitted effective
+`allowPrivilegeEscalation` to `false` and rejects an effective `true`, even
+when client defaults are disabled.
 
 | Flag | Description |
 |------|-------------|

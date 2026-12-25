@@ -162,20 +162,20 @@ func Parse() *Config {
 	flag.BoolVar(&config.EnableHTTP2, "enable-http2", getEnvBool("ENABLE_HTTP2", false),
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	flag.BoolVar(&config.EnableWebhooks, "enable-webhooks", getEnvBool("ENABLE_WEBHOOKS", true),
-		"Enable webhook manager for BreakglassSession, BreakglassEscalation, ClusterConfig, IdentityProvider and MailProvider")
+		"Enable the CRD admission webhook manager. SubjectAccessReview authorization requires --enable-api instead")
 	flag.StringVar(&config.PodNamespace, "pod-namespace", getEnvString("POD_NAMESPACE", "default"),
 		"The namespace where the pod is running (used for event recording)")
 
 	// Component enable flags for multi-instance deployments
 	// By default, all components are enabled for backwards compatibility
 	flag.BoolVar(&config.EnableFrontend, "enable-frontend", getEnvBool("ENABLE_FRONTEND", true),
-		"Enable the frontend API endpoints. Use false when deploying a webhook-only instance")
+		"Start the shared HTTP server even when the API is disabled. API replicas also serve frontend assets")
 	flag.BoolVar(&config.EnableAPI, "enable-api", getEnvBool("ENABLE_API", true),
-		"Enable the API controller for BreakglassSession and BreakglassEscalation endpoints. Use false when deploying a webhook-only instance")
+		"Enable the REST API and SubjectAccessReview authorization webhook, including any dedicated listener")
 	flag.BoolVar(&config.EnableCleanup, "enable-cleanup", getEnvBool("ENABLE_CLEANUP", true),
-		"Enable the background cleanup routine for expired sessions. Use false when deploying a webhook-only instance")
+		"Enable background cleanup of expired sessions. Disable on API-only and admission-only replicas")
 	flag.BoolVar(&config.EnableControllers, "enable-controllers", getEnvBool("ENABLE_CONTROLLERS", true),
-		"Enable Kubernetes reconcilers, cache invalidation handlers, ClusterConfig checker, and escalation status updater. Shared cache field indexes remain enabled")
+		"Enable Kubernetes controllers, cluster checks and status updates. Required for multi-provider login and mail reload. When disabled, API replicas retain indexes, client invalidation and read-only AuditConfig watches for SARs")
 	flag.BoolVar(&config.EnableValidatingWebhooks, "enable-validating-webhooks", getEnvBool("ENABLE_VALIDATING_WEBHOOKS", true),
 		"Enable validating webhooks for breakglass CRDs. Disable when running a frontend/API-only instance")
 
@@ -207,7 +207,7 @@ func Parse() *Config {
 	flag.BoolVar(&config.DisableEmail, "disable-email", getEnvBool("BREAKGLASS_DISABLE_EMAIL", false),
 		"Disable email notifications for breakglass session requests")
 	flag.BoolVar(&config.DisableSessionRateLimit, "disable-session-rate-limit", getEnvBool("BREAKGLASS_DISABLE_SESSION_RATE_LIMIT", false),
-		"Disable per-user session creation rate limiting (for testing and development only)")
+		"Relax the per-user session creation limit for testing only. Does not change authorization webhook limits")
 	flag.BoolVar(&config.DisableTrafficMirror, "disable-traffic-mirror", getEnvBool("BREAKGLASS_DISABLE_TRAFFIC_MIRROR", false),
 		"Refuse new trafficMirror debug sessions; existing mirrors are still removed")
 	flag.BoolVar(&config.DisableDebugSessionUnservedKindHandling, "disable-debug-session-unserved-kind-handling",

@@ -617,7 +617,10 @@ setup_hub_cluster() {
   
   # Install cert-manager to provide Certificate and Issuer CRDs
   log "Installing cert-manager..."
-  KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.13.3/cert-manager.yaml
+  # GitHub release downloads intermittently fail (e.g. HTTP 618); retry instead of failing the whole setup.
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$TDIR/cert-manager.yaml" \
+    https://github.com/cert-manager/cert-manager/releases/download/v1.13.3/cert-manager.yaml
+  KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL apply -f "$TDIR/cert-manager.yaml"
   log "Waiting for cert-manager to be ready..."
   KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL wait --for=condition=available --timeout=120s -n cert-manager deployment/cert-manager
   KUBECONFIG="$HUB_KUBECONFIG" $KUBECTL wait --for=condition=available --timeout=120s -n cert-manager deployment/cert-manager-webhook

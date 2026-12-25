@@ -60,7 +60,8 @@ jobs:
           collect() {
             local runs dropped
             runs="$(gh api --paginate "${api}/actions/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100" |
-              jq -cs --arg self "${self_path}" '[.[].workflow_runs[] | select(.path != $self)]
+              jq -cs --arg self "${self_path}" '[.[].workflow_runs[]
+                  | select(.path != $self)]
                 | group_by(.workflow_id) | map(sort_by([.conclusion != "cancelled", .run_number]))')" &&
             jq -r '.[] | last | ["workflow " + .name, .status, .conclusion // ""] | @tsv' <<<"${runs}" &&
             dropped="$(jq -c '[.[] | .[:-1][] | select(.conclusion == "cancelled") | .check_suite_id]' <<<"${runs}")" &&
@@ -127,7 +128,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Every workflow that runs on push to main, with any dispatch inputs.
+          # Every workflow that runs on push to main and supports workflow_dispatch,
+          # with any dispatch inputs. projections.yml is intentionally omitted:
+          # githubnext/projections supports only pull_request and push events
+          # (not workflow_dispatch), and PR comparison resolution queries event=push.
           DISPATCH: |
             audit-delivery.yml
             catalogue-utility-integration.yml -f ref=main

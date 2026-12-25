@@ -43,7 +43,7 @@ Using deprecated `NewSimpleClientset()` - should migrate when non-deprecated alt
 **Status:** ✅ Acceptable - Test code only  
 **Impact:** None - Test-specific usage  
 **Files:**
-- `api/v1alpha1/validation_helpers_test.go` (multiple occurrences)
+- `internal/webhook/v1alpha1/validation_helpers_test.go` (multiple occurrences)
 
 **Description:**
 Test code uses `context.TODO()` for validation function calls. This is acceptable in test code but production code should always use proper contexts (fixed in #248).
@@ -97,7 +97,7 @@ Added a tmux-enabled debug image and updated E2E templates/tests to set the tmux
 
 **Status:** ✅ Fixed in PR #248  
 **Impact:** High - Could cause webhook timeouts  
-**File:** `api/v1alpha1/validation_helpers.go:116`
+**File:** `internal/webhook/v1alpha1/validation_helpers.go` (moved from `api/v1alpha1/validation_helpers.go`)
 
 **Description:**
 Production webhook validation code used `context.TODO()` as fallback when context was nil.

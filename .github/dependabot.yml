@@ -24,6 +24,9 @@ updates:
       - dependency-name: "k8s.io/kube-openapi"
       - dependency-name: "sigs.k8s.io/kustomize/*"
         versions: [">= 0.21.3"]
+      # v1 declares dario.cat/mergo, so the update job fails on this old path.
+      - dependency-name: "github.com/imdario/mergo"
+        versions: [">= 1.0.0"]
     schedule:
       interval: "daily"
     cooldown:
@@ -51,6 +54,25 @@ updates:
     allow:
       - dependency-type: "all"
     ignore:
+      # k8s.io 0.38 and kube-openapi from 2026-10 on use
+      # structured-merge-diff/v7. controller-runtime v0.25 uses v6 and does not
+      # compile with them. Drop these entries with controller-runtime v0.26.
+      # Listed one by one: k8s.io/klog/v2 has versions above 0.38.
+      - dependency-name: "k8s.io/api"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apiextensions-apiserver"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apimachinery"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apiserver"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/client-go"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/component-base"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/component-helpers"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/kube-openapi"
       # v0.32+ declares cel.dev/cel-go, not the legacy path used by Kubernetes.
       - dependency-name: "github.com/google/cel-go"
         versions: [">= 0.32.0"]
@@ -88,6 +110,13 @@ updates:
     commit-message:
       prefix: "deps(go)"
     open-pull-requests-limit: 10
+
+  - package-ecosystem: "pip"
+    directory: "/hack"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps(ci)"
 
   - package-ecosystem: "npm"
     directory: "/frontend"
@@ -139,6 +168,11 @@ updates:
     schedule:
       interval: "daily"
     groups:
+      # The Projections action and its reusable workflows must stay on one
+      # release (projections.yml checks it). First, so it wins over "*".
+      projections:
+        patterns:
+          - "githubnext/projections*"
       actions-major:
         patterns:
           - "*"

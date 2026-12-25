@@ -264,8 +264,10 @@ Hub status conflicts always retry before further target writes, including for
 auxiliary resources configured with a warning failure policy.
 Activation retries use the persisted approved template and preserve every
 tracked auxiliary creation intent and UID until cleanup. Recovery requires a
-non-empty session UID and creation operation identity matching the existing
-resource; another resource from the same session cannot be adopted.
+previously recorded resource UID, non-empty session UID and creation operation
+identity matching the existing resource. An interrupted create with no recorded
+UID remains unresolved and needs operator recovery; see
+[cleanup recovery](debug-session-cleanup.md#retiring-residuals-the-controller-cannot-prove-gone).
 Creating the object proves API persistence, not admission-cache readiness;
 verify workload admission and exception removal against the target Kyverno
 version in the live integration test.

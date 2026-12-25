@@ -17,16 +17,10 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"context"
-
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // DebugPodTemplateConditionType defines condition types for DebugPodTemplate.
@@ -254,8 +248,6 @@ type DebugPodTemplate struct {
 	Status DebugPodTemplateStatus `json:"status,omitempty"`
 }
 
-//+kubebuilder:webhook:path=/validate-breakglass-t-caas-telekom-com-v1alpha1-debugpodtemplate,mutating=false,failurePolicy=fail,sideEffects=None,groups=breakglass.t-caas.telekom.com,resources=debugpodtemplates,verbs=create;update,versions=v1alpha1,name=debugpodtemplate.validation.breakglass.t-caas.telekom.com,admissionReviewVersions={v1,v1beta1}
-
 // SetCondition updates or adds a condition in the DebugPodTemplate status
 func (dpt *DebugPodTemplate) SetCondition(condition metav1.Condition) {
 	apimeta.SetStatusCondition(&dpt.Status.Conditions, condition)
@@ -264,39 +256,6 @@ func (dpt *DebugPodTemplate) SetCondition(condition metav1.Condition) {
 // GetCondition retrieves a condition by type from the DebugPodTemplate status
 func (dpt *DebugPodTemplate) GetCondition(condType string) *metav1.Condition {
 	return apimeta.FindStatusCondition(dpt.Status.Conditions, condType)
-}
-
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type
-func (dpt *DebugPodTemplate) ValidateCreate(ctx context.Context, obj *DebugPodTemplate) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDebugPodTemplate(obj)
-	if result.IsValid() {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugPodTemplate"}, obj.Name, result.Errors)
-}
-
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type
-func (dpt *DebugPodTemplate) ValidateUpdate(ctx context.Context, oldObj, newObj *DebugPodTemplate) (admission.Warnings, error) {
-	// Use shared validation function for consistent validation between webhooks and reconcilers
-	result := ValidateDebugPodTemplate(newObj)
-	if result.IsValid() {
-		return nil, nil
-	}
-	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "breakglass.t-caas.telekom.com", Kind: "DebugPodTemplate"}, newObj.Name, result.Errors)
-}
-
-// ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type
-func (dpt *DebugPodTemplate) ValidateDelete(ctx context.Context, obj *DebugPodTemplate) (admission.Warnings, error) {
-	return nil, nil
-}
-
-// SetupWebhookWithManager registers webhooks for DebugPodTemplate
-func (dpt *DebugPodTemplate) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	InitWebhookClient(mgr.GetClient(), mgr.GetCache())
-	return ctrl.NewWebhookManagedBy(mgr, &DebugPodTemplate{}).
-		WithValidator(dpt).
-		Complete()
 }
 
 func validateDebugPodTemplateSpec(template *DebugPodTemplate) field.ErrorList {
@@ -352,5 +311,5 @@ type DebugPodTemplateList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&DebugPodTemplate{}, &DebugPodTemplateList{})
+	objects = append(objects, &DebugPodTemplate{}, &DebugPodTemplateList{})
 }

@@ -62,11 +62,11 @@ type Recording struct {
 // the recording plus frame headers; data must not be modified afterwards.
 func ParseBytes(data []byte) (*Recording, error) {
 	rec, err := parse(bytes.NewReader(data), func(n uint64, reader io.Reader, offset int64) ([]byte, error) {
-		if uint64(len(data))-uint64(offset) < n {
+		if uint64(len(data))-uint64(offset) < n { // #nosec G115 -- offset counts bytes already read, so it is in [0, len(data)].
 			return nil, io.ErrUnexpectedEOF
 		}
-		payload := data[offset : offset+int64(n) : offset+int64(n)]
-		if _, err := io.CopyN(io.Discard, reader, int64(n)); err != nil {
+		payload := data[offset : offset+int64(n) : offset+int64(n)]       // #nosec G115 -- n <= MaxFramePayload (64 MiB), checked by parse.
+		if _, err := io.CopyN(io.Discard, reader, int64(n)); err != nil { // #nosec G115 -- n <= MaxFramePayload (64 MiB), checked by parse.
 			return nil, err
 		}
 		return payload, nil

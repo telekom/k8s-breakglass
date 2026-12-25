@@ -337,7 +337,7 @@ func TestNodeDebugPodGetsSessionMOTD(t *testing.T) {
 func TestPodCopyMOTDOnlyInDebugger(t *testing.T) {
 	scheme := newKubectlTestScheme()
 	session := motdKubectlSession("copy-motd-session", &breakglassv1alpha1.KubectlDebugConfig{
-		PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "debug-copies", TTL: "1h"},
+		PodCopy: &breakglassv1alpha1.PodCopyConfig{Enabled: true, TargetNamespace: "production", TTL: "1h"},
 	}, nil)
 	sourcePod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "app-pod", Namespace: "production", UID: "pod-app-uid"},
@@ -353,7 +353,7 @@ func TestPodCopyMOTDOnlyInDebugger(t *testing.T) {
 	otherPod.Name, otherPod.UID = "other-pod", "pod-other-uid"
 	targetClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sourcePod, otherPod,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "debug-copies", UID: "debug-copies-uid"}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "production", UID: "production-uid"}},
 	).Build()
 	hubClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).Build()
 	handler := newTestKubectlDebugHandler(hubClient, &mockClientProvider{clients: map[string]ctrlclient.Client{"test-cluster": targetClient}})

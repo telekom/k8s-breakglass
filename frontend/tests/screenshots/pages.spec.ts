@@ -1,5 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
-import { navigateWithRouter, performMockLogin } from "./helpers";
+import { navigateWithRouter, performMockLogin, setTheme, type ThemeMode } from "./helpers";
 
 /**
  * UI Screenshot Tests for Breakglass Frontend
@@ -43,37 +43,6 @@ async function expectNoHorizontalOverflow(page: Page, context: string) {
   expect(dimensions.bodyScrollWidth, `${context}: body should not overflow horizontally`).toBeLessThanOrEqual(
     dimensions.bodyClientWidth + 1,
   );
-}
-
-/** Theme mode type for screenshot tests. */
-type ThemeMode = "light" | "dark" | "high-contrast" | "high-contrast-dark";
-
-// Helper to set theme (light, dark, or high-contrast) using Playwright's color scheme emulation
-// This triggers the app's prefers-color-scheme media query handling
-async function setTheme(page: Page, theme: ThemeMode) {
-  if (theme === "high-contrast") {
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.evaluate(() => {
-      document.documentElement.setAttribute("data-theme", "light");
-      document.documentElement.setAttribute("data-mode", "light");
-      document.documentElement.setAttribute("data-high-contrast", "true");
-    });
-  } else if (theme === "high-contrast-dark") {
-    await page.emulateMedia({ colorScheme: "dark" });
-    await page.evaluate(() => {
-      document.documentElement.setAttribute("data-theme", "dark");
-      document.documentElement.setAttribute("data-mode", "dark");
-      document.documentElement.setAttribute("data-high-contrast", "true");
-    });
-  } else {
-    await page.emulateMedia({ colorScheme: theme });
-    await page.evaluate((t) => {
-      document.documentElement.setAttribute("data-theme", t);
-      document.documentElement.setAttribute("data-mode", t);
-      document.documentElement.removeAttribute("data-high-contrast");
-    }, theme);
-  }
-  await page.waitForTimeout(200);
 }
 
 // Page definitions for screenshot capture

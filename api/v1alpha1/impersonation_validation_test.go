@@ -483,6 +483,14 @@ func TestValidateImpersonationDenyRules(t *testing.T) {
 			"",
 		},
 		{
+			"valid action rule with empty namespaces filter",
+			[]ImpersonationDenyRule{{
+				ActionVerbs: []string{"get"},
+				Namespaces:  &NamespaceFilter{},
+			}},
+			"",
+		},
+		{
 			"unknown mode",
 			[]ImpersonationDenyRule{{Modes: []ImpersonationMode{"future"}}},
 			"future",
@@ -501,6 +509,26 @@ func TestValidateImpersonationDenyRules(t *testing.T) {
 				ActionVerbs: []string{"get"},
 			}},
 			"separate authorization requests",
+		},
+		{
+			"namespaces patterns and actionVerbs combined",
+			[]ImpersonationDenyRule{{
+				ActionVerbs: []string{"get"},
+				Namespaces:  &NamespaceFilter{Patterns: []string{"prod"}},
+			}},
+			"namespaces and actionVerbs cannot be combined",
+		},
+		{
+			"namespaces selectorTerms and actionVerbs combined",
+			[]ImpersonationDenyRule{{
+				ActionVerbs: []string{"get"},
+				Namespaces: &NamespaceFilter{
+					SelectorTerms: []NamespaceSelectorTerm{{
+						MatchLabels: map[string]string{"env": "prod"},
+					}},
+				},
+			}},
+			"namespaces and actionVerbs cannot be combined",
 		},
 		{
 			"targetResources without actionVerbs",

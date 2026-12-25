@@ -1,6 +1,6 @@
 module github.com/telekom/k8s-breakglass/hack/tools/controller-gen
 
-go 1.27.4
+go 1.27.5
 
 tool sigs.k8s.io/controller-tools/cmd/controller-gen
 

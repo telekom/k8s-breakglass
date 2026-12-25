@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schemas.projections.githubnext.com/definition/v0.json",
+  "id": "go-dependencies",
+  "title": "Go dependencies",
+  "description": "Go modules required by the root breakglass controller and CLI module (go.mod).",
+  "extractor": "go-dependencies",
+  "renderer": "dependencies",
+  "presentation": {
+    "versionAttributes": ["version", "replace", "go", "toolchain"]
+  }
+}

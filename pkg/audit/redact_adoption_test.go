@@ -11,9 +11,9 @@ import (
 
 func TestLibraryRedactURLCompatibility(t *testing.T) {
 	for _, test := range []struct{ raw, expected string }{
-		{"https://example.com/events?", "https://example.com/events"},
-		{"/events?token=secret#fragment", "/events"},
-		{"https://example.com/events#%73ecret", "https://example.com/events"},
+		{"https://example.com/events?", "https://example.com"},
+		{"/events?token=secret#fragment", ""},
+		{"https://example.com/events#%73ecret", "https://example.com"},
 		{"://invalid", "<invalid-url>"},
 		{"opaque:secret", "<invalid-url>"},
 	} {

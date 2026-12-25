@@ -86,8 +86,53 @@ func TestEventTypes(t *testing.T) {
 }
 
 func TestRedactURL(t *testing.T) {
-	assert.Equal(t, "https://hooks.example/events", redactURL("https://user:secret@hooks.example/events?token=secret#fragment"))
+	assert.Equal(t, "https://hooks.example", redactURL("https://user:secret@hooks.example/events?token=secret#fragment"))
 	assert.Equal(t, "<invalid-url>", redactURL("://bad"))
+}
+
+func TestWebhookSinkDiagnosticsOmitPaths(t *testing.T) {
+	const eventURL = "https://collector.example/events"
+	const batchURL = "https://collector.example/batch"
+	for _, batch := range []bool{false, true} {
+		for _, status := range []int{0, http.StatusServiceUnavailable} {
+			t.Run(fmt.Sprintf("batch=%t/status=%d", batch, status), func(t *testing.T) {
+				core, logs := observer.New(zap.DebugLevel)
+				sink := NewWebhookSink(WebhookSinkConfig{Name: "collector", URL: eventURL, BatchURL: batchURL}, zap.New(core))
+				created := logs.FilterMessage("Webhook audit sink created").All()
+				require.Len(t, created, 1)
+				assert.Equal(t, "https://collector.example", created[0].ContextMap()["url"])
+				assert.Equal(t, "https://collector.example", created[0].ContextMap()["batchURL"])
+				sink.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if batch {
+						assert.Equal(t, batchURL, req.URL.String())
+					} else {
+						assert.Equal(t, eventURL, req.URL.String())
+					}
+					if status != 0 {
+						return &http.Response{StatusCode: status, Header: make(http.Header), Body: http.NoBody}, nil
+					}
+					return nil, errors.New("connection failed")
+				})
+				var err error
+				if batch {
+					err = sink.WriteBatch(context.Background(), []*Event{{ID: "event"}})
+				} else {
+					err = sink.Write(context.Background(), &Event{ID: "event"})
+				}
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), "/events")
+				assert.NotContains(t, err.Error(), "/batch")
+				if status != 0 {
+					assert.Contains(t, err.Error(), "503")
+				}
+				for _, entry := range logs.All() {
+					output := fmt.Sprintf("%s %#v", entry.Message, entry.ContextMap())
+					assert.NotContains(t, output, "/events")
+					assert.NotContains(t, output, "/batch")
+				}
+			})
+		}
+	}
 }
 
 func TestWebhookSinkRedactsTransportURL(t *testing.T) {

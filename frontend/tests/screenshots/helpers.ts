@@ -1,6 +1,25 @@
 import type { Page } from "@playwright/test";
+import { SCREENSHOT_TIME } from "./clock";
+
+export type ThemeMode = "light" | "dark" | "high-contrast" | "high-contrast-dark";
+
+export async function setTheme(page: Page, theme: ThemeMode) {
+  const dark = theme === "dark" || theme === "high-contrast-dark";
+  await page.emulateMedia({ colorScheme: dark ? "dark" : "light" });
+  await page.evaluate(
+    ({ mode, highContrast }) => {
+      document.documentElement.setAttribute("data-theme", mode);
+      document.documentElement.setAttribute("data-mode", mode);
+      if (highContrast) document.documentElement.setAttribute("data-high-contrast", "true");
+      else document.documentElement.removeAttribute("data-high-contrast");
+    },
+    { mode: dark ? "dark" : "light", highContrast: theme.startsWith("high-contrast") },
+  );
+  await page.waitForTimeout(200);
+}
 
 export async function performMockLogin(page: Page) {
+  await page.clock.setFixedTime(new Date(SCREENSHOT_TIME));
   await page.goto("/");
   await page.waitForLoadState("networkidle");
 

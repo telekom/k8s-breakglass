@@ -4,15 +4,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Behavioral contract test for release reference production. The fake docker
-# command proves tags are resolved to one immutable manifest digest and that a
-# malformed registry response fails closed.
+# command checks the ordinary path from signed build digests to release refs.
 
 set -Eeuo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 test_dir="$(mktemp -d)"
 trap 'rm -rf "${test_dir}"' EXIT
-mkdir -p "${test_dir}/bin" "${test_dir}/refs"
+mkdir -p "${test_dir}/bin" "${test_dir}/refs" "${test_dir}/digests"
+for utility in workload-debug network-debug storage-debug node-maintenance diagnostic-artifact-collector dump-reader cluster-validator; do
+  printf 'sha256:%064d\n' 1 >"${test_dir}/digests/${utility}.digest"
+done
 ruby -ryaml -e '
   values = YAML.safe_load(File.read(ARGV.fetch(0)), aliases: false)
   %w[workload network storage networkRepair diagnosticArtifactCollector dumpAccess clusterValidation].each do |key|
@@ -36,12 +38,12 @@ cat >"${test_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 [ "$1 $2 $3" = "buildx imagetools inspect" ]
-printf 'Name: %s\nDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' "$4"
+printf 'Name: %s\nDigest: sha256:%064d\n' "$4" 1
 EOF
 chmod 700 "${test_dir}/bin/docker"
 
 PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
-  "${test_dir}/values.yaml" "${test_dir}/refs" v0.1.0
+  "${test_dir}/values.yaml" "${test_dir}/refs" v0.1.0 "${test_dir}/digests"
 [ "$(find "${test_dir}/refs" -name '*.ref' | wc -l | tr -d ' ')" -eq 7 ]
 ruby -e '
   expected = {
@@ -64,7 +66,7 @@ while IFS= read -r ref; do
   IFS='|' read -r name repository digest signature sbom provenance <"${ref}"
   [[ "${name}" =~ ^[a-z][a-z-]*$ ]]
   [[ "${repository}" =~ ^ghcr\.io/telekom/k8s-breakglass/utils/(workload-debug|network-debug|storage-debug|node-maintenance|diagnostic-artifact-collector|dump-reader|cluster-validator)$ ]]
-  [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]]
+  [ "${digest}" = "$(printf 'sha256:%064d' 1)" ]
   [[ "${sbom}" == verified && "${provenance}" == verified && "${signature}" == verified ]]
 done < <(find "${test_dir}/refs" -name '*.ref' -print | sort)
 
@@ -75,22 +77,34 @@ printf 'Name: %s\nDigest: not-a-digest\n' "$4"
 EOF
 chmod 700 "${test_dir}/bin/docker"
 if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
-  "${test_dir}/values.yaml" "${test_dir}/refs" v0.1.0; then
+  "${test_dir}/values.yaml" "${test_dir}/refs" v0.1.0 "${test_dir}/digests"; then
   echo "malformed registry digest was accepted" >&2
+  exit 1
+fi
+
+cat >"${test_dir}/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+printf 'Name: %s\nDigest: sha256:%064d\n' "$4" 2
+EOF
+chmod 700 "${test_dir}/bin/docker"
+if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
+  "${test_dir}/values.yaml" "${test_dir}/refs" v0.1.0 "${test_dir}/digests" >/dev/null 2>&1; then
+  echo "registry digest differing from the signed build digest was accepted" >&2
   exit 1
 fi
 
 cp "${test_dir}/values.yaml" "${test_dir}/wrong-path-values.yaml"
 ruby -pi -e 'gsub("ghcr.io/telekom/k8s-breakglass/utils/workload-debug", "ghcr.io/telekom/k8s-breakglass/workload-debug")' "${test_dir}/wrong-path-values.yaml"
 if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
-  "${test_dir}/wrong-path-values.yaml" "${test_dir}/refs" v0.1.0 >/dev/null 2>&1; then
+  "${test_dir}/wrong-path-values.yaml" "${test_dir}/refs" v0.1.0 "${test_dir}/digests" >/dev/null 2>&1; then
   echo "legacy sibling utility repository was accepted" >&2
   exit 1
 fi
 
 for invalid_tag in v0.1 v1.2.3-. v1.2.3-a..b v1.2.3-01; do
   if PATH="${test_dir}/bin:${PATH}" "${script_dir}/resolve-release-refs.sh" \
-    "${test_dir}/values.yaml" "${test_dir}/refs" "${invalid_tag}" >/dev/null 2>&1; then
+    "${test_dir}/values.yaml" "${test_dir}/refs" "${invalid_tag}" "${test_dir}/digests" >/dev/null 2>&1; then
     echo "invalid semver release tag was accepted: ${invalid_tag}" >&2
     exit 1
   fi

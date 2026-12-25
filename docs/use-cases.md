@@ -403,6 +403,7 @@ spec:
       requireImageDigest: true
     podCopy:
       enabled: true
+      targetNamespace: default
       ttl: "1h"
   allowed:
     clusters: ["prod-cluster-1"]

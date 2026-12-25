@@ -63,10 +63,18 @@ without orphaning spoke resources (see the uninstall steps in
 are retained by the baseline-aware status merge.
 
 Cleanup preserves UID-less create-operation intents even when `Created` was already
-recorded. Such intents never authorize a name-only lookup or deletion. A later
-persisted UID outcome replaces only the same operation and full resource identity;
-conflicting UIDs remain separate inventory. Legacy child resources without an
-operation ID still require the explicit original-UID recovery annotation.
+recorded. Auxiliary resources with such an intent are not adopted or recreated
+on retry, even if a matching object exists or the name is currently absent.
+If the create succeeded but its response or UID status write was lost, the
+auxiliary deployment cannot be automatically recovered and cleanup cannot
+complete. An operator must investigate the target, resolve any outstanding
+create and resource, then follow the
+[acknowledgement procedure](#retiring-residuals-the-controller-cannot-prove-gone)
+once the residual is verified gone. Matching annotations or content are not
+proof of ownership. A persisted UID outcome replaces only the same operation
+and full resource identity; conflicting UIDs remain separate inventory. Legacy
+child resources without an operation ID still require the explicit original-UID
+recovery annotation.
 
 Residual identities include API version and kind. Injected ephemeral-container
 history is retained for audit but does not by itself indicate failed cleanup;

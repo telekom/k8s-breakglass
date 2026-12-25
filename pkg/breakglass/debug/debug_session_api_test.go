@@ -7408,6 +7408,74 @@ func TestDebugSessionAPIController_HandleRenewDebugSession(t *testing.T) {
 		assert.Equal(t, int32(1), updatedSession.Status.RenewalCount)
 	})
 
+	t.Run("renew without template constraints applies activation defaults", func(t *testing.T) {
+		startsAt := metav1.NewTime(now.Add(-time.Hour))
+		tests := []struct {
+			name         string
+			extendBy     string
+			renewalCount int32
+			resolved     *breakglassv1alpha1.DebugSessionTemplateSpec
+			wantStatus   int
+			wantMessage  string
+		}{
+			{name: "unbounded extension rejected", extendBy: "1000h", wantStatus: http.StatusForbidden, wantMessage: "maximum duration of 4h"},
+			{name: "extension past default max duration rejected", extendBy: "2h", wantStatus: http.StatusForbidden, wantMessage: "maximum duration of 4h"},
+			{name: "default renewal count enforced", extendBy: "30m", renewalCount: 3, wantStatus: http.StatusForbidden, wantMessage: "maximum renewals (3)"},
+			{name: "empty constraints block uses defaults", extendBy: "1000h", resolved: &breakglassv1alpha1.DebugSessionTemplateSpec{Constraints: &breakglassv1alpha1.DebugSessionConstraints{}}, wantStatus: http.StatusForbidden, wantMessage: "maximum duration of 4h"},
+			{name: "extension within default max duration allowed", extendBy: "1h", wantStatus: http.StatusOK},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				expires := metav1.NewTime(now.Add(2 * time.Hour))
+				session := breakglassv1alpha1.DebugSession{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-session", Namespace: "default"},
+					Spec: breakglassv1alpha1.DebugSessionSpec{
+						Cluster:     "production",
+						TemplateRef: "catalogue-profile",
+						RequestedBy: "alice@example.com",
+					},
+					Status: breakglassv1alpha1.DebugSessionStatus{
+						State:            breakglassv1alpha1.DebugSessionStateActive,
+						StartsAt:         &startsAt,
+						ExpiresAt:        &expires,
+						RenewalCount:     tt.renewalCount,
+						ResolvedTemplate: tt.resolved,
+					},
+				}
+				fakeClient := fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(&session).
+					WithStatusSubresource(&session).
+					Build()
+				ctrl := NewDebugSessionAPIController(logger, fakeClient, nil, nil)
+				router := gin.New()
+				router.Use(func(c *gin.Context) {
+					c.Set("legacy_identity_allowed", true) // Authenticated single-provider fixture.
+					c.Set("username", "alice@example.com")
+					c.Next()
+				})
+				require.NoError(t, ctrl.Register(router.Group("/api/v1/"+ctrl.BasePath())))
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/debugSessions/test-session/renew", strings.NewReader(`{"extendBy":"`+tt.extendBy+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+
+				require.Equal(t, tt.wantStatus, w.Code, w.Body.String())
+				var stored breakglassv1alpha1.DebugSession
+				require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Name: "test-session", Namespace: "default"}, &stored))
+				if tt.wantStatus != http.StatusOK {
+					assert.Contains(t, w.Body.String(), tt.wantMessage)
+					assert.WithinDuration(t, expires.Time, stored.Status.ExpiresAt.Time, time.Second, "rejected renewal must not move expiry")
+					assert.Equal(t, tt.renewalCount, stored.Status.RenewalCount)
+					return
+				}
+				assert.WithinDuration(t, expires.Add(time.Hour), stored.Status.ExpiresAt.Time, time.Second)
+				assert.Equal(t, tt.renewalCount+1, stored.Status.RenewalCount)
+			})
+		}
+	})
+
 	t.Run("renew authorizes email identity matches", func(t *testing.T) {
 		leftAt := metav1.NewTime(now.Add(-time.Minute))
 		tests := []struct {

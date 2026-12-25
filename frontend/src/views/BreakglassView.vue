@@ -40,7 +40,7 @@ const state = reactive<{
 });
 
 async function fetchAll() {
-  state.loading = true;
+  state.loading = !state.refreshing || state.breakglasses.length === 0;
   state.error = "";
   try {
     // getBreakglasses() returns merged escalation/session info
@@ -106,7 +106,7 @@ const dedupedBreakglasses = computed(() => {
     const identities = Array.from(
       new Set([bg.escalationName, bg.displayName].filter((value): value is string => Boolean(value))),
     );
-    const key = `${bg.cluster || "global"}::${bg.to}::${bg.escalationName || ""}`;
+    const key = JSON.stringify([bg.cluster, bg.to, bg.escalationName, bg.escalationUID]);
     const existing = map.get(key);
     if (!existing) {
       const groups = collectRequesterGroups(bg);
@@ -156,7 +156,31 @@ const dedupedBreakglasses = computed(() => {
     map.set(key, next);
   });
 
-  return Array.from(map.values());
+  const policies = new Map<string, BreakglassWithSession[]>();
+  for (const bg of map.values()) {
+    const key = JSON.stringify([bg.escalationName, bg.escalationUID, bg.to, bg.escalationName ? "" : bg.cluster]);
+    const targets = policies.get(key) || [];
+    targets.push(bg);
+    policies.set(key, targets);
+  }
+
+  return Array.from(policies.values(), (targets) => {
+    if (targets.length === 1) return targets[0]!;
+    const base = targets.find((target) => Array.isArray(target.clusterOptions)) || targets[0]!;
+    const clusterOptions = Array.from(
+      new Set(targets.flatMap((target) => [target.cluster, ...(target.clusterOptions || [])]).filter(Boolean)),
+    ).sort();
+    return {
+      ...base,
+      cluster: "",
+      clusterOptions,
+      clusterTargets: targets.filter((target) => Boolean(target.cluster)),
+      state: "Available",
+      expiry: 0,
+      sessionActive: undefined,
+      sessionPending: undefined,
+    };
+  });
 });
 
 const filteredBreakglasses = computed(() => {
@@ -169,6 +193,7 @@ const filteredBreakglasses = computed(() => {
         (bg.to && bg.to.toLowerCase().includes(s)) ||
         (bg.from && bg.from.toLowerCase().includes(s)) ||
         (bg.cluster && bg.cluster.toLowerCase().includes(s)) ||
+        bg.clusterOptions?.some((cluster) => cluster.toLowerCase().includes(s)) ||
         (bg.approvalGroups && bg.approvalGroups.some((g: string) => g.toLowerCase().includes(s)))
       );
     });
@@ -348,7 +373,7 @@ async function onDrop(bg: Breakglass) {
       <div class="breakglass-grid" data-testid="escalation-list">
         <BreakglassCard
           v-for="bg in filteredBreakglasses"
-          :key="`${bg.escalationName || ''}:${bg.cluster}:${bg.to}`"
+          :key="JSON.stringify([bg.escalationName, bg.escalationUID, bg.cluster, bg.to])"
           :breakglass="bg"
           :time="time"
           @request="
@@ -363,13 +388,13 @@ async function onDrop(bg: Breakglass) {
             }
           "
           @drop="
-            () => {
-              onDrop(bg);
+            (target: Breakglass) => {
+              onDrop(target);
             }
           "
           @withdraw="
-            () => {
-              onWithdraw(bg);
+            (target: Breakglass) => {
+              onWithdraw(target);
             }
           "
         >

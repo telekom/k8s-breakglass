@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	webhookv1alpha1 "github.com/telekom/k8s-breakglass/internal/webhook/v1alpha1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
@@ -307,7 +309,7 @@ func TestDebugSessionAdmissionFreezesCapturedNilBinding(t *testing.T) {
 	}
 	updated := old.DeepCopy()
 	updated.Status.ResolvedBindingSpec = &extensionsv1.JSON{Raw: []byte(`{"displayName":"changed"}`)}
-	if _, err := old.ValidateUpdate(context.Background(), old, updated); err == nil {
+	if _, err := (&webhookv1alpha1.DebugSessionCustomValidator{}).ValidateUpdate(context.Background(), old, updated); err == nil {
 		t.Fatal("admission accepted a binding decision change after a captured nil binding")
 	}
 }

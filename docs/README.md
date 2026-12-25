@@ -23,6 +23,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[CLI Flags Reference](./cli-flags-reference.md)** - All controller flags and environment variables
 - **[Ingress Configuration](./ingress-configuration.md)** - CORS, security headers, and reverse proxy setup
 - **[Scaling and Leader Election](./scaling-and-leader-election.md)** - Multi-replica deployments with leader election
+- **[Performance and autoscaling](./performance.md)** - Capacity planning, authorization load tests, overload and CPU-based scaling
 - **[Webhook Setup](./webhook-setup.md)** - Configure authorization webhooks
 - **[Auth-Operator Integration](./auth-operator-integration.md)** - Integration with auth-operator for complete RBAC management
 - **[Metrics](./metrics.md)** - Prometheus metrics and monitoring
@@ -37,6 +38,7 @@ Complete documentation for the breakglass privilege escalation system.
 - **[Node-maintenance runbook](./node-maintenance.md)** - Controller-approved node evidence and bounded repair
 - **[Diagnostic artifact collector](../utils/images/diagnostic-artifact-collector/README.md)** - Crashdump and summary evidence collection
 - **[CI Logs and Artifacts](./ci-logs.md)** - Retrieve CI logs and artifacts with gh CLI
+- **[Projections CI](./projections-ci.md)** - [Browse interactive views, PR diffs and JSON](https://telekom.github.io/k8s-breakglass/) of the API, dependencies, manifests and workflows
 
 ## Identity & Authentication
 
@@ -122,6 +124,8 @@ Every utility is published as an immutable,
 
 ## Development & Maintenance
 
+- **[UI validation and screenshot deltas](./ui-validation.md)** - Real multi-cluster browser coverage and inline PR screenshot comparisons
+
 - **[CI Concurrency Fixtures](./ci-validation.md)** - Deterministic live-fallback deduplication regression checks
 
 - **[Technical Debt](./TECHNICAL_DEBT.md)** - Known TODOs, future enhancements, and maintenance tracking
@@ -197,8 +201,8 @@ Breakglass supports multiple deployment patterns via component enable flags. See
 
 - **Monolithic (default)**: frontend + API + SAR webhook + cleanup + validating webhooks
 - **Webhook-only**: validating webhooks only (CRD validation)
-- **API-only**: frontend + API + SAR webhook (no validating webhooks)
-- **Frontend-only**: web UI only
+- **[Authorization pool](./scaling-and-leader-election.md#pattern-2-dedicated-authorization-replicas)**: SARs only; keep login and REST traffic on controller-enabled pods
+- **Frontend-only**: static UI; route `/api/` to controller-enabled pods
 - **Cleanup-only**: background cleanup routine only
 
 - [Kubernetes OIDC identity mapping](oidc-compatibility.md): claim/prefix configuration,

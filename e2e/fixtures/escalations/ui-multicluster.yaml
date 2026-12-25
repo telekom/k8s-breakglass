@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Deutsche Telekom AG
+#
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: breakglass.t-caas.telekom.com/v1alpha1
+kind: BreakglassEscalation
+metadata:
+  name: ui-multicluster-targets
+  namespace: breakglass-system
+spec:
+  displayName: Multi-cluster UI regression
+  escalatedGroup: breakglass-pods-admin
+  maxValidFor: 10m
+  approvalTimeout: 5m
+  retainFor: 5m
+  blockSelfApproval: true
+  allowed:
+    clusters:
+      - spoke-cluster-a
+      - spoke-cluster-b
+    groups:
+      - ui-e2e-req-session-requester
+  approvers:
+    users:
+      - ui-e2e-approver@example.com
+    groups:
+      - ui-e2e-approver-group
+  requestReason:
+    mandatory: true

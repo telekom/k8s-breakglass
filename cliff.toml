@@ -40,5 +40,5 @@ commit_parsers = [
     { message = "^refactor", group = "Maintenance" },
 ]
 filter_commits = true
-tag_pattern = "v[0-9].*"
+tag_pattern = "^v[0-9].*"
 sort_commits = "oldest"

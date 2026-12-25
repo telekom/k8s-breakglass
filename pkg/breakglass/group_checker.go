@@ -135,10 +135,9 @@ func getUserGroupsInternal(ctx context.Context, cug ClusterUserGroup, configPath
 		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
-	// SelfSubjectReview API availability by Kubernetes version:
-	//   v1alpha1 (K8s 1.24, now EOL) — dropped from this fallback chain
-	//   v1beta1  (K8s 1.25–1.27)     — kept as fallback for compatibility
-	//   v1       (K8s 1.28+)         — stable, tried first
+	// SelfSubjectReview was first served as v1alpha1 in Kubernetes 1.26,
+	// then v1beta1 in 1.27 and stable v1 in 1.28. This lookup uses v1beta1
+	// as its compatibility fallback.
 	var res runtime.Object
 	res, err = client.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 

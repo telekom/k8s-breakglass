@@ -799,10 +799,24 @@ target; the stored patterns stay unchanged in `spec`.
 
 Used by Kubernetes authorization webhook to validate requests.
 
+`POST /api/breakglass/webhook/authorize/{cluster-name}` and the legacy
+`POST /breakglass/webhook/authorize/{cluster-name}` share a
+[SAR limit](./rate-limiting.md#sar-webhook-limiter) of 1,000/s per source
+IP per pod (burst 5,000). Both listeners and all source IPs also share
+64 concurrent requests per pod, of which one cluster can use 32.
+When both listeners serve SARs, the main aliases together can occupy at
+most 56 slots, reserving eight for the dedicated listener. The dedicated
+listener or a sole listener can use all 64.
+The body must arrive within five seconds.
+Exhausting any applicable limit returns `429 Too Many Requests`. This is
+an HTTP error, not a `200` review with `allowed: false`.
+The ordinary API limit does not apply.
+
+The endpoint does not read an `Authorization` header, so the kube-apiserver webhook kubeconfig needs no token. To authenticate the API server, opt in to mTLS with [`clientAuth`](configuration-reference.md#clientauth-optional) or the dedicated [`webhook`](configuration-reference.md#webhook-optional) listener.
+
 ```http
 POST /api/breakglass/webhook/authorize/{cluster-name}
 Content-Type: application/json
-Authorization: Bearer <webhook-token>
 
 {
   "apiVersion": "authorization.k8s.io/v1",
@@ -1029,6 +1043,10 @@ groups; see [the migration guide](debug-session.md#migration-from-escalation-gra
 
 The debug sessions API provides endpoints for managing temporary debug access to clusters. For full feature documentation, see [Debug Session](./debug-session.md).
 
+DebugSession object responses omit `status.resolvedTemplate.audit.destinations`,
+including webhook URLs and headers. Other audit settings remain available. The
+controller retains the configured destinations for audit delivery.
+
 ### List Debug Sessions
 
 ```http
@@ -1079,7 +1097,7 @@ GET /api/debugSessions
 GET /api/debugSessions/:name
 ```
 
-**Response:** Full `DebugSession` object including status and participants.
+**Response:** `DebugSession` object including status and participants, with controller-only fields omitted.
 
 ### Create Debug Session
 
@@ -1196,7 +1214,9 @@ POST /api/debugSessions/:name/renew
 
 Extends the session duration. Subject to template constraints (`maxDuration`,
 `maxRenewals`); the renewed expiration cannot exceed
-`status.startsAt + maxDuration`. For a Job-backed workload, the renewed expiry
+`status.startsAt + maxDuration`. Without template constraints, the defaults
+are 3 renewals and a `4h` maximum duration; exceeding them returns
+`403 Forbidden`. For a Job-backed workload, the renewed expiry
 and count are committed before the tracked Job's `activeDeadlineSeconds` is
 synchronized. A target update failure is retried by the active reconciler and
 does not reject an otherwise committed renewal; each target patch rechecks the
@@ -1669,6 +1689,11 @@ sample values intentionally: the provider must select the image, entrypoint, and
 security context from its approved profile rather than accepting arbitrary values
 from the caller.
 
+For templates with `allowPrivileged: false`, template security-context
+overrides are applied first; an effective omitted `allowPrivilegeEscalation`
+is set to `false` except for Pods with `spec.os.name: windows`, where the field
+is omitted because Kubernetes rejects it. An effective `true` is rejected.
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `namespace` | string | Yes | Target pod's namespace |
@@ -1701,6 +1726,9 @@ POST /api/debugSessions/:name/createPodCopy
 ```
 
 Creates a copy of an existing pod for debugging. The original pod is not modified.
+The configured `podCopy.targetNamespace` must equal the source pod namespace.
+The default target `debug-copies` permits only copies of pods in that namespace;
+other requests return 403 rather than being redirected.
 
 **Request body fields:**
 
@@ -1732,7 +1760,7 @@ infinity` command.
 
 **Error Responses:**
 - `400 Bad Request` - Invalid request or pod copy not enabled
-- `403 Forbidden` - Session not active or namespace not allowed
+- `403 Forbidden` - Session not active, namespace not allowed, or copy target differs from source namespace
 - `404 Not Found` - Session or target pod not found
 
 ### Create Node Debug Pod

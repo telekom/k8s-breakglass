@@ -30,7 +30,7 @@ type Action struct {
 	Session     string
 	// NamespaceLabels contains labels of the namespace for label selector matching.
 	// If nil, DenyPolicy SelectorTerms cannot be evaluated and will be skipped.
-	// Callers that must fail closed can use RequiresNamespaceLabels before matching.
+	// Use MatchWithNamespaceLabels to fetch required labels during evaluation.
 	NamespaceLabels map[string]string
 	// Pod is populated for exec/attach/portforward requests to enable security evaluation.
 	// If nil and podSecurityRules are configured, behavior depends on failMode.
@@ -133,6 +133,12 @@ func (e *Evaluator) Match(ctx context.Context, act Action) (bool, string, error)
 // It evaluates policies by precedence and returns on the first denial.
 // Warning results are collected until a denial short-circuits policy evaluation.
 func (e *Evaluator) MatchWithDetails(ctx context.Context, act Action) (denied bool, policyName string, podSecResult *PodSecurityResult, err error) {
+	return e.MatchWithNamespaceLabels(ctx, act, nil)
+}
+
+// MatchWithNamespaceLabels loads missing labels only when a rule in the
+// evaluated policy list needs them. A lookup error aborts the evaluation.
+func (e *Evaluator) MatchWithNamespaceLabels(ctx context.Context, act Action, load func() (map[string]string, error)) (denied bool, policyName string, podSecResult *PodSecurityResult, err error) {
 	policies, err := e.listPolicies(ctx)
 	if err != nil {
 		return false, "", nil, err
@@ -148,6 +154,15 @@ func (e *Evaluator) MatchWithDetails(ctx context.Context, act Action) (denied bo
 		}
 		// Check resource/verb rules first
 		for _, r := range pol.Spec.Rules {
+			if load != nil && act.Namespace != "" && act.NamespaceLabels == nil && ruleRequiresNamespaceLabels(r, act) {
+				act.NamespaceLabels, err = load()
+				if err != nil {
+					return false, "", nil, fmt.Errorf("load namespace labels for policy %s: %w", pol.Name, err)
+				}
+				if act.NamespaceLabels == nil {
+					act.NamespaceLabels = map[string]string{}
+				}
+			}
 			if ruleMatches(r, act) {
 				metrics.PodSecurityDenied.WithLabelValues(act.ClusterID, pol.Name).Inc()
 				return true, pol.Name, nil, nil
@@ -638,20 +653,16 @@ func ruleMatches(r breakglassv1alpha1.DenyRule, act Action) bool {
 	if len(r.Subresources) > 0 && !contains(r.Subresources, act.Subresource) && !contains(r.Subresources, "*") {
 		return false
 	}
-	// Namespace matching: use MatchesWithLabels if we have namespace labels,
-	// otherwise fall back to pattern-only matching (SelectorTerms cannot be evaluated)
-	if !r.Namespaces.IsEmpty() {
+	// Namespace-less list and watch requests can overlap any namespace filter.
+	if !r.Namespaces.IsEmpty() && (act.Namespace != "" || (act.Verb != "list" && act.Verb != "watch")) {
 		nsMatcher := utils.NewNamespaceMatcher(r.Namespaces)
 		if act.NamespaceLabels != nil {
-			// We have labels, use full matching including SelectorTerms
 			if !nsMatcher.MatchesWithLabels(act.Namespace, act.NamespaceLabels) {
 				return false
 			}
 		} else {
-			// No labels available, only pattern matching is possible
-			// If rule has SelectorTerms but no patterns, we cannot match
+			// Without labels, only patterns can match.
 			if r.Namespaces.HasSelectorTerms() && !r.Namespaces.HasPatterns() {
-				// Cannot evaluate selector-only rules without labels - skip this rule
 				return false
 			}
 			if !nsMatcher.Matches(act.Namespace) {
@@ -659,10 +670,15 @@ func ruleMatches(r breakglassv1alpha1.DenyRule, act Action) bool {
 			}
 		}
 	}
-	if len(r.ResourceNames) > 0 && !matchAny(r.ResourceNames, act.Name) {
-		return false
+	return ruleMatchesResourceName(r, act)
+}
+
+func ruleMatchesResourceName(r breakglassv1alpha1.DenyRule, act Action) bool {
+	if len(r.ResourceNames) == 0 || act.Verb == "deletecollection" ||
+		(act.Name == "" && (act.Verb == "list" || act.Verb == "watch")) {
+		return true
 	}
-	return true
+	return matchAny(r.ResourceNames, act.Name)
 }
 
 func ruleRequiresNamespaceLabels(r breakglassv1alpha1.DenyRule, act Action) bool {
@@ -678,7 +694,7 @@ func ruleRequiresNamespaceLabels(r breakglassv1alpha1.DenyRule, act Action) bool
 	if len(r.Subresources) > 0 && !contains(r.Subresources, act.Subresource) && !contains(r.Subresources, "*") {
 		return false
 	}
-	if len(r.ResourceNames) > 0 && !matchAny(r.ResourceNames, act.Name) {
+	if !ruleMatchesResourceName(r, act) {
 		return false
 	}
 	if r.Namespaces == nil || r.Namespaces.IsEmpty() || !r.Namespaces.HasSelectorTerms() {

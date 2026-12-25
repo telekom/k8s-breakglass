@@ -166,7 +166,12 @@ changelog`). The `Changelog Preview` CI job runs it on every PR and on `main`.
    updates the link references and deletes the fragments in `changes/`. Edit
    the section if needed, for example to add highlights.
 2. Merge the release PR and tag the merge commit `vX.Y.Z`.
-3. `.github/workflows/release.yml` uses the `## [X.Y.Z]` section of
+3. After validating the tag, `release.yml` creates `api/vX.Y.Z` on the same
+   commit, the version Go resolves for the api module. The root `go.mod`
+   keeps `require github.com/telekom/k8s-breakglass/api v0.0.0` with
+   `replace … => ./api`, so nothing about the api module has to be committed
+   before tagging.
+4. `.github/workflows/release.yml` uses the `## [X.Y.Z]` section of
    `CHANGELOG.md` as the GitHub release body. If the tag has no such section,
    it generates the section from the commits since the previous tag.
 
