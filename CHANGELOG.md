@@ -19,8 +19,11 @@ writes it.
 
 - **Read the breaking changes before upgrading** (#1888). DenyPolicy
   impersonation rules that combine `actionVerbs` with `namespaces` must be
-  migrated first, the DenyPolicy CRD must be applied before the controller, and
-  API-only replicas need more RBAC.
+  migrated first, and the DenyPolicy CRD must be applied before the controller.
+  API-only replicas need more RBAC and should receive only SubjectAccessReview
+  traffic. The authorization routes on the main listener allow far more
+  requests per IP than before, so restrict access to them and check explicit
+  `spec.qps` and `spec.burst` values.
 - The controller uses less hub memory and the authorization webhook handles
   more requests (#1888).
 - `server.tlsAcceptPlainHTTP` serves HTTP and HTTPS on one port while a proxy
