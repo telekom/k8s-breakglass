@@ -24,6 +24,9 @@ updates:
       - dependency-name: "k8s.io/kube-openapi"
       - dependency-name: "sigs.k8s.io/kustomize/*"
         versions: [">= 0.21.3"]
+      # v1 declares dario.cat/mergo, so the update job fails on this old path.
+      - dependency-name: "github.com/imdario/mergo"
+        versions: [">= 1.0.0"]
     schedule:
       interval: "daily"
     cooldown:
