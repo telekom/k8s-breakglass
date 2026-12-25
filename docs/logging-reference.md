@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 469 | 350 | 377 | 272 | 0 | 0 | 0 |
+| controller | 469 | 351 | 378 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -518,6 +518,7 @@ concatenated message.
 | info | `Session activity tracking enabled` |  | api.go |
 | info | `Starting HTTP server` | `address` | api.go |
 | info | `Starting HTTPS server` | `acceptPlainHTTP`, `address`, `clientAuth`, `tlsMinVersion`, `tlsReload` | api.go |
+| info | `Step-up authentication enabled` | `actions`, `maxAuthAge`, `requiredACR` | api.go |
 | info | `http_request` | `cid`, `ip`†, `latency`, `method`, `path`†, `status`, `user_agent`† | api.go |
 | info | `identity provider loaded` | `authority`, `name`†, `type` | api.go |
 | info | `identity provider reloaded successfully` | `name`†, `type` | api.go |
@@ -545,6 +546,7 @@ concatenated message.
 | warn | `oidc_proxy_unknown_authority` | `customAuthority`† | api.go |
 | warn | `oidc_proxy_url_resolution_attack` | `originalPath`† | api.go |
 | warn | `refusing insecure TLS verification for identity provider` | `authority`, `idpName`, `remediation` | api.go |
+| warn | `stepUp.maxAuthAge is not set: step-up accepts any authentication age and does not meet the PSM-14.47 freshness requirement` |  | api.go |
 | error | `Server certificate watcher stopped; the current certificate stays in use` | `error`† | api.go |
 | error | `[Recovery from panic]` | `cid`, `error`†, `method`, `path`† | api.go |
 | error | `failed_to_reload_identity_provider` | `error`† | api.go |

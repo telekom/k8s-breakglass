@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -670,6 +671,11 @@ func (s *Server) RegisterAll(controllers []APIController) error {
 	var stepUpMiddleware gin.HandlerFunc
 	if stepUp != nil {
 		stepUpMiddleware = stepUp.middleware()
+		s.log.Sugar().Infow("Step-up authentication enabled",
+			"actions", slices.Sorted(maps.Values(stepUp.routes)), "maxAuthAge", stepUp.maxAuthAge.String(), "requiredACR", stepUp.requiredACR)
+		if stepUp.maxAuthAge == 0 {
+			s.log.Warn("stepUp.maxAuthAge is not set: step-up accepts any authentication age and does not meet the PSM-14.47 freshness requirement")
+		}
 	}
 	apiGroup := s.gin.Group("/api")
 	for _, c := range controllers {

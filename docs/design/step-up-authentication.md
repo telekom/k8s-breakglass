@@ -192,19 +192,22 @@ is enabled. Options for a shared store (Q7):
    writes, but a replay across replicas stays possible within the TTL.
 
 The store holds at most 100 pending challenges per user and 10,000 in total (one per binding, each
-of a fixed size). At either limit, after removing expired entries, the server answers 503. The
-per-user limit keeps one user from blocking critical actions for everyone else.
+of a fixed size). After removing expired entries, the server answers 429 with `Retry-After` at the
+per-user limit and 503 at the total limit. The per-user limit keeps one user from blocking critical actions for everyone else.
 
 ## 5. Identity providers
 
-- **Keycloak:** access tokens carry `auth_time`, `sid` and `acr`. `prompt=login` and `max_age` are
-  supported. Step-up flows (Keycloak 17+ "Conditional - Level of Authentication", ACR-to-LoA
+- **Keycloak:** access tokens carry `sid` and `acr`. They carry `auth_time` only after an interactive
+  login (for example the authorization code flow), not for the password grant, so with `maxAuthAge` set
+  password-grant tokens are always rejected. `prompt=login` and `max_age` are supported. Step-up flows (Keycloak 17+ "Conditional - Level of Authentication", ACR-to-LoA
   mapping per client) produce custom `acr` values. With SSO cookies, `max_age` forces a new login
   only when the cookie is older than `max_age`; `prompt=login` always forces one.
 - **Other IdPs:** `auth_time` in **access** tokens is not guaranteed (some IdPs put it only in the
   ID token or only as an optional claim; this must be checked per IdP). `acr` values are IdP-specific. For such IdPs
-  either the IdP must be configured to emit `auth_time` into the access token, or step-up must use
-  `requiredACR` only. A per-IdP setting on `IdentityProvider` is a possible extension (Q4).
+  either the IdP must be configured to emit `auth_time` into the access token, or step-up can use
+  `requiredACR` only. **Without `maxAuthAge` any `auth_time` passes, however old, so this does not meet
+  the PSM-14.47 freshness requirement.** It proves only how the user once authenticated; the server
+  logs a warning at startup. Whether it should be allowed at all is open (Q10). A per-IdP setting on `IdentityProvider` is a possible extension (Q4).
 - **Multi-IdP:** the settings are global today. Every enabled IdP must emit the claims, or users
   of that IdP cannot perform critical actions.
 - **`kubernetesIdentity` providers** (`pkg/oidc`): claims come from the same verified JWT, so the
@@ -220,7 +223,7 @@ per-user limit keeps one user from blocking critical actions for everyone else.
 | Replica switch between 428 and retry | Another 428; can loop without affinity (section 4.1) |
 | Pod restart | Pending challenges lost; client gets a new 428 |
 | Two tabs, same action and target | The newer challenge replaces the older one |
-| One user has 100 pending challenges | 503 for this user's new challenges until entries expire (2 min); other users are not affected |
+| One user has 100 pending challenges | 429 with `Retry-After` for this user's new challenges until entries expire (2 min); other users are not affected |
 | Store full (10,000 in total, abuse by many users) | 503 for new challenges until entries expire (2 min) |
 | Retry with a different query or body | 428 with a new challenge |
 | Route renamed | Unit test fails; at runtime the action would silently not be checked |
@@ -235,7 +238,8 @@ per-user limit keeps one user from blocking critical actions for everyone else.
    retry once with the challenge header. `bgctl` likewise.
 4. Shared challenge store, or documented session affinity (section 4.1).
 5. Metrics (`step-up required` / `challenge issued` / `passed` per action) to watch the rollout;
-   today the server logs step-up denials at info level, with the correlation ID (`cid`).
+   today the server logs the active settings at startup and step-up denials at info level, the latter
+   with the correlation ID (`cid`).
 6. Enable in staging, then production. Consider switching the default to on later with an
    opt-out, as a separate, marked breaking change.
 
@@ -268,3 +272,5 @@ per-user limit keeps one user from blocking critical actions for everyone else.
    an exception for service accounts?
 9. Which audit evidence is required (for example `auth_time`/`acr` recorded on the approval in the
    session status or audit event)?
+10. Should `requiredACR` without `maxAuthAge` be allowed at all? It does not check freshness
+   (section 5), so it does not meet PSM-14.47 on its own. The draft allows it with a startup warning.

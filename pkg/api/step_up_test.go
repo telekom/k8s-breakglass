@@ -24,7 +24,10 @@ import (
 	"go.uber.org/zap/zaptest"
 )
 
-const stepUpApprovePath = "/api/breakglassSessions/s1/approve"
+const (
+	stepUpApprovePath = "/api/breakglassSessions/s1/approve"
+	stepUpActionPath  = "/api/breakglassSessions/:name/approve"
+)
 
 // stepUpController registers an approve route behind a fake authentication
 // middleware that sets the claims of the test request.
@@ -109,6 +112,13 @@ func TestStepUp(t *testing.T) {
 			wantHeader: `Bearer error="insufficient_user_authentication", error_description="authentication is not recent enough", max_age="300"`,
 		},
 		{
+			name:       "future auth_time is rejected",
+			stepUp:     maxAgeStepUp,
+			claims:     jwt.MapClaims{"sub": "alice", "auth_time": float64(now.Add(time.Hour).Unix())},
+			wantCode:   http.StatusUnauthorized,
+			wantHeader: `Bearer error="insufficient_user_authentication", error_description="authentication is not recent enough", max_age="300"`,
+		},
+		{
 			name:       "missing auth_time is rejected",
 			stepUp:     maxAgeStepUp,
 			claims:     jwt.MapClaims{"sub": "alice"},
@@ -180,12 +190,15 @@ func TestStepUpChallenge(t *testing.T) {
 	t.Run("challenge is bound to issuer, user, session, query and body", func(t *testing.T) {
 		const path, body = stepUpApprovePath + "?namespace=a", `{"reason":"x"}`
 		for name, change := range map[string]struct {
-			claim, value, path, body string
+			claim      string
+			value      any
+			path, body string
 		}{
 			"issuer":              {claim: "iss", value: "https://other", path: path, body: body},
 			"subject":             {claim: "sub", value: "bob", path: path, body: body},
 			"user without a sub":  {claim: "preferred_username", value: "bob", path: path, body: body},
 			"IdP session":         {claim: "sid", value: "s-2", path: path, body: body},
+			"auth_time":           {claim: "auth_time", value: float64(time.Now().Add(-time.Minute).Unix()), path: path, body: body},
 			"namespace query":     {path: stepUpApprovePath + "?namespace=b", body: body},
 			"request body":        {path: path, body: `{"reason":"y"}`},
 			"nothing (unchanged)": {path: path, body: body},
@@ -222,7 +235,7 @@ func TestStepUpChallenge(t *testing.T) {
 	t.Run("expired challenge is rejected", func(t *testing.T) {
 		store := &stepUpChallengeStore{byKey: map[stepUpDigest]stepUpChallenge{}}
 		now := time.Now()
-		nonce, ok := store.issue(digest("u"), digest("k"), now)
+		nonce, _, ok := store.issue(digest("u"), digest("k"), now)
 		require.True(t, ok)
 		assert.False(t, store.consume(digest("k"), nonce, now.Add(stepUpChallengeTTL+time.Second)))
 	})
@@ -247,17 +260,57 @@ func TestStepUpChallenge(t *testing.T) {
 		store := &stepUpChallengeStore{byKey: map[stepUpDigest]stepUpChallenge{}}
 		now := time.Now()
 		for i := range 2 * stepUpMaxUserChallenges {
-			_, ok := store.issue(digest("mallory"), digest("mallory", i), now)
+			_, _, ok := store.issue(digest("mallory"), digest("mallory", i), now)
 			assert.Equal(t, i < stepUpMaxUserChallenges, ok)
 		}
 		assert.Len(t, store.byKey, stepUpMaxUserChallenges)
-		_, ok := store.issue(digest("alice"), digest("alice"), now)
+		_, _, ok := store.issue(digest("alice"), digest("alice"), now)
 		assert.True(t, ok, "another user still gets a challenge")
 
 		later := now.Add(stepUpChallengeTTL + time.Second)
-		_, ok = store.issue(digest("mallory"), digest("mallory"), later)
+		_, _, ok = store.issue(digest("mallory"), digest("mallory"), later)
 		assert.True(t, ok)
 		assert.Len(t, store.byKey, 1, "expired challenges are dropped")
+	})
+
+	t.Run("limits answer 429 per user and 503 in total", func(t *testing.T) {
+		for name, tt := range map[string]struct {
+			sameUser bool
+			entries  int
+			want     int
+		}{
+			"per user": {sameUser: true, entries: stepUpMaxUserChallenges, want: http.StatusTooManyRequests},
+			"total":    {entries: stepUpMaxChallenges, want: http.StatusServiceUnavailable},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s, err := newStepUp(maxAgeStepUp, zaptest.NewLogger(t))
+				require.NoError(t, err)
+				now := time.Now()
+				s.now = func() time.Time { return now }
+				user := digest("https://idp", "alice", "")
+				for i := range tt.entries {
+					owner := user
+					if !tt.sameUser {
+						owner = digest(i)
+					}
+					// The oldest challenge expires in 30s.
+					s.challenges.byKey[digest("k", i)] = stepUpChallenge{user: owner, expires: now.Add(30*time.Second + time.Duration(i)*time.Millisecond)}
+				}
+				w := httptest.NewRecorder()
+				_, engine := gin.CreateTestContext(w)
+				engine.POST(stepUpActionPath, func(c *gin.Context) {
+					c.Set("raw_claims", jwt.MapClaims{"iss": "https://idp", "sub": "alice", "auth_time": float64(now.Unix())})
+				}, s.middleware())
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, stepUpApprovePath, nil))
+				assert.Equal(t, tt.want, w.Code)
+				assert.Empty(t, w.Header().Get(StepUpChallengeHeader))
+				if tt.sameUser {
+					assert.Equal(t, "31", w.Header().Get("Retry-After"))
+				} else {
+					assert.Empty(t, w.Header().Get("Retry-After"))
+				}
+			})
+		}
 	})
 
 	t.Run("the store has a total limit", func(t *testing.T) {
@@ -266,7 +319,7 @@ func TestStepUpChallenge(t *testing.T) {
 		for i := range stepUpMaxChallenges {
 			store.byKey[digest(i)] = stepUpChallenge{user: digest("u", i), expires: now.Add(stepUpChallengeTTL)}
 		}
-		_, ok := store.issue(digest("alice"), digest("alice"), now)
+		_, _, ok := store.issue(digest("alice"), digest("alice"), now)
 		assert.False(t, ok)
 		assert.Len(t, store.byKey, stepUpMaxChallenges)
 	})
@@ -295,6 +348,33 @@ func TestNewStepUpValidation(t *testing.T) {
 	s, err := newStepUp(config.StepUp{}, zaptest.NewLogger(t))
 	assert.NoError(t, err)
 	assert.Nil(t, s)
+}
+
+func TestStepUpStartupLog(t *testing.T) {
+	for name, tt := range map[string]struct {
+		stepUp    config.StepUp
+		wantInfo  int
+		wantWarns int
+	}{
+		"off":         {},
+		"max age":     {stepUp: maxAgeStepUp, wantInfo: 1},
+		"acr only":    {stepUp: config.StepUp{Enabled: true, RequiredACR: []string{"gold"}}, wantInfo: 1, wantWarns: 1},
+		"age and acr": {stepUp: config.StepUp{Enabled: true, MaxAuthAge: "5m", RequiredACR: []string{"gold"}}, wantInfo: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, logs := observedLoggerForTest()
+			server := NewServer(log, config.Config{Server: config.Server{AllowedOrigins: []string{"https://ui.example.com"}}, StepUp: tt.stepUp}, true, &AuthHandler{})
+			t.Cleanup(server.Close)
+			require.NoError(t, server.RegisterAll(nil))
+			info := logs.FilterMessage("Step-up authentication enabled").All()
+			require.Len(t, info, tt.wantInfo)
+			assert.Equal(t, tt.wantWarns, logs.FilterMessageSnippet("PSM-14.47").Len())
+			if name == "max age" {
+				assert.Equal(t, "5m0s", info[0].ContextMap()["maxAuthAge"])
+				assert.ElementsMatch(t, defaultStepUpActions, info[0].ContextMap()["actions"])
+			}
+		})
+	}
 }
 
 func TestStepUpCORSHeaders(t *testing.T) {

@@ -158,7 +158,12 @@ func (s *stepUp) middleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		nonce, ok := s.challenges.issue(user, key, now)
+		nonce, retryAfter, ok := s.challenges.issue(user, key, now)
+		if !ok && retryAfter > 0 {
+			apiresponses.RespondTooManyRequestsWithRetryAfter(c, strconv.Itoa(int(retryAfter/time.Second)+1), "too many pending step-up challenges for this user, try again later")
+			c.Abort()
+			return
+		}
 		if !ok {
 			apiresponses.RespondError(c, http.StatusServiceUnavailable, "too many pending step-up challenges, try again later", "")
 			c.Abort()
@@ -257,24 +262,32 @@ type stepUpChallengeStore struct {
 	byKey map[stepUpDigest]stepUpChallenge
 }
 
-func (s *stepUpChallengeStore) issue(user, key stepUpDigest, now time.Time) (string, bool) {
+// At the per-user limit it returns how long until the user's oldest challenge
+// expires; at the total limit retryAfter is 0.
+func (s *stepUpChallengeStore) issue(user, key stepUpDigest, now time.Time) (nonce string, retryAfter time.Duration, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.byKey, key) // a new challenge replaces the outstanding one
-	pending := 0
+	pending, oldest := 0, now.Add(stepUpChallengeTTL)
 	for k, ch := range s.byKey {
 		if now.After(ch.expires) {
 			delete(s.byKey, k)
 		} else if ch.user == user {
 			pending++
+			if ch.expires.Before(oldest) {
+				oldest = ch.expires
+			}
 		}
 	}
-	if pending >= stepUpMaxUserChallenges || len(s.byKey) >= stepUpMaxChallenges {
-		return "", false
+	if pending >= stepUpMaxUserChallenges {
+		return "", max(oldest.Sub(now), 1), false
 	}
-	nonce := rand.Text()
+	if len(s.byKey) >= stepUpMaxChallenges {
+		return "", 0, false
+	}
+	nonce = rand.Text()
 	s.byKey[key] = stepUpChallenge{user: user, nonce: nonce, expires: now.Add(stepUpChallengeTTL)}
-	return nonce, true
+	return nonce, 0, true
 }
 
 // consume reports whether nonce is the outstanding challenge for key and
