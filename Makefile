@@ -415,7 +415,11 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 	ln -sf $(GOLANGCI_LINT)-$(GOLANGCI_LINT_VERSION) $(GOLANGCI_LINT)
 
 .PHONY: setup-envtest
-setup-envtest: $(ENVTEST) ## Build setup-envtest locally if necessary.
+setup-envtest: $(ENVTEST) ## Build setup-envtest and download the envtest binaries locally if necessary.
+	@for attempt in 1 2 3 4 5; do \
+	  $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path >/dev/null && exit 0; \
+	  [ $$attempt -eq 5 ] || sleep $$((attempt * 5)); \
+	done; exit 1
 $(ENVTEST): $(TOOLS_DIR)/setup-envtest/go.mod $(TOOLS_DIR)/setup-envtest/go.sum | $(LOCALBIN)
 	$(call go-build-tool,$@,setup-envtest,sigs.k8s.io/controller-runtime/tools/setup-envtest)
 
