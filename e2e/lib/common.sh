@@ -1162,9 +1162,8 @@ start_keycloak_container() {
   local docker_output
   
   # Pull image first to avoid stdout pollution from pull messages
-  # Docker pull output goes to stderr, so we redirect to show progress but not capture
   log "Ensuring Keycloak image is available (pulling if needed)..."
-  $DOCKER pull "$KEYCLOAK_IMAGE" >&2 2>&1 || true
+  ensure_image_exists "$KEYCLOAK_IMAGE" >&2 || return 1
   
   # Now run container - stdout will only contain the container ID
   docker_output=$($DOCKER "${docker_args[@]}" 2>&1) && docker_exit_code=0 || docker_exit_code=$?
