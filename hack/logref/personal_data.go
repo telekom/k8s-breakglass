@@ -173,7 +173,7 @@ var personalData = map[string]personal{
 // here or in personalData, so a new key fails the test until it is
 // classified.
 var notPersonal = strings.Fields(`
-	acceptPlainHTTP action activeCount activeSessions activeUserGroupCount actualStartTime addedSessionTemplate addr
+	acceptPlainHTTP action actions activeCount activeSessions activeUserGroupCount actualStartTime addedSessionTemplate addr
 	address afterFilter allow_legacy_identity_cleanup_acknowledgement allowed allowedBySource
 	allowedDomains allowedIdentityProviderCount allowedIDPs allowIDPMismatch allowUserNamespace
 	apiGroup apiServer apiVersion applicableBindingNames applicableBindingsCount
@@ -215,7 +215,7 @@ var notPersonal = strings.Fields(`
 	knownGroupMemberCount lastActivity lastTerminationReason lastUpdateAge latency latestGeneration
 	leader_elect_id leader_elect_namespace legacyKey limit limitBytes log_format log_level logFormat
 	logLevel lookingFor lost mailprovider matched matchedEscalation matchedExplicitClusters matches
-	max maxAllowed maxAllowedScore maxAttempts maxEntries maxPerUser maxQueueSize maxRecoveries
+	max maxAllowed maxAllowedScore maxAttempts maxAuthAge maxEntries maxPerUser maxQueueSize maxRecoveries
 	maxRetries maxTotal mechanism memberCount membersCount mergedAllowUserNamespace
 	mergedDefaultNamespace messages_failed messages_written meta method metrics-cert-key
 	metrics-cert-name metrics-cert-path metrics_bind_address metrics_cert_path metrics_secure missing
@@ -231,7 +231,7 @@ var notPersonal = strings.Fields(`
 	recordingId refreshedIdleSince refs remaining remediation renewalCount replacement
 	requestContextGroupCount requestedCluster requestedDuration requestedDurationSeconds requestedMode
 	requestedTime requestResolvedGroupMemberCount requeued require_synced_approver_groups
-	resolvedClusters resolvedGroupCount resolver resolverNil resolverType responseCount restartCount
+	requiredACR resolvedClusters resolvedGroupCount resolver resolverNil resolverType responseCount restartCount
 	resyncPeriod retained_for retainedUntil retries retryAfter retryBackoffMs retryCount retryIn
 	returnedGroupCount role rotatedKey ruleIndex sample_rate sampleRate samplingRate sarGroupCount
 	sasl_enabled scheduledStartTime scheduledStartTimeISO scheduledTimeLocal scheduledTimeUTC scope

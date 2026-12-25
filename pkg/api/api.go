@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -323,12 +325,18 @@ func NewServer(log *zap.Logger, cfg config.Config,
 	})
 
 	// Always expose CORS for browser-based OIDC flows (token exchange happens against keycloak but frontend hits API)
+	allowHeaders := []string{"Origin", "Authorization", "Content-Type", "X-OIDC-Authority"}
+	exposeHeaders := []string{"Authorization", "X-Notification-Sent"}
+	if cfg.StepUp.Enabled {
+		allowHeaders = append(allowHeaders, StepUpChallengeHeader)
+		exposeHeaders = append(exposeHeaders, StepUpChallengeHeader, "WWW-Authenticate")
+	}
 	engine.Use(
 		cors.New(cors.Config{
 			AllowOrigins:     allowedOrigins,
 			AllowMethods:     []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodPost, http.MethodOptions},
-			AllowHeaders:     []string{"Origin", "Authorization", "Content-Type", "X-OIDC-Authority"},
-			ExposeHeaders:    []string{"Authorization", "X-Notification-Sent"},
+			AllowHeaders:     allowHeaders,
+			ExposeHeaders:    exposeHeaders,
 			AllowCredentials: true,
 			MaxAge:           12 * time.Hour,
 		}),
@@ -656,6 +664,19 @@ func (s *Server) SetEscalationReconciler(reconciler *config.EscalationReconciler
 }
 
 func (s *Server) RegisterAll(controllers []APIController) error {
+	stepUp, err := newStepUp(s.config.StepUp, s.log)
+	if err != nil {
+		return fmt.Errorf("step-up configuration: %w", err)
+	}
+	var stepUpMiddleware gin.HandlerFunc
+	if stepUp != nil {
+		stepUpMiddleware = stepUp.middleware()
+		s.log.Sugar().Infow("Step-up authentication enabled",
+			"actions", slices.Sorted(maps.Values(stepUp.routes)), "maxAuthAge", stepUp.maxAuthAge.String(), "requiredACR", stepUp.requiredACR)
+		if stepUp.maxAuthAge == 0 {
+			s.log.Warn("stepUp.maxAuthAge is not set: step-up accepts any authentication age and does not meet the PSM-14.47 freshness requirement")
+		}
+	}
 	apiGroup := s.gin.Group("/api")
 	for _, c := range controllers {
 		isWebhook := c.BasePath() == webhookBasePath
@@ -677,6 +698,10 @@ func (s *Server) RegisterAll(controllers []APIController) error {
 			}
 			// Both main aliases share one cap. Only the dedicated engine can use the reserve.
 			handlers = append(handlers, webhook.ReserveDedicatedSARCapacity())
+		}
+		if stepUpMiddleware != nil {
+			// Runs after the controller's authentication middleware.
+			handlers = append(slices.Clip(handlers), stepUpMiddleware)
 		}
 		// Register under /api/<base>
 		if err := c.Register(apiGroup.Group(c.BasePath(), handlers...)); err != nil {
