@@ -13,6 +13,196 @@ writes it.
 
 ## [Unreleased]
 
+## [0.3.0-rc.28] - 2026-12-25
+
+### Highlights
+
+- **Read the breaking changes before upgrading** (#1888). DenyPolicy
+  impersonation rules that combine `actionVerbs` with `namespaces` must be
+  migrated first, and the DenyPolicy CRD must be applied before the controller.
+  API-only replicas need more RBAC and should receive only SubjectAccessReview
+  traffic. The authorization routes on the main listener allow far more
+  requests per IP than before, so restrict access to them and check explicit
+  `spec.qps` and `spec.burst` values.
+- The controller uses less hub memory and the authorization webhook handles
+  more requests (#1888).
+- `server.tlsAcceptPlainHTTP` serves HTTP and HTTPS on one port while a proxy
+  moves to HTTPS. It is off by default (#1824).
+
+### Breaking changes
+
+- cluster: reduce hub cache memory and scale authorization ([#1888](https://github.com/telekom/k8s-breakglass/pull/1888))
+- Before upgrading, migrate DenyPolicy `impersonationRules` that combine
+  `actionVerbs` with non-empty `namespaces`. Apply the updated DenyPolicy CRD
+  before the controller. It rejects new combinations even when admission
+  webhooks are disabled. For stored rules, otherwise matching actions fail
+  closed until migrated. Remove `namespaces` to retain an action denial;
+  use a separate ServiceAccount identity rule to deny identities in specific
+  namespaces. The two checks are independent, not an intersection.
+  `docs/deny-policy.md` has a command that lists the affected rules (#1888).
+- The reconciler watches Secret metadata and fetches Secret contents on demand
+  instead of caching every hub Secret payload. The optional certificate
+  rotator's separate cache now watches only its serving Secret, not every
+  Secret in the controller namespace. Expect more API reads during
+  cold lookups and cluster readiness checks. Concurrent kubeconfig lookups
+  share one Secret read even on failure. Errors are not cached for later
+  requests; a rotation during a read can require a retry.
+  First observations of tracked Secrets also invalidate clients after a
+  watch gap. Clientset lookups retry once in total if their input is
+  replaced during a Secret read or client construction.
+  Warm webhook approver credential checks can run concurrently. The webhook
+  rechecks changes before publication so delayed reads cannot undo a rollback.
+  Failed reads still deny that lookup without discarding a concurrently
+  revalidated resolver.
+  A new duplicate ClusterConfig name invalidates warm bare-name lookups
+  across namespaces, including webhook calls waiting for rate-limit
+  tokens or an OIDC refresh. Qualified names still work. Late refreshes
+  cannot refill an invalidated token cache. With `rotatedRefreshTokenKey`,
+  a one-use replacement is still saved on a best-effort basis if the
+  Secret UID and effective token match. Grant `get` and `patch` on that
+  Secret. Rotation now patches only the rotated key instead of applying
+  a Secret and changing its management label. A forced privileged rebuild
+  keeps the OIDC credential generation and its token, once a privileged
+  operation has verified them and while the ClusterConfig, IdentityProvider and Secrets behind it are unchanged, so
+  clients already acquired for debug deployments and terminal recordings
+  are not superseded. A cluster's own rotation in the same replica does
+  not evict its warm token or clients, and no rotation changes the
+  terminal-recording credential generation. That input is identified by
+  the Secret UID and every other data key, so external writes,
+  replacements and seed changes still invalidate.
+  A slow OIDC setup no longer
+  delays dispatch on already acquired clients for other spokes.
+  API/SAR replicas now require ClusterConfig and Secret
+  `list`/`watch` permissions even with `--enable-controllers=false`. Failure
+  to register invalidation handlers stops startup (#1888).
+- Before rolling out API-only pods, allow cluster-wide `get`, `list` and
+  `watch` on AuditConfigs and access to the configured sink credentials and
+  destinations. These pods now load and refresh their own audit queues
+  without updating AuditConfig status. Their manager's `/readyz` fails
+  while audit configuration is unavailable, not when intentionally disabled.
+  Replace `excludeNamespaces.selectorTerms` with namespace patterns. A
+  rejected reload keeps the previous pipeline only if all its AuditConfigs
+  are still present, enabled and unchanged.
+  Verify delivery on every replica. In split deployments expose only the
+  dedicated SAR listener on controller-disabled pods. Keep browser and REST
+  traffic on controller-enabled pods for multi-provider login and MailProvider
+  reload (#1888).
+- On the main listener the two authorization POST routes now use the SAR
+  budget (1,000/s, burst 5,000 per IP) instead of also hitting the ordinary
+  API limit (20/s, burst 50). Both listeners share this budget in one
+  process. All sources and both listeners share 64 concurrent SAR slots per
+  pod, of which one cluster can use 32. When both listeners serve SARs,
+  the main listener can use 56 slots, reserving eight for the dedicated
+  listener. Saturation returns HTTP 429, even with tokens remaining. An
+  upload must finish within five seconds and takes no slot; bodies above
+  16 KiB are limited to eight uploads at a time. Restrict access to both
+  paths and review proxy and hub capacity.
+  Per spoke and replica, capability discovery, webhook RBAC, session SAR, namespace and pod
+  calls share a client budget (1,000 QPS, burst 5,000 by default). Review
+  explicit `ClusterConfig.spec.qps` and `spec.burst` together: low values
+  can now queue probes across requests. Status-only updates keep clients
+  and capability results warm. ClusterConfig changes invalidate both bare
+  and qualified capability records on all API and controller replicas.
+  A cached detection must match the ClusterConfig UID and generation,
+  even while the replica is processing an update or deletion.
+  Controllers without SAR traffic now detect impersonation support on
+  demand for constrained debug deployments. A cold `Auto` detection uses a
+  two-second deadline for the spoke version and optional UID probe.
+  Inconclusive probes no longer log a confirmed constraint.
+  Functional RBAC, session SARs, pod and namespace reads retry a
+  superseded client once for the same ClusterConfig UID, generation,
+  spec, API server URL, TLS server name, verification mode and CA trust.
+  Changing the endpoint or even reformatting the CA bundle during
+  credential rotation requires a new request. No resource limits changed (#1888).
+- The authorization webhook avoids duplicate single-group RBAC probes and
+  reads namespace labels for DenyPolicy only when a selector needs them.
+  Explicitly disabled auditing no longer adds a namespace read to policy
+  denials or pod security events. Enabled audit enrichment remains independent.
+  Kubernetes `system:serviceaccount:` identities now require exact session
+  usernames; they no longer trigger cluster-wide email alias lookups.
+  The webhook reuses clients, not impersonated identities or decisions.
+  Required namespace label lookup failures now also deny ServiceAccount
+  impersonation instead of skipping selectors.
+  Final live checks still apply. CI compares allow and denial throughput
+  and resource use, including 400 active clusters with 4,000 distinct
+  identities. It checks overload recovery and CPU autoscaling of API-only
+  replicas on disposable fixtures. See `docs/performance.md`; no HPA is
+  installed by default (#1888).
+
+### Features
+
+- api: serve plain HTTP next to HTTPS during a proxy migration ([#1824](https://github.com/telekom/k8s-breakglass/pull/1824))
+
+### CI, build and tests
+
+- Projections is now a required PR check. It comments on each PR that
+  changes a projection, with images and interactive views of what changes
+  in the Go and npm dependencies, the exported API, the authorization
+  request flow, the controller manifests, the rendered Helm charts and
+  the CI and release workflows. GitHub Pages publishes all extracted
+  views, original JSON and verification results for main and
+  same-repository PRs other than Dependabot's, with interactive
+  first-parent diffs even without a saved main baseline. A failed
+  comparison with an old definition is marked unavailable instead of
+  hiding the current view (#1888).
+- projections: per-PR Pages previews and projections of the api module, workflows and charts ([#1853](https://github.com/telekom/k8s-breakglass/pull/1853))
+- dependabot: hold k8s.io 0.38 until controller-runtime supports it ([#1903](https://github.com/telekom/k8s-breakglass/pull/1903))
+- move Projections to v0.12.0 and simplify its CI ([#1911](https://github.com/telekom/k8s-breakglass/pull/1911))
+- dependabot: ignore mergo v1 under its old module path ([#1914](https://github.com/telekom/k8s-breakglass/pull/1914))
+
+### Dependencies
+
+- go: Bump github.com/google/gnostic-models ([#1855](https://github.com/telekom/k8s-breakglass/pull/1855))
+- go: Bump k8s.io/streaming ([#1843](https://github.com/telekom/k8s-breakglass/pull/1843))
+- utils: Bump github.com/google/gnostic-models ([#1857](https://github.com/telekom/k8s-breakglass/pull/1857))
+- go: Bump the kubernetes group with 7 updates ([#1859](https://github.com/telekom/k8s-breakglass/pull/1859))
+- npm: Bump the vue-ecosystem group in /frontend with 3 updates ([#1858](https://github.com/telekom/k8s-breakglass/pull/1858))
+- npm: Bump the npm-minor-patch group in /frontend with 5 updates ([#1860](https://github.com/telekom/k8s-breakglass/pull/1860))
+- utils: Bump golang.org/x/net ([#1864](https://github.com/telekom/k8s-breakglass/pull/1864))
+- utils: Bump github.com/google/gnostic-models ([#1862](https://github.com/telekom/k8s-breakglass/pull/1862))
+- tools: Bump golang.org/x/vuln ([#1861](https://github.com/telekom/k8s-breakglass/pull/1861))
+- Bump github/codeql-action/upload-sarif ([#1866](https://github.com/telekom/k8s-breakglass/pull/1866))
+- go: Bump the go-minor-patch group with 23 updates ([#1867](https://github.com/telekom/k8s-breakglass/pull/1867))
+- utils: Bump github.com/Azure/azure-sdk-for-go/sdk/azcore ([#1856](https://github.com/telekom/k8s-breakglass/pull/1856))
+- utils: Bump golang.org/x/mod ([#1863](https://github.com/telekom/k8s-breakglass/pull/1863))
+- npm: Bump eslint in /frontend in the npm-minor-patch group ([#1870](https://github.com/telekom/k8s-breakglass/pull/1870))
+- utils: Bump golang.org/x/tools ([#1872](https://github.com/telekom/k8s-breakglass/pull/1872))
+- utils: Bump github.com/mattn/go-runewidth ([#1873](https://github.com/telekom/k8s-breakglass/pull/1873))
+- go: Bump the go-minor-patch group with 3 updates ([#1871](https://github.com/telekom/k8s-breakglass/pull/1871))
+- npm: Bump vue-router ([#1868](https://github.com/telekom/k8s-breakglass/pull/1868))
+- go: Bump the go-minor-patch group with 3 updates ([#1875](https://github.com/telekom/k8s-breakglass/pull/1875))
+- utils: Bump github.com/go-openapi/jsonreference ([#1876](https://github.com/telekom/k8s-breakglass/pull/1876))
+- go: Bump sigs.k8s.io/apiserver-network-proxy/konnectivity-client ([#1869](https://github.com/telekom/k8s-breakglass/pull/1869))
+- npm: Bump the npm-minor-patch group in /frontend with 2 updates ([#1880](https://github.com/telekom/k8s-breakglass/pull/1880))
+- go: Bump the go-minor-patch group with 14 updates ([#1881](https://github.com/telekom/k8s-breakglass/pull/1881))
+- go: Bump k8s.io/streaming ([#1887](https://github.com/telekom/k8s-breakglass/pull/1887))
+- npm: Bump vite in /frontend in the vue-ecosystem group ([#1889](https://github.com/telekom/k8s-breakglass/pull/1889))
+- go: Bump the go-minor-patch group with 13 updates ([#1891](https://github.com/telekom/k8s-breakglass/pull/1891))
+- npm: Bump the vue-ecosystem group in /frontend with 5 updates ([#1892](https://github.com/telekom/k8s-breakglass/pull/1892))
+- go: Bump the go-minor-patch group with 29 updates ([#1896](https://github.com/telekom/k8s-breakglass/pull/1896))
+- npm: Bump the npm-minor-patch group across 1 directory with 3 updates ([#1894](https://github.com/telekom/k8s-breakglass/pull/1894))
+- npm: Bump vue-router in /frontend in the vue-ecosystem group ([#1897](https://github.com/telekom/k8s-breakglass/pull/1897))
+- go: Bump the go-minor-patch group with 14 updates ([#1898](https://github.com/telekom/k8s-breakglass/pull/1898))
+- go: Bump the go-minor-patch group with 2 updates ([#1899](https://github.com/telekom/k8s-breakglass/pull/1899))
+- go: Bump the go-minor-patch group with 2 updates ([#1901](https://github.com/telekom/k8s-breakglass/pull/1901))
+- npm: Bump vue-tsc in /frontend in the vue-ecosystem group ([#1900](https://github.com/telekom/k8s-breakglass/pull/1900))
+- bump Go to 1.27.5 ([#1902](https://github.com/telekom/k8s-breakglass/pull/1902))
+- npm: force domutils 4.1.2 for its security fixes ([#1904](https://github.com/telekom/k8s-breakglass/pull/1904))
+- utils: Bump github.com/go-openapi/swag/conv ([#1885](https://github.com/telekom/k8s-breakglass/pull/1885))
+- npm: Bump the vue-ecosystem group in /frontend with 2 updates ([#1905](https://github.com/telekom/k8s-breakglass/pull/1905))
+- Bump the actions-minor-patch group across 1 directory with 4 updates ([#1895](https://github.com/telekom/k8s-breakglass/pull/1895))
+- go: bump t-caas-go-library to v0.1.9 ([#1906](https://github.com/telekom/k8s-breakglass/pull/1906))
+- utils: Bump github.com/go-openapi/swag/fileutils ([#1886](https://github.com/telekom/k8s-breakglass/pull/1886))
+- utils: Bump github.com/go-openapi/strfmt ([#1882](https://github.com/telekom/k8s-breakglass/pull/1882))
+- utils: Bump github.com/go-openapi/swag/cmdutils ([#1884](https://github.com/telekom/k8s-breakglass/pull/1884))
+- utils: Bump github.com/go-openapi/swag ([#1883](https://github.com/telekom/k8s-breakglass/pull/1883))
+- tools: Bump github.com/securego/gosec/v2 ([#1907](https://github.com/telekom/k8s-breakglass/pull/1907))
+- utils: Bump github.com/go-openapi/go-yaml ([#1908](https://github.com/telekom/k8s-breakglass/pull/1908))
+- utils: Bump github.com/go-viper/mapstructure/v2 ([#1909](https://github.com/telekom/k8s-breakglass/pull/1909))
+- Bump github/codeql-action/upload-sarif ([#1910](https://github.com/telekom/k8s-breakglass/pull/1910))
+- go: Bump the go-minor-patch group with 2 updates ([#1913](https://github.com/telekom/k8s-breakglass/pull/1913))
+- npm: Bump eslint-plugin-vue ([#1912](https://github.com/telekom/k8s-breakglass/pull/1912))
+
 ## [0.3.0-rc.27] - 2026-12-10
 
 ### Breaking changes
@@ -3211,7 +3401,8 @@ non-buggy case:
 
 ---
 
-[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.27...HEAD
+[Unreleased]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.28...HEAD
+[0.3.0-rc.28]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.27...v0.3.0-rc.28
 [0.3.0-rc.27]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.26...v0.3.0-rc.27
 [0.3.0-rc.26]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.25...v0.3.0-rc.26
 [0.3.0-rc.25]: https://github.com/telekom/k8s-breakglass/compare/v0.3.0-rc.24...v0.3.0-rc.25
