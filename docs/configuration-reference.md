@@ -198,14 +198,16 @@ stepUp:
 | Field | Default | Description |
 | --- | --- | --- |
 | `enabled` | `false` | Turns step-up on. When off, nothing changes. |
-| `maxAuthAge` | unset | Go duration. Tokens with an older or missing `auth_time` get `401` with `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="..."` (RFC 9470). |
+| `maxAuthAge` | unset | Go duration, at least `1s`. Tokens with an older or missing `auth_time` get `401` with `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="..."` (RFC 9470). |
 | `requiredACR` | unset | Accepted `acr` values; others get the same `401` with `acr_values`. |
 | `actions` | proposed list | Action names from the catalogue in the design doc. Unknown names stop startup. |
 
 `enabled: true` needs `maxAuthAge` or `requiredACR`. A request that passes the
 check gets `428` with an `X-Breakglass-Step-Up-Challenge` header and must be
-repeated with that header. Challenges live in memory per replica: use session
-affinity when several API replicas run.
+repeated unchanged (same path, query and body) with that header. A user can have
+100 pending challenges; above that the API answers `503` until they expire after
+two minutes. Challenges live in memory per replica: use session affinity when
+several API replicas run.
 
 ### `server`
 

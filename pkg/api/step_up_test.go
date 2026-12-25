@@ -1,9 +1,15 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass"
 	"github.com/telekom/k8s-breakglass/pkg/breakglass/debug"
+	"github.com/telekom/k8s-breakglass/pkg/breakglass/escalation"
 	"github.com/telekom/k8s-breakglass/pkg/config"
 	"go.uber.org/zap/zaptest"
 )
@@ -26,7 +33,10 @@ type stepUpController struct{ claims jwt.MapClaims }
 func (stepUpController) BasePath() string { return "breakglassSessions" }
 
 func (stepUpController) Register(rg *gin.RouterGroup) error {
-	rg.POST(":name/approve", func(c *gin.Context) { c.Status(http.StatusOK) })
+	rg.POST(":name/approve", func(c *gin.Context) { // echoes the body
+		body, _ := io.ReadAll(c.Request.Body)
+		c.String(http.StatusOK, string(body))
+	})
 	rg.GET(":name", func(c *gin.Context) { c.Status(http.StatusOK) })
 	return nil
 }
@@ -35,6 +45,7 @@ func (s stepUpController) Handlers() []gin.HandlerFunc {
 	return []gin.HandlerFunc{func(c *gin.Context) {
 		if s.claims != nil {
 			c.Set("raw_claims", s.claims)
+			c.Set("authenticated_username", s.claims["preferred_username"])
 		}
 	}}
 }
@@ -48,7 +59,11 @@ func newStepUpServer(t *testing.T, stepUp config.StepUp, claims jwt.MapClaims) *
 }
 
 func serveStepUp(server *Server, method, path, challenge string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, nil)
+	return serveStepUpBody(server, method, path, challenge, "")
+}
+
+func serveStepUpBody(server *Server, method, path, challenge, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if challenge != "" {
 		req.Header.Set(StepUpChallengeHeader, challenge)
 	}
@@ -162,12 +177,98 @@ func TestStepUpChallenge(t *testing.T) {
 		assert.Equal(t, http.StatusPreconditionRequired, other.Code)
 	})
 
+	t.Run("challenge is bound to issuer, user, session, query and body", func(t *testing.T) {
+		const path, body = stepUpApprovePath + "?namespace=a", `{"reason":"x"}`
+		for name, change := range map[string]struct {
+			claim, value, path, body string
+		}{
+			"issuer":              {claim: "iss", value: "https://other", path: path, body: body},
+			"subject":             {claim: "sub", value: "bob", path: path, body: body},
+			"user without a sub":  {claim: "preferred_username", value: "bob", path: path, body: body},
+			"IdP session":         {claim: "sid", value: "s-2", path: path, body: body},
+			"namespace query":     {path: stepUpApprovePath + "?namespace=b", body: body},
+			"request body":        {path: path, body: `{"reason":"y"}`},
+			"nothing (unchanged)": {path: path, body: body},
+		} {
+			t.Run(name, func(t *testing.T) {
+				claims := jwt.MapClaims{"iss": "https://idp", "sid": "s-1", "auth_time": float64(time.Now().Unix()), "preferred_username": "alice"}
+				if change.claim != "preferred_username" {
+					claims["sub"] = "alice"
+				}
+				server := newStepUpServer(t, maxAgeStepUp, claims)
+				challenge := serveStepUpBody(server, http.MethodPost, path, "", body).Header().Get(StepUpChallengeHeader)
+				require.NotEmpty(t, challenge)
+				if change.claim != "" {
+					claims[change.claim] = change.value
+				}
+				w := serveStepUpBody(server, http.MethodPost, change.path, challenge, change.body)
+				if change.claim == "" && change.path == path && change.body == body {
+					assert.Equal(t, http.StatusOK, w.Code)
+					assert.Equal(t, body, w.Body.String(), "the handler must still see the body")
+					return
+				}
+				assert.Equal(t, http.StatusPreconditionRequired, w.Code)
+			})
+		}
+	})
+
+	t.Run("oversized body is rejected", func(t *testing.T) {
+		server := newStepUpServer(t, maxAgeStepUp, claims)
+		w := serveStepUpBody(server, http.MethodPost, stepUpApprovePath, "", strings.Repeat("x", 1<<20+1))
+		assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+		assert.Empty(t, w.Header().Get(StepUpChallengeHeader))
+	})
+
 	t.Run("expired challenge is rejected", func(t *testing.T) {
-		store := &stepUpChallengeStore{byKey: map[string]stepUpChallenge{}}
+		store := &stepUpChallengeStore{byKey: map[stepUpDigest]stepUpChallenge{}}
 		now := time.Now()
-		nonce, ok := store.issue("k", now)
+		nonce, ok := store.issue(digest("u"), digest("k"), now)
 		require.True(t, ok)
-		assert.False(t, store.consume("k", nonce, now.Add(stepUpChallengeTTL+time.Second)))
+		assert.False(t, store.consume(digest("k"), nonce, now.Add(stepUpChallengeTTL+time.Second)))
+	})
+
+	t.Run("concurrent use is accepted once", func(t *testing.T) {
+		server := newStepUpServer(t, maxAgeStepUp, claims)
+		challenge := serveStepUp(server, http.MethodPost, stepUpApprovePath, "").Header().Get(StepUpChallengeHeader)
+		var accepted atomic.Int32
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				if serveStepUp(server, http.MethodPost, stepUpApprovePath, challenge).Code == http.StatusOK {
+					accepted.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		assert.EqualValues(t, 1, accepted.Load())
+	})
+
+	t.Run("a flood by one user is bounded and does not block others", func(t *testing.T) {
+		store := &stepUpChallengeStore{byKey: map[stepUpDigest]stepUpChallenge{}}
+		now := time.Now()
+		for i := range 2 * stepUpMaxUserChallenges {
+			_, ok := store.issue(digest("mallory"), digest("mallory", i), now)
+			assert.Equal(t, i < stepUpMaxUserChallenges, ok)
+		}
+		assert.Len(t, store.byKey, stepUpMaxUserChallenges)
+		_, ok := store.issue(digest("alice"), digest("alice"), now)
+		assert.True(t, ok, "another user still gets a challenge")
+
+		later := now.Add(stepUpChallengeTTL + time.Second)
+		_, ok = store.issue(digest("mallory"), digest("mallory"), later)
+		assert.True(t, ok)
+		assert.Len(t, store.byKey, 1, "expired challenges are dropped")
+	})
+
+	t.Run("the store has a total limit", func(t *testing.T) {
+		store := &stepUpChallengeStore{byKey: map[stepUpDigest]stepUpChallenge{}}
+		now := time.Now()
+		for i := range stepUpMaxChallenges {
+			store.byKey[digest(i)] = stepUpChallenge{user: digest("u", i), expires: now.Add(stepUpChallengeTTL)}
+		}
+		_, ok := store.issue(digest("alice"), digest("alice"), now)
+		assert.False(t, ok)
+		assert.Len(t, store.byKey, stepUpMaxChallenges)
 	})
 
 	t.Run("read routes need no challenge", func(t *testing.T) {
@@ -181,6 +282,8 @@ func TestNewStepUpValidation(t *testing.T) {
 		"no requirement": {Enabled: true},
 		"bad duration":   {Enabled: true, MaxAuthAge: "soon"},
 		"negative":       {Enabled: true, MaxAuthAge: "-1m"},
+		"below 1s":       {Enabled: true, MaxAuthAge: "500ms"},
+		"acr newline":    {Enabled: true, RequiredACR: []string{"a\nb"}},
 		"acr with quote": {Enabled: true, RequiredACR: []string{`a"b`}},
 		"unknown action": {Enabled: true, MaxAuthAge: "5m", Actions: []string{"denyPolicy.update"}},
 	} {
@@ -195,33 +298,135 @@ func TestNewStepUpValidation(t *testing.T) {
 }
 
 func TestStepUpCORSHeaders(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	cfg := config.Config{Server: config.Server{AllowedOrigins: []string{"https://ui.example.com"}}, StepUp: maxAgeStepUp}
-	server := NewServer(zaptest.NewLogger(t), cfg, true, &AuthHandler{})
-	req := httptest.NewRequest(http.MethodOptions, stepUpApprovePath, nil)
-	req.Header.Set("Origin", "https://ui.example.com")
-	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
-	req.Header.Set("Access-Control-Request-Headers", StepUpChallengeHeader)
-	w := httptest.NewRecorder()
-	server.gin.ServeHTTP(w, req)
-	assert.Equal(t, http.StatusNoContent, w.Code)
-	assert.True(t, headerListContains(strings.Split(w.Header().Get("Access-Control-Allow-Headers"), ","), StepUpChallengeHeader))
+	for _, stepUp := range []config.StepUp{maxAgeStepUp, {}} {
+		t.Run(fmt.Sprintf("enabled=%t", stepUp.Enabled), func(t *testing.T) {
+			server := newStepUpServer(t, stepUp, jwt.MapClaims{"sub": "alice"})
+			serve := func(method string) http.Header {
+				req := httptest.NewRequest(method, "https://api.example.com"+stepUpApprovePath, nil)
+				req.Header.Set("Origin", "https://ui.example.com")
+				req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+				w := httptest.NewRecorder()
+				server.gin.ServeHTTP(w, req)
+				return w.Header()
+			}
+			allowed := strings.Split(serve(http.MethodOptions).Get("Access-Control-Allow-Headers"), ",")
+			exposed := strings.Split(serve(http.MethodPost).Get("Access-Control-Expose-Headers"), ",")
+			assert.Equal(t, stepUp.Enabled, headerListContains(allowed, StepUpChallengeHeader))
+			assert.Equal(t, stepUp.Enabled, headerListContains(exposed, StepUpChallengeHeader))
+			assert.Equal(t, stepUp.Enabled, headerListContains(exposed, "WWW-Authenticate"))
+		})
+	}
 }
 
-// TestStepUpActionsMatchRoutes guards against route renames silently
-// disabling step-up for an action.
+// stepUpExemptRoutes are mutating user routes deliberately outside the action
+// catalogue; the design doc (section 2.1) gives the reasons.
+var stepUpExemptRoutes = map[string]bool{
+	"POST /api/breakglassSessions/:name/withdraw": true,
+	"POST /api/breakglassSessions/:name/drop":     true,
+	"POST /api/debugSessions/:name/leave":         true,
+	"POST /api/debugSessions/:name/terminal":      true,
+}
+
+// TestStepUpActionsMatchRoutes guards against route renames silently disabling
+// step-up for an action, and against new mutating routes that nobody
+// considered for the catalogue. The artifact route is checked in
+// pkg/artifacts/host, which imports this package.
 func TestStepUpActionsMatchRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	api := engine.Group("/api")
-	for _, c := range []APIController{&breakglass.BreakglassSessionController{}, &debug.DebugSessionAPIController{}} {
+	for _, c := range []APIController{&breakglass.BreakglassSessionController{}, &debug.DebugSessionAPIController{}, escalation.NewBreakglassEscalationController(zaptest.NewLogger(t).Sugar(), nil, nil, "")} {
 		require.NoError(t, c.Register(api.Group(c.BasePath())))
+	}
+	catalogue := map[string]bool{}
+	for _, route := range stepUpActions {
+		catalogue[route] = true
 	}
 	routes := map[string]bool{}
 	for _, r := range engine.Routes() {
-		routes[r.Method+" "+r.Path] = true
+		route := r.Method + " " + r.Path
+		routes[route] = true
+		if r.Method != http.MethodGet {
+			assert.True(t, catalogue[route] != stepUpExemptRoutes[route], "route %q must be either in stepUpActions or exempt", route)
+		}
 	}
 	for action, route := range stepUpActions {
-		assert.True(t, routes[route], "action %s: route %q is not registered", action, route)
+		if action != "debugSession.collectArtifacts" {
+			assert.True(t, routes[route], "action %s: route %q is not registered", action, route)
+		}
+	}
+}
+
+type issuerLoader map[string]*config.IdentityProviderConfig
+
+func (l issuerLoader) LoadIdentityProviderByIssuer(_ context.Context, issuer string) (*config.IdentityProviderConfig, error) {
+	if cfg, ok := l[issuer]; ok {
+		return cfg, nil
+	}
+	return nil, errors.New("unknown issuer")
+}
+
+// TestStepUpProtectsRealRoutes drives every session and debug-session action
+// through the real authentication middleware with signed tokens of two IdPs.
+func TestStepUpProtectsRealRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	log := zaptest.NewLogger(t)
+	idps := []*signedOIDCServer{newSignedOIDCServer(t), newSignedOIDCServer(t)}
+	loader := issuerLoader{}
+	for _, idp := range idps {
+		loader[idp.server.URL] = &config.IdentityProviderConfig{
+			Name: idp.server.URL, Issuer: idp.server.URL, Authority: idp.server.URL,
+			ExpectedAudience: "breakglass", CertificateAuthority: idp.caPEM, UserIdentifierClaim: "sub",
+		}
+	}
+	auth := NewAuth(log.Sugar(), config.Config{}).WithIdentityProviderLoader(loader)
+
+	stepUp := config.StepUp{Enabled: true, MaxAuthAge: "5m"}
+	for action := range stepUpActions {
+		stepUp.Actions = append(stepUp.Actions, action)
+	}
+	server := NewServer(log, config.Config{Server: config.Server{AllowedOrigins: []string{"https://ui.example.com"}}, StepUp: stepUp}, true, auth)
+	t.Cleanup(server.Close)
+	require.NoError(t, server.RegisterAll([]APIController{
+		breakglass.NewBreakglassSessionController(log.Sugar(), config.Config{}, nil, nil, auth.Middleware(), "", nil, nil),
+		debug.NewDebugSessionAPIController(log.Sugar(), nil, nil, auth.Middleware()),
+	}))
+
+	token := func(idp *signedOIDCServer, age time.Duration) string {
+		return idp.token(t, idp.key, jwt.MapClaims{
+			"iss": idp.server.URL, "aud": "breakglass", "sub": "alice",
+			"exp": time.Now().Add(time.Minute).Unix(), "auth_time": time.Now().Add(-age).Unix(),
+		})
+	}
+	calls := 0
+	call := func(path, bearer, challenge string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+		calls++
+		req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", calls) // stay below the per-IP rate limit
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		req.Header.Set(StepUpChallengeHeader, challenge)
+		w := httptest.NewRecorder()
+		server.gin.ServeHTTP(w, req)
+		return w
+	}
+	for action, route := range stepUpActions {
+		if action == "debugSession.collectArtifacts" {
+			continue // checked in pkg/artifacts/host
+		}
+		t.Run(action, func(t *testing.T) {
+			path := strings.ReplaceAll(strings.TrimPrefix(route, http.MethodPost+" "), ":name", "s1")
+			assert.Equal(t, http.StatusUnauthorized, call(path, "", "").Code)
+			for _, idp := range idps {
+				stale := call(path, token(idp, time.Hour), "")
+				assert.Equal(t, http.StatusUnauthorized, stale.Code)
+				assert.Contains(t, stale.Header().Get("WWW-Authenticate"), "insufficient_user_authentication")
+			}
+			first := call(path, token(idps[0], 0), "")
+			require.Equal(t, http.StatusPreconditionRequired, first.Code)
+			other := call(path, token(idps[1], 0), first.Header().Get(StepUpChallengeHeader))
+			assert.Equal(t, http.StatusPreconditionRequired, other.Code, "same sub at another IdP")
+		})
 	}
 }

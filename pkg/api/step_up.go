@@ -1,10 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +20,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/telekom/k8s-breakglass/pkg/apiresponses"
 	"github.com/telekom/k8s-breakglass/pkg/config"
+	"github.com/telekom/k8s-breakglass/pkg/system"
 	"go.uber.org/zap"
 )
 
@@ -27,7 +32,10 @@ const StepUpChallengeHeader = "X-Breakglass-Step-Up-Challenge"
 const (
 	stepUpChallengeTTL  = 2 * time.Minute
 	stepUpMaxChallenges = 10000
-	stepUpClockSkew     = time.Minute
+	// stepUpMaxUserChallenges keeps one user from filling the store and
+	// locking everyone else out of critical actions.
+	stepUpMaxUserChallenges = 100
+	stepUpClockSkew         = time.Minute
 )
 
 // stepUpActions maps the action names accepted in stepUp.actions to the
@@ -47,6 +55,7 @@ var stepUpActions = map[string]string{
 	"debugSession.injectEphemeralContainer": http.MethodPost + " /api/debugSessions/:name/injectEphemeralContainer",
 	"debugSession.createPodCopy":            http.MethodPost + " /api/debugSessions/:name/createPodCopy",
 	"debugSession.createNodeDebugPod":       http.MethodPost + " /api/debugSessions/:name/createNodeDebugPod",
+	"debugSession.collectArtifacts":         http.MethodPost + " /api/debugSessionArtifacts/:namespace/:session",
 }
 
 // defaultStepUpActions is the proposed critical-action list, pending
@@ -76,20 +85,21 @@ func newStepUp(cfg config.StepUp, log *zap.Logger) (*stepUp, error) {
 	s := &stepUp{
 		requiredACR: cfg.RequiredACR,
 		routes:      map[string]string{},
-		challenges:  &stepUpChallengeStore{byKey: map[string]stepUpChallenge{}},
+		challenges:  &stepUpChallengeStore{byKey: map[stepUpDigest]stepUpChallenge{}},
 		log:         log,
 		now:         time.Now,
 	}
 	if cfg.MaxAuthAge != "" {
 		d, err := time.ParseDuration(cfg.MaxAuthAge)
-		if err != nil || d <= 0 {
-			return nil, fmt.Errorf("stepUp.maxAuthAge %q: must be a positive duration", cfg.MaxAuthAge)
+		if err != nil || d < time.Second {
+			// auth_time and max_age have one-second resolution.
+			return nil, fmt.Errorf("stepUp.maxAuthAge %q: must be a duration of at least 1s", cfg.MaxAuthAge)
 		}
 		s.maxAuthAge = d
 	}
 	for _, acr := range cfg.RequiredACR {
-		if acr == "" || strings.ContainsAny(acr, " \"\\") {
-			return nil, fmt.Errorf("stepUp.requiredACR %q: must be non-empty without spaces, quotes or backslashes", acr)
+		if acr == "" || strings.ContainsFunc(acr, func(r rune) bool { return r <= ' ' || r > '~' || r == '"' || r == '\\' }) {
+			return nil, fmt.Errorf("stepUp.requiredACR %q: must be non-empty printable ASCII without spaces, quotes or backslashes", acr)
 		}
 	}
 	if s.maxAuthAge == 0 && len(s.requiredACR) == 0 {
@@ -126,17 +136,29 @@ func (s *stepUp) middleware() gin.HandlerFunc {
 			return
 		}
 		if reason := s.insufficient(claims); reason != "" {
-			s.log.Info("step-up authentication required", zap.String("action", action), zap.String("reason", reason))
+			system.GetReqLogger(c, s.log.Sugar()).Infow("step-up authentication required", "action", action, "reason", reason)
 			s.requireAuthentication(c, reason)
 			return
 		}
+		body, err := bufferBody(c.Request)
+		if err != nil {
+			status := http.StatusBadRequest
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+				status = http.StatusRequestEntityTooLarge
+			}
+			apiresponses.RespondError(c, status, "cannot read request body", "")
+			c.Abort()
+			return
+		}
 		now := s.now()
-		key := stepUpBindingKey(claims, action, c.Request.URL.Path)
+		user := digest(claims["iss"], claims["sub"], c.GetString("authenticated_username"))
+		authTime, _ := numericClaim(claims["auth_time"])
+		key := digest(user, claims["sid"], authTime, action, c.Request.URL.Path, c.Request.URL.RawQuery, sha256.Sum256(body))
 		if s.challenges.consume(key, c.GetHeader(StepUpChallengeHeader), now) {
 			c.Next()
 			return
 		}
-		nonce, ok := s.challenges.issue(key, now)
+		nonce, ok := s.challenges.issue(user, key, now)
 		if !ok {
 			apiresponses.RespondError(c, http.StatusServiceUnavailable, "too many pending step-up challenges, try again later", "")
 			c.Abort()
@@ -185,13 +207,27 @@ func (s *stepUp) requireAuthentication(c *gin.Context, reason string) {
 	c.Abort()
 }
 
-// stepUpBindingKey ties a challenge to the IdP session and authentication
-// event (sub, sid, auth_time), the action and the concrete target path.
-func stepUpBindingKey(claims jwt.MapClaims, action, path string) string {
-	sub, _ := claims["sub"].(string)
-	sid, _ := claims["sid"].(string)
-	authTime, _ := numericClaim(claims["auth_time"])
-	return strings.Join([]string{sub, sid, strconv.FormatInt(authTime, 10), action, path}, "\x00")
+// bufferBody reads the (size-limited) request body and puts it back for the
+// handler.
+func bufferBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, nil
+}
+
+// stepUpDigest has a fixed size, so client-controlled claims, paths and
+// queries cannot grow the challenge store beyond its entry limit.
+type stepUpDigest [sha256.Size]byte
+
+// digest hashes parts; %#v quotes strings, so the boundaries are unambiguous.
+func digest(parts ...any) stepUpDigest {
+	return sha256.Sum256(fmt.Appendf(nil, "%#v", parts))
 }
 
 func numericClaim(v any) (int64, bool) {
@@ -206,40 +242,44 @@ func numericClaim(v any) (int64, bool) {
 }
 
 type stepUpChallenge struct {
+	user    stepUpDigest
 	nonce   string
 	expires time.Time
 }
 
-// stepUpChallengeStore holds one outstanding challenge per binding key.
+// stepUpChallengeStore holds one outstanding challenge per binding key. issue
+// scans the whole (bounded) map to drop expired entries and count the user's.
 // ponytail: in-memory and per replica; a challenge issued by one replica is
 // unknown to the others. Use session affinity or move to a shared store
 // before running several API replicas with step-up enabled.
 type stepUpChallengeStore struct {
 	mu    sync.Mutex
-	byKey map[string]stepUpChallenge
+	byKey map[stepUpDigest]stepUpChallenge
 }
 
-func (s *stepUpChallengeStore) issue(key string, now time.Time) (string, bool) {
+func (s *stepUpChallengeStore) issue(user, key stepUpDigest, now time.Time) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.byKey[key]; !exists && len(s.byKey) >= stepUpMaxChallenges {
-		for k, ch := range s.byKey {
-			if now.After(ch.expires) {
-				delete(s.byKey, k)
-			}
-		}
-		if len(s.byKey) >= stepUpMaxChallenges {
-			return "", false
+	delete(s.byKey, key) // a new challenge replaces the outstanding one
+	pending := 0
+	for k, ch := range s.byKey {
+		if now.After(ch.expires) {
+			delete(s.byKey, k)
+		} else if ch.user == user {
+			pending++
 		}
 	}
+	if pending >= stepUpMaxUserChallenges || len(s.byKey) >= stepUpMaxChallenges {
+		return "", false
+	}
 	nonce := rand.Text()
-	s.byKey[key] = stepUpChallenge{nonce: nonce, expires: now.Add(stepUpChallengeTTL)}
+	s.byKey[key] = stepUpChallenge{user: user, nonce: nonce, expires: now.Add(stepUpChallengeTTL)}
 	return nonce, true
 }
 
 // consume reports whether nonce is the outstanding challenge for key and
 // removes it, so each challenge is accepted at most once.
-func (s *stepUpChallengeStore) consume(key, nonce string, now time.Time) bool {
+func (s *stepUpChallengeStore) consume(key stepUpDigest, nonce string, now time.Time) bool {
 	if nonce == "" {
 		return false
 	}

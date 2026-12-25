@@ -44,9 +44,18 @@ through this API.
 | `debugSession.renew` | `POST /api/debugSessions/:name/renew` | Extends a debug session |
 | `debugSession.terminate` | `POST /api/debugSessions/:name/terminate` | Owner ends their own debug session |
 | `debugSession.injectEphemeralContainer`, `debugSession.createPodCopy`, `debugSession.createNodeDebugPod` | `POST /api/debugSessions/:name/...` | Creates (possibly privileged) pods |
+| `debugSession.collectArtifacts` | `POST /api/debugSessionArtifacts/:namespace/:session` | Runs a diagnostic collection job for a debug session |
+| (none) | `POST /api/debugSessions/:name/leave` | Leaves a joined debug session (not in the catalogue) |
+| (none) | `POST /api/debugSessions/:name/terminal` | Opens a recorded terminal in a debug pod (not in the catalogue, see below) |
 
-The webhook (`/api/breakglass/webhook/authorize/...`) is called by kube-apiserver, not users, and
-the artifact upload/collection routes are called by in-cluster components. Neither is in scope.
+The terminal route is privileged, but its request body is a long-lived input stream, so the
+challenge cannot cover the body as it does for the other actions (section 3.3). It
+needs its own handshake before it can become an action (Q2).
+
+The webhook (`/api/breakglass/webhook/authorize/...`) is called by kube-apiserver, not users. The
+artifact upload route (`PUT /api/debugSessionArtifactUploads/...`) is called by in-cluster
+collectors with their own single-purpose token. The OIDC proxy (`/api/oidc/authority/...`) only
+forwards to the IdP. None of them is in scope.
 
 ### 2.2 Proposed list (default when `stepUp.actions` is empty)
 
@@ -64,8 +73,8 @@ are added later they must be added to the catalogue. Changes made with `kubectl`
 kube-apiserver authentication and RBAC, not by this mechanism.
 
 Rejecting, withdrawing and dropping reduce privilege and are not proposed. The debug pod
-operations (`join`, `renew`, `injectEphemeralContainer`, `createPodCopy`, `createNodeDebugPod`) are
-in the catalogue so that IAM can add them (open question Q2).
+operations (`join`, `renew`, `injectEphemeralContainer`, `createPodCopy`, `createNodeDebugPod`) and
+`collectArtifacts` are in the catalogue so that IAM can add them (open question Q2).
 
 ## 3. Mechanism
 
@@ -105,7 +114,8 @@ critical request also needs a single-use server challenge:
 1. The client sends the request. The token is fresh but the request has no valid
    `X-Breakglass-Step-Up-Challenge` header.
 2. The server creates a random challenge (128 bits, `crypto/rand.Text`) bound to
-   `(sub, sid, auth_time, action, request path)`, stores it for 2 minutes and answers
+   the user (`iss`, `sub` and the mapped user name), `sid`, `auth_time`, the action and the exact
+   request (path, query and body), stores it for 2 minutes and answers
    `428 Precondition Required` with the challenge in `X-Breakglass-Step-Up-Challenge`.
 3. The client repeats the same request with that header. The server accepts it only if the stored
    challenge for the same binding matches, and deletes it (consume once).
@@ -113,7 +123,11 @@ critical request also needs a single-use server challenge:
 This follows the server-nonce pattern of DPoP (RFC 9449 section 8). Effects:
 
 - A replayed request fails: its challenge is already consumed.
-- A challenge cannot be moved to another action or target (the path includes the session name).
+- A challenge cannot be moved to another action or target. The path names the session, the query
+  can name its namespace, and the body names the cluster and group of a new request. The client
+  must therefore repeat the request byte for byte.
+- A challenge cannot be used by another user, also not by one with the same `sub` at another IdP or
+  when the tokens have no `sub`.
 - Binding to `sid` and `auth_time` means a new login invalidates old challenges.
 
 The challenge does **not** prove that the person who just logged in meant this action; an attacker
@@ -148,11 +162,13 @@ sequenceDiagram
   middleware. It only acts when `METHOD + route pattern` is a configured action; it reads the
   verified claims that the authentication middleware stores as `raw_claims`. Missing claims fail
   closed.
-- Invalid configuration (no requirement, bad duration, unknown action, ACR with spaces or quotes)
+- Invalid configuration (no requirement, bad duration or one below 1s, unknown action, ACR with
+  spaces, quotes or non-ASCII characters)
   fails `RegisterAll`, so the server does not start.
 - With `stepUp.enabled: true`, CORS also allows the challenge header and exposes it and
   `WWW-Authenticate`.
-- `TestStepUpActionsMatchRoutes` fails if a catalogue route no longer exists.
+- `TestStepUpActionsMatchRoutes` fails if a catalogue route no longer exists, or if a mutating
+  session or debug-session route is neither in the catalogue nor listed as exempt.
 
 ```yaml
 stepUp:
@@ -175,8 +191,9 @@ is enabled. Options for a shared store (Q7):
 2. Stateless HMAC-signed challenges (shared secret) plus a per-replica consumed cache. No
    writes, but a replay across replicas stays possible within the TTL.
 
-The store holds at most 10,000 pending challenges (one per binding); when it is full after
-removing expired entries, the server answers 503.
+The store holds at most 100 pending challenges per user and 10,000 in total (one per binding, each
+of a fixed size). At either limit, after removing expired entries, the server answers 503. The
+per-user limit keeps one user from blocking critical actions for everyone else.
 
 ## 5. Identity providers
 
@@ -203,7 +220,9 @@ removing expired entries, the server answers 503.
 | Replica switch between 428 and retry | Another 428; can loop without affinity (section 4.1) |
 | Pod restart | Pending challenges lost; client gets a new 428 |
 | Two tabs, same action and target | The newer challenge replaces the older one |
-| Store full (abuse) | 503 for new challenges until entries expire (2 min) |
+| One user has 100 pending challenges | 503 for this user's new challenges until entries expire (2 min); other users are not affected |
+| Store full (10,000 in total, abuse by many users) | 503 for new challenges until entries expire (2 min) |
+| Retry with a different query or body | 428 with a new challenge |
 | Route renamed | Unit test fails; at runtime the action would silently not be checked |
 | Old frontend, flag on | Critical actions fail with 401/428 that the UI shows as errors; enable only with a frontend that handles them |
 
@@ -216,7 +235,7 @@ removing expired entries, the server answers 503.
    retry once with the challenge header. `bgctl` likewise.
 4. Shared challenge store, or documented session affinity (section 4.1).
 5. Metrics (`step-up required` / `challenge issued` / `passed` per action) to watch the rollout;
-   today the server logs step-up denials at info level.
+   today the server logs step-up denials at info level, with the correlation ID (`cid`).
 6. Enable in staging, then production. Consider switching the default to on later with an
    opt-out, as a separate, marked breaking change.
 
@@ -233,7 +252,8 @@ removing expired entries, the server answers 503.
 
 1. Is the default list in section 2.2 the right set of critical mutations?
 2. Should the debug pod operations (`join`, `renew`, `injectEphemeralContainer`, `createPodCopy`,
-   `createNodeDebugPod`) and `session.reject` also require step-up?
+   `createNodeDebugPod`), `collectArtifacts` and `session.reject` also require step-up? Must
+   opening a recorded terminal require it (this needs the extra handshake of section 2.1)?
 3. Which `maxAuthAge` (proposal: 5 minutes) and which `acr` values (for example a Keycloak LoA for
    MFA) does IAM require? Is `max_age` enough, or must the re-authentication include MFA?
 4. Do all IdPs in use put `auth_time` (and `acr`) into **access** tokens? If not, may the settings
