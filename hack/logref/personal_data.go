@@ -173,7 +173,7 @@ var personalData = map[string]personal{
 // here or in personalData, so a new key fails the test until it is
 // classified.
 var notPersonal = strings.Fields(`
-	action activeCount activeSessions activeUserGroupCount actualStartTime addedSessionTemplate addr
+	acceptPlainHTTP action activeCount activeSessions activeUserGroupCount actualStartTime addedSessionTemplate addr
 	address afterFilter allow_legacy_identity_cleanup_acknowledgement allowed allowedBySource
 	allowedDomains allowedIdentityProviderCount allowedIDPs allowIDPMismatch allowUserNamespace
 	apiGroup apiServer apiVersion applicableBindingNames applicableBindingsCount
