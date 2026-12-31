@@ -61,11 +61,14 @@ func TestDebugSessionTerminalRecordingRotationGraceE2E(t *testing.T) {
 		require.Equal(c, http.StatusOK, result.StatusCode, result.Body)
 		return result
 	}
+	// Every stream keeps stdin open until its output ends (drainOutput): the
+	// container runtime drops the output of a TTY exec once stdin is closed, so
+	// a short echo would lose its output most of the time.
 	short := func(marker string) {
 		t.Helper()
 		// A concurrent generation publish can make an attempt fail retryably.
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			result := stream(c, "echo "+marker, nil, "")
+			result := stream(c, "echo "+marker, drainOutput, "")
 			require.Equal(c, "completed", result.Status)
 			require.Contains(c, result.Output, marker)
 		}, helpers.WaitForStateTimeout, 2*time.Second)
@@ -126,7 +129,7 @@ func TestDebugSessionTerminalRecordingRotationGraceE2E(t *testing.T) {
 			rotated := time.Now()
 			// New streams bind to the new generation while the old one drains.
 			if !assert.EventuallyWithT(t, func(c *assert.CollectT) {
-				result := stream(c, "echo green", nil, "")
+				result := stream(c, "echo green", drainOutput, "")
 				require.Equal(c, "completed", result.Status)
 				require.Contains(c, result.Output, "green")
 			}, time.Minute, 2*time.Second) {
@@ -146,10 +149,12 @@ func TestDebugSessionTerminalRecordingRotationGraceE2E(t *testing.T) {
 						seen.WriteString(chunk)
 						if strings.Contains(seen.String(), "ready") {
 							once.Do(func() { close(started) })
-							return nil
 						}
 					}
-					return fmt.Errorf("stream ended before it was ready")
+					if !strings.Contains(seen.String(), "ready") {
+						return fmt.Errorf("stream ended before it was ready")
+					}
+					return nil
 				}, cid)
 		}, time.Minute, 2*time.Second)
 		blueDone := time.Now()
@@ -166,6 +171,7 @@ func TestDebugSessionTerminalRecordingRotationGraceE2E(t *testing.T) {
 		t.Logf("old stream drained %s after the rotation (grace %s)", drained, rotationGraceE2E)
 		require.GreaterOrEqual(t, drained, rotationGraceE2E/2, "the old stream keeps working inside the grace period")
 		require.Less(t, drained, rotationGraceE2E+30*time.Second, "the old stream is cut at the grace deadline")
+		require.Contains(t, blue.Output, "tick-5", "the old stream delivers output inside the grace period")
 		require.NotContains(t, blue.Output, "not-aborted")
 		require.NotEqual(t, "completed", blue.Status)
 
