@@ -130,16 +130,21 @@ func (cr CleanupRoutine) clean(ctx context.Context) {
 	opCtx, cancel := context.WithTimeout(cleanupCtx, DefaultCleanupOperationTimeout)
 	defer cancel()
 
+	// Every step below gets the same emitter. Keep it a nil interface when audit
+	// is off: a nil *audit.Service in the interface would pass the nil checks.
+	var auditEmitter AuditEmitter
+	if cr.AuditService != nil {
+		auditEmitter = cr.AuditService
+	}
+
 	// Activate scheduled sessions first (before expiry checks)
 	if cr.Manager != nil {
 		if err := cr.Manager.recoverSessionAdmissions(opCtx); err != nil {
 			cr.Log.Warnw("Session admission recovery failed", "error", err)
 		}
 		activator := NewScheduledSessionActivator(cr.Log, cr.Manager).
-			WithMailService(cr.MailService, cr.BrandingName, cr.DisableEmail)
-		if cr.AuditService != nil {
-			activator = activator.WithAuditService(cr.AuditService)
-		}
+			WithMailService(cr.MailService, cr.BrandingName, cr.DisableEmail).
+			WithAuditService(auditEmitter)
 		activator.ActivateScheduledSessions(opCtx)
 	}
 
@@ -150,6 +155,7 @@ func (cr CleanupRoutine) clean(ctx context.Context) {
 			log:            cr.Log,
 			sessionManager: cr.Manager,
 			mailService:    cr.MailService,
+			auditService:   auditEmitter,
 			disableEmail:   cr.DisableEmail,
 			config:         config.Config{Frontend: config.Frontend{BrandingName: cr.BrandingName}},
 		}
@@ -161,11 +167,7 @@ func (cr CleanupRoutine) clean(ctx context.Context) {
 	if cr.Manager != nil {
 		// Remove duplicate active sessions (same cluster/user/grantedGroup triple).
 		// Duplicates can arise from TOCTOU races in multi-replica deployments.
-		if cr.AuditService != nil {
-			CleanupDuplicateSessions(opCtx, cr.Log, cr.Manager, cr.AuditService)
-		} else {
-			CleanupDuplicateSessions(opCtx, cr.Log, cr.Manager)
-		}
+		CleanupDuplicateSessions(opCtx, cr.Log, cr.Manager, auditEmitter)
 	}
 
 	// Expire approved sessions that have been idle longer than their idleTimeout.

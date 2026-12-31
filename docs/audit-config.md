@@ -248,7 +248,13 @@ The audit system captures 120+ event types organized by category:
 - `session.rejected` - Session auto-rejected by policy
 - `session.withdrawn` / `session.dropped` - Session withdrawn or dropped by its requester
 - `session.activated` - Session now active
-- `session.expired` - Session time expired
+- `session.expired` - Session ended by the controller, with the actor `system`.
+  `details.expirationReason` is `timeExpired`, `approvalTimeout` (the request was
+  not approved in time), `idleTimeout`,
+  `scheduledSessionExpiredBeforeActivation` or `missingScheduledStartTime`.
+  Duplicate cleanup sends `session.termination_intent` instead. Only its records
+  left from an older release still send this type, with
+  `details.reason: duplicateCleanup`
 - `session.termination_intent` - Duplicate-cleanup decision stored with the terminal state before delivery
 - `session.revoked` - Session manually revoked
 - `session.extended` - Session duration extended
