@@ -223,9 +223,14 @@ func (r *ClusterConfigReconciler) terminateBreakglassSessionsForCluster(ctx cont
 		retainFor := utils.ParseRetainFor(session.Spec, log)
 		session.Status.RetainedUntil = metav1.NewTime(now.Time.Add(retainFor))
 
-		if err := ssa.ApplyBreakglassSessionStatus(ctx, r.Client, session); err != nil {
+		result, err := ssa.PatchApplyBreakglassSessionStatus(ctx, r.Client, session)
+		if err != nil {
 			log.Warnw("Failed to terminate BreakglassSession", "session", session.Name, "error", err)
 			terminateErrs = append(terminateErrs, fmt.Errorf("terminate BreakglassSession %s/%s: %w", session.Namespace, session.Name, err))
+			continue
+		}
+		if result == ssa.PatchApplyResultSkipped {
+			// Nothing written: another replica stored this status and reports it.
 			continue
 		}
 		terminatedCount++
@@ -241,9 +246,9 @@ func (r *ClusterConfigReconciler) terminateBreakglassSessionsForCluster(ctx cont
 	return errors.Join(terminateErrs...)
 }
 
-// emitSessionExpired audits a session whose terminal status is stored. The
-// write carries the resource version, so a retry that still lists the old state
-// conflicts and does not emit again.
+// emitSessionExpired audits a session after this replica stored its terminal
+// status. Call it only for a real write: every replica handles the deletion,
+// and an apply that finds the same status already stored succeeds unwritten.
 func (r *ClusterConfigReconciler) emitSessionExpired(ctx context.Context, session *breakglassv1alpha1.BreakglassSession) {
 	if r.AuditService == nil {
 		return

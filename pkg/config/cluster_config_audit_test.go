@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -120,8 +121,9 @@ func TestClusterConfigReconciler_AuditsSessionsEndedByDeletionOnce(t *testing.T)
 	require.Empty(t, events)
 }
 
-// A retry can still list a session in its old state from the cache. Its write
-// carries the old resource version, conflicts and is not audited again.
+// A second replica, or a retry, can still list a session in its old state from
+// the cache. Its write then conflicts, or is skipped because the same status is
+// already stored. Neither is audited again.
 func TestClusterConfigReconciler_StaleListDoesNotAuditTwice(t *testing.T) {
 	base := newClusterDeletionClient(t)
 	var before breakglassv1alpha1.BreakglassSessionList
@@ -134,6 +136,21 @@ func TestClusterConfigReconciler_StaleListDoesNotAuditTwice(t *testing.T) {
 			}
 			return c.List(ctx, list, opts...)
 		},
+		// Keep the applied observedGeneration of 0 like the API server does. The
+		// fake client drops it, so the stored status would never match.
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if u, ok := obj.(*unstructured.Unstructured); ok {
+				conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+				for _, condition := range conditions {
+					condition.(map[string]any)["observedGeneration"] = int64(0)
+				}
+				return unstructured.SetNestedSlice(u.Object, conditions, "status", "conditions")
+			}
+			return nil
+		},
 		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 			return errors.New("finalizer removal rejected")
 		},
@@ -144,7 +161,7 @@ func TestClusterConfigReconciler_StaleListDoesNotAuditTwice(t *testing.T) {
 	require.ElementsMatch(t, []string{"approved", "pending"}, eventTargets(events))
 
 	events, err = reconcileClusterDeletion(t, stale)
-	require.True(t, apierrors.IsConflict(err), "got %v", err)
+	require.Error(t, err)
 	require.Empty(t, events)
 }
 
