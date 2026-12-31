@@ -7,4 +7,4 @@ section: Behaviour changes
   condition `BindingResolved` that records the outage. Alerts that count these
   events, or expect them to repeat, should use the condition or
   `breakglass_debug_session_binding_unresolved_total`, which still counts every
-  reconcile.
+  reconcile (#1937).
