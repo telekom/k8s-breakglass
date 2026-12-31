@@ -1139,7 +1139,13 @@ func (b *BreakglassSessionController) emitSessionAuditEvent(ctx context.Context,
 
 // emitSessionExpiredAuditEvent emits an audit event when a session expires
 func (b *BreakglassSessionController) emitSessionExpiredAuditEvent(ctx context.Context, session *breakglassv1alpha1.BreakglassSession, reason string) {
-	if b.auditService == nil || !b.auditService.IsEnabled() {
+	emitSessionExpired(ctx, b.auditService, session, reason)
+}
+
+// emitSessionExpired is shared with the scheduled session activator, which
+// expires sessions that were never activated.
+func emitSessionExpired(ctx context.Context, emitter AuditEmitter, session *breakglassv1alpha1.BreakglassSession, reason string) {
+	if emitter == nil || !emitter.IsEnabled() {
 		return
 	}
 
@@ -1176,7 +1182,7 @@ func (b *BreakglassSessionController) emitSessionExpiredAuditEvent(ctx context.C
 		},
 	}
 
-	b.auditService.Emit(ctx, event)
+	emitter.Emit(ctx, event)
 }
 
 // Handlers returns the middleware(s) for this controller (required by APIController interface)

@@ -312,6 +312,7 @@ func (ssa *ScheduledSessionActivator) expireScheduledSession(ctx context.Context
 		return
 	}
 	metrics.SessionExpired.WithLabelValues(session.Spec.Cluster).Inc()
+	emitSessionExpired(ctx, ssa.auditService, &session, reasonEnded)
 }
 
 func (ssa *ScheduledSessionActivator) currentWaitingScheduledSession(

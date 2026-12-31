@@ -2,6 +2,7 @@ package breakglass
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -560,14 +561,16 @@ func TestScheduledSessionActivator_FullActivationFlow(t *testing.T) {
 		t.Error("session-to-activate should have ScheduledStartTimeReached condition")
 	}
 	events := mockAudit.GetEvents()
-	if len(events) != 1 {
-		t.Fatalf("expected 1 audit event for scheduled activation, got %d", len(events))
+	got := make(map[string]audit.EventType, len(events))
+	for _, event := range events {
+		got[event.Target.Name] = event.Type
 	}
-	if events[0].Type != audit.EventSessionActivated {
-		t.Fatalf("expected session activated audit event, got %s", events[0].Type)
+	want := map[string]audit.EventType{
+		sessionToActivate.Name:           audit.EventSessionActivated,
+		sessionMissingScheduledTime.Name: audit.EventSessionExpired,
 	}
-	if events[0].Target.Name != "session-to-activate" {
-		t.Fatalf("audit event should target session-to-activate, got %s", events[0].Target.Name)
+	if len(events) != len(want) || !maps.Equal(got, want) {
+		t.Fatalf("expected audit events %v, got %d: %v", want, len(events), got)
 	}
 
 	// Verify sessionNotReady was NOT activated
