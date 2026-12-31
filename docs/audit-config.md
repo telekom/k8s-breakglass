@@ -250,7 +250,8 @@ The audit system captures 120+ event types organized by category:
 - `session.activated` - Session now active
 - `session.expired` - Session ended by the controller, with the actor `system`.
   `details.expirationReason` is `timeExpired`, `approvalTimeout` (the request was
-  not approved in time), `idleTimeout`,
+  not approved in time), `idleTimeout`, `clusterDeleted` (its `ClusterConfig` was
+  deleted),
   `scheduledSessionExpiredBeforeActivation` or `missingScheduledStartTime`.
   Duplicate cleanup sends `session.termination_intent` instead. Only its records
   left from an older release still send this type, with
