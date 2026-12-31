@@ -200,6 +200,13 @@ failed. Fields: `message`, `cluster`, `grantedGroup`, `matchedGroup`,
 | `residuals` | string[] | | Resources left behind by a failed cleanup. |
 | `bindingName`, `bindingNamespace` | string | | Unresolvable DebugSessionClusterBinding. |
 
+`debug_session.binding_unresolved` reports a change of the session's
+`BindingResolved` condition to `False`, or to another reason while it is
+`False`: one event per outage and `reason`, not one per retry or replica.
+`reason` is `binding_not_found` or `binding_lookup_failed`. If the status cannot
+be written, for example while the API server is unavailable, the event waits for
+the next successful write; an outage that ends before that has no event.
+
 ```json
 {"id":"1f0e2d3c-4b5a-4968-8776-655443322110","schemaVersion":"v1","type":"debug_session.started","severity":"info","timestamp":"2026-11-13T09:20:00Z","actor":{"user":"alice@example.com"},"target":{"uid":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","kind":"DebugSession","name":"dbg-node-a","namespace":"breakglass","cluster":"prod-eu-1"},"details":{"cluster":"prod-eu-1","templateName":"node-shell"},"requestContext":{"sessionName":"dbg-node-a","sessionUID":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","debugSessionName":"dbg-node-a","debugSessionUID":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"}}
 ```

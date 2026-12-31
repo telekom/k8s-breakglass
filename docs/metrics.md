@@ -660,7 +660,8 @@ Track debug session lifecycle and resource usage.
 > (`binding_lookup_failed`).
 > Because the binding carries the approver configuration, the reconciler treats an unresolvable
 > ref as *indeterminate* and refuses to activate rather than guessing that no approval is needed.
-> The matching audit event is `debug_session.binding_unresolved`.
+> The matching audit event is `debug_session.binding_unresolved`. It is emitted once per outage and
+> reason, while this metric counts every reconcile.
 
 ## Field Index Metrics
 

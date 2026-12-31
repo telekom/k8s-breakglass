@@ -559,6 +559,13 @@ func (c *DebugSessionController) handlePending(ctx context.Context, ds *breakgla
 		if err != nil {
 			return c.deferOnUnresolvedBinding(ctx, ds, err)
 		}
+		// Close a recorded outage at once: a later step may still fail and keep
+		// the session Pending, and the next outage must be audited again.
+		if ds.GetCondition(string(breakglassv1alpha1.DebugSessionConditionBindingResolved)) != nil {
+			if _, err := c.recordBindingResolution(ctx, ds, metav1.ConditionTrue, "BindingResolved"); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 	if binding == nil {
 		binding, err = c.findBindingForSession(ctx, template, ds.Spec.Cluster)
@@ -1866,10 +1873,13 @@ func (c *DebugSessionController) getBinding(ctx context.Context, name, namespace
 //
 // So we do neither. The session stays in its current state (Pending / PendingApproval —
 // no access granted, nothing terminal) and we requeue. A NotFound on a mistyped ref will
-// keep requeueing and remain visible via the audit event, the Error log and the
-// breakglass_debug_session_binding_unresolved_total metric; the existing approval-timeout
+// keep requeueing and remain visible via the BindingResolved=False condition, the Error log
+// and the breakglass_debug_session_binding_unresolved_total metric; the existing approval-timeout
 // path still bounds how long a PendingApproval session can linger. No NEW lockout path is
 // introduced: every state that previously activated either still activates or is retried.
+//
+// The audit event is emitted only by the replica whose status write changed the condition,
+// so an outage gives one event per reason and not one per retry and replica.
 func (c *DebugSessionController) deferOnUnresolvedBinding(
 	ctx context.Context,
 	ds *breakglassv1alpha1.DebugSession,
@@ -1881,9 +1891,9 @@ func (c *DebugSessionController) deferOnUnresolvedBinding(
 		bindingNamespace = ds.Spec.BindingRef.Namespace
 	}
 
-	reason := "binding_lookup_failed"
+	reason, conditionReason := "binding_lookup_failed", "BindingLookupFailed"
 	if apierrors.IsNotFound(cause) {
-		reason = "binding_not_found"
+		reason, conditionReason = "binding_not_found", "BindingNotFound"
 	}
 
 	c.log.Errorw("Refusing to evaluate debug session: explicit bindingRef is unresolvable, "+
@@ -1899,7 +1909,14 @@ func (c *DebugSessionController) deferOnUnresolvedBinding(
 
 	metrics.DebugSessionBindingUnresolved.WithLabelValues(ds.Spec.Cluster, reason).Inc()
 
-	if c.shouldEmitAudit(ctx, ds) {
+	changed, statusErr := c.recordBindingResolution(ctx, ds, metav1.ConditionFalse, conditionReason)
+	if statusErr != nil {
+		// The returned cause retries this write too. A conflict is normal here:
+		// another replica recorded the outage first.
+		c.log.Infow("Could not record the unresolved bindingRef in the debug session status, retrying",
+			"debugSession", ds.Name, "namespace", ds.Namespace, "error", statusErr)
+	}
+	if changed && c.shouldEmitAudit(ctx, ds) {
 		if auditManager := c.currentAuditManager(); auditManager != nil {
 			auditManager.DebugSessionBindingUnresolved(ctx, ds.Name, ds.Namespace,
 				ds.Spec.Cluster, bindingName, bindingNamespace, reason)
@@ -1910,6 +1927,33 @@ func (c *DebugSessionController) deferOnUnresolvedBinding(
 	// than our fixed requeue interval; the session state is left untouched.
 	return ctrl.Result{}, fmt.Errorf("resolve bindingRef %s/%s for debug session %s/%s: %w",
 		bindingNamespace, bindingName, ds.Namespace, ds.Name, cause)
+}
+
+// recordBindingResolution stores the BindingResolved condition and reports whether this
+// call changed it. An unchanged condition is not written, so a retry causes no watch event.
+// The write fails with a conflict if ds is stale, so only one replica records a change.
+func (c *DebugSessionController) recordBindingResolution(
+	ctx context.Context,
+	ds *breakglassv1alpha1.DebugSession,
+	status metav1.ConditionStatus,
+	reason string,
+) (bool, error) {
+	conditionType := string(breakglassv1alpha1.DebugSessionConditionBindingResolved)
+	if current := ds.GetCondition(conditionType); current != nil && current.Status == status && current.Reason == reason {
+		return false, nil
+	}
+	message := "The binding named by spec.bindingRef was resolved."
+	if status == metav1.ConditionFalse {
+		message = "The binding named by spec.bindingRef cannot be resolved; the session is not activated and is retried."
+	}
+	if err := breakglass.PatchDebugSessionStatusWithOptimisticLock(ctx, c.client, ds, func(s *breakglassv1alpha1.DebugSessionStatus) {
+		meta.SetStatusCondition(&s.Conditions, metav1.Condition{
+			Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: ds.Generation,
+		})
+	}); err != nil {
+		return false, fmt.Errorf("record %s condition: %w", conditionType, err)
+	}
+	return true, nil
 }
 
 // findBindingForSession finds a DebugSessionClusterBinding that matches the session's template and cluster.

@@ -285,7 +285,7 @@ Number of distinct messages per process and level.
 |---|---|---|---|---|---|---|---|
 | bgctl | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | cluster-validator | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| controller | 469 | 349 | 377 | 272 | 0 | 0 | 0 |
+| controller | 469 | 350 | 377 | 272 | 0 | 0 | 0 |
 | utility images | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
 
 ## Personal-data fields
@@ -1144,6 +1144,7 @@ concatenated message.
 | info | `Cleaning up auxiliary resources` | `count` | auxiliary_resource_manager.go |
 | info | `Cleanup of spoke resources completed for failed debug session` |  | debug_session_reconciler.go |
 | info | `Constrained impersonation downgraded to legacy for debug session deployment` | `cluster`, `impersonatedUser`†, `reason`†, `requestedMode` | debug_session_impersonation.go |
+| info | `Could not record the unresolved bindingRef in the debug session status, retrying` | `debugSession`†, `error`†, `namespace`† | debug_session_reconciler.go |
 | info | `Debug session activated` | `duration`, `expiresAt`, `mode`, `terminalSharing` | debug_session_reconciler.go |
 | info | `Debug session approval email queued` | `session`† | debug_session_api_email_ops.go |
 | info | `Debug session approved` | `approver`†, `session`† | debug_session_api_session_ops.go |

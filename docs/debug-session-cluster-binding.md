@@ -759,14 +759,21 @@ require approval activate with none.
 Instead the reconciler:
 
 1. logs at **Error** with the session, cluster, state and binding coordinates,
-2. emits the `debug_session.binding_unresolved` audit event,
-3. increments `breakglass_debug_session_binding_unresolved_total{cluster,reason}`, and
+2. increments `breakglass_debug_session_binding_unresolved_total{cluster,reason}`,
+3. sets the condition `BindingResolved=False` with the reason `BindingNotFound` or
+   `BindingLookupFailed`, and emits the `debug_session.binding_unresolved` audit event if this
+   write changed the condition, and
 4. returns the error so the session is **requeued with exponential backoff**.
+
+The log entry and the metric repeat with every reconcile. The audit event does not: each outage
+gives one event per reason, also with several replicas and after a restart. When the binding
+resolves, the condition changes to `BindingResolved=True` (reason `BindingResolved`), so a later
+outage gives a new event. The condition is absent if the `bindingRef` never failed to resolve.
 
 The session's state is left untouched — it stays `Pending` or `PendingApproval`, so no access is
 granted and nothing is terminally failed. A transient apiserver error resolves itself on the next
-reconcile; a mistyped or deleted `bindingRef` keeps requeueing and stays visible in the log, the
-audit trail and the metric until an operator corrects it. Sessions without a `bindingRef` are
+reconcile; a mistyped or deleted `bindingRef` keeps requeueing and stays visible in the condition,
+the log and the metric until the binding exists or the session ends. Sessions without a `bindingRef` are
 unaffected and still auto-discover exactly as documented above.
 
 ### Template Matching Options
