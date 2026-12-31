@@ -25,6 +25,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	ssa "github.com/telekom/k8s-breakglass/api/v1alpha1/applyconfiguration/ssa"
+	"github.com/telekom/k8s-breakglass/pkg/audit"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 	"github.com/telekom/k8s-breakglass/pkg/utils"
 	sharedpatch "github.com/telekom/t-caas-go-library/pkg/patch"
@@ -53,6 +54,9 @@ type ClusterConfigReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 	Log    *zap.SugaredLogger
+
+	// AuditService optionally records the sessions that a cluster deletion ends.
+	AuditService *audit.Service
 
 	// OnClusterConfigChanged optionally reports the bare name on every reconcile,
 	// including status updates and deletion. It does not run on API-only pods.
@@ -219,13 +223,19 @@ func (r *ClusterConfigReconciler) terminateBreakglassSessionsForCluster(ctx cont
 		retainFor := utils.ParseRetainFor(session.Spec, log)
 		session.Status.RetainedUntil = metav1.NewTime(now.Time.Add(retainFor))
 
-		if err := ssa.ApplyBreakglassSessionStatus(ctx, r.Client, session); err != nil {
+		result, err := ssa.PatchApplyBreakglassSessionStatus(ctx, r.Client, session)
+		if err != nil {
 			log.Warnw("Failed to terminate BreakglassSession", "session", session.Name, "error", err)
 			terminateErrs = append(terminateErrs, fmt.Errorf("terminate BreakglassSession %s/%s: %w", session.Namespace, session.Name, err))
 			continue
 		}
+		if result == ssa.PatchApplyResultSkipped {
+			// Nothing written: another replica stored this status and reports it.
+			continue
+		}
 		terminatedCount++
 		metrics.SessionExpired.WithLabelValues(clusterName).Inc()
+		r.emitSessionExpired(ctx, session)
 	}
 
 	if terminatedCount > 0 {
@@ -234,6 +244,38 @@ func (r *ClusterConfigReconciler) terminateBreakglassSessionsForCluster(ctx cont
 	}
 
 	return errors.Join(terminateErrs...)
+}
+
+// emitSessionExpired audits a session after this replica stored its terminal
+// status. Call it only for a real write: every replica handles the deletion,
+// and an apply that finds the same status already stored succeeds unwritten.
+func (r *ClusterConfigReconciler) emitSessionExpired(ctx context.Context, session *breakglassv1alpha1.BreakglassSession) {
+	if r.AuditService == nil {
+		return
+	}
+	r.AuditService.Emit(ctx, &audit.Event{
+		Type:      audit.EventSessionExpired,
+		Severity:  audit.SeverityInfo,
+		Timestamp: time.Now().UTC(),
+		Actor:     audit.Actor{User: "system"},
+		Target: audit.Target{
+			UID:       string(session.UID),
+			Kind:      "BreakglassSession",
+			Name:      session.Name,
+			Namespace: session.Namespace,
+			Cluster:   session.Spec.Cluster,
+		},
+		RequestContext: audit.SessionRequestContext(session),
+		Details: map[string]interface{}{
+			"message":          "Session expired because its ClusterConfig is being deleted",
+			"expirationReason": session.Status.ReasonEnded,
+			"state":            string(session.Status.State),
+			"ticketSystemID":   session.Spec.TicketSystemID,
+			"cluster":          session.Spec.Cluster,
+			"grantedGroup":     session.Spec.GrantedGroup,
+			"user":             session.Spec.User,
+		},
+	})
 }
 
 func (r *ClusterConfigReconciler) listBreakglassSessionsForCluster(ctx context.Context, clusterName string) ([]breakglassv1alpha1.BreakglassSession, error) {

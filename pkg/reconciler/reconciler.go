@@ -329,9 +329,10 @@ func Setup(
 		// without discarding warm probes on status-only reconciles.
 		log.Debugw("Setting up ClusterConfig reconciler")
 		clusterConfigReconciler := &config.ClusterConfigReconciler{
-			Client: mgr.GetClient(),
-			Scheme: mgr.GetScheme(),
-			Log:    log,
+			Client:       mgr.GetClient(),
+			Scheme:       mgr.GetScheme(),
+			Log:          log,
+			AuditService: auditService,
 		}
 		if err := clusterConfigReconciler.SetupWithManager(mgr); err != nil {
 			return fmt.Errorf("failed to setup ClusterConfig reconciler with manager: %w", err)

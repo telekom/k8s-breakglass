@@ -295,7 +295,7 @@ When a `ClusterConfig` is created, the controller automatically adds a finalizer
 **What happens when a ClusterConfig is deleted:**
 
 1. The finalizer prevents immediate deletion
-2. All non-terminal `BreakglassSession` resources targeting this cluster through `spec.cluster` or `spec.clusterConfigRef` are marked as **Expired** and receive terminal retention
+2. All non-terminal `BreakglassSession` resources targeting this cluster through `spec.cluster` or `spec.clusterConfigRef` are marked as **Expired** and receive terminal retention. Each one writes a `session.expired` audit event with the actor `system` and `details.expirationReason: clusterDeleted`
 3. All non-terminal `DebugSession` resources targeting this cluster are marked as **Terminated** so their controller cleanup removes debug pods and auxiliary resources
 4. If any session status update fails, the finalizer remains and reconciliation retries
 5. The finalizer is removed, allowing the `ClusterConfig` to be deleted
