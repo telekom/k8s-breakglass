@@ -252,7 +252,9 @@ The audit system captures 120+ event types organized by category:
   `details.expirationReason` is `timeExpired`, `approvalTimeout` (the request was
   not approved in time), `idleTimeout`,
   `scheduledSessionExpiredBeforeActivation` or `missingScheduledStartTime`.
-  Duplicate cleanup sends this type with `details.reason: duplicateCleanup`
+  Duplicate cleanup sends `session.termination_intent` instead. Only its records
+  left from an older release still send this type, with
+  `details.reason: duplicateCleanup`
 - `session.termination_intent` - Duplicate-cleanup decision stored with the terminal state before delivery
 - `session.revoked` - Session manually revoked
 - `session.extended` - Session duration extended
