@@ -284,6 +284,9 @@ func (r *ClusterConfigReconciler) terminateDebugSessionsForCluster(ctx context.C
 			"session", session.Name, "namespace", session.Namespace, "cluster", clusterName,
 			"previousState", session.Status.State)
 
+		// Every replica handles the deletion. Only the one whose write ended the
+		// session counts it; the others find it terminal and write nothing.
+		terminated := false
 		live, err := sharedpatch.Status(ctx, r.Client, nil, retry.DefaultRetry, client.ObjectKeyFromObject(session),
 			func() *breakglassv1alpha1.DebugSession { return &breakglassv1alpha1.DebugSession{} },
 			func(live *breakglassv1alpha1.DebugSession) (bool, error) {
@@ -292,6 +295,7 @@ func (r *ClusterConfigReconciler) terminateDebugSessionsForCluster(ctx context.C
 				}
 
 				if isDebugSessionTerminal(live.Status.State) {
+					terminated = false // set by an attempt that lost a conflict
 					return false, nil
 				}
 				live.Status.State = breakglassv1alpha1.DebugSessionStateTerminated
@@ -302,18 +306,21 @@ func (r *ClusterConfigReconciler) terminateDebugSessionsForCluster(ctx context.C
 				if live.Generation > 0 {
 					live.Status.ObservedGeneration = live.Generation
 				}
+				terminated = true
 				return true, nil
 			})
+		if err == nil && terminated {
+			// Count before the residual check: the next pass skips this session.
+			terminatedCount++
+			metrics.DebugSessionsTerminated.WithLabelValues(clusterName, "cluster_deleted").Inc()
+		}
 		if err == nil && debugSessionHasTrackedSpokeResources(live) {
 			err = debugSessionCleanupPendingError(live)
 		}
 		if err != nil {
 			log.Warnw("Failed to terminate DebugSession", "session", session.Name, "error", err)
 			terminateErrs = append(terminateErrs, fmt.Errorf("terminate DebugSession %s/%s: %w", session.Namespace, session.Name, err))
-			continue
 		}
-		terminatedCount++
-		metrics.DebugSessionsTerminated.WithLabelValues(clusterName, "cluster_deleted").Inc()
 	}
 
 	if terminatedCount > 0 {
