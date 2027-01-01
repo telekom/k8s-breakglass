@@ -69,11 +69,11 @@ func TestTerminalInputEndRepeatsUntilClosed(t *testing.T) {
 		inputEnd := newTerminalInputEnd(strings.NewReader(""), time.Hour)
 		started := time.Now()
 		buf := make([]byte, 16)
-		for _, at := range []time.Duration{0, 1, 3, 7, 15} {
+		for _, at := range []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second} {
 			n, err := inputEnd.Read(buf)
 			require.NoError(t, err)
 			require.Equal(t, "\x04", string(buf[:n]))
-			require.Equal(t, at*time.Second, time.Since(started))
+			require.Equal(t, at, time.Since(started))
 		}
 		time.AfterFunc(time.Second, func() { _ = inputEnd.Close() })
 		_, err := inputEnd.Read(buf)
