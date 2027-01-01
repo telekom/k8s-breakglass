@@ -759,31 +759,20 @@ require approval activate with none.
 Instead the reconciler:
 
 1. logs at **Error** with the session, cluster, state and binding coordinates,
-2. increments `breakglass_debug_session_binding_unresolved_total{cluster,reason}`,
-3. sets the condition `BindingResolved=False` with the reason `BindingNotFound` or
-   `BindingLookupFailed`, and emits the `debug_session.binding_unresolved` audit event if this
-   write changed the condition, and
+2. emits the `debug_session.binding_unresolved` audit event,
+3. increments `breakglass_debug_session_binding_unresolved_total{cluster,reason}`, and
 4. returns the error so the session is **requeued with exponential backoff**.
 
-The log entry and the metric repeat with every reconcile. The audit event does not: each outage
-gives at most one event per reason, also with several replicas and after a restart. When the binding
-resolves, the condition changes to `BindingResolved=True` (reason `BindingResolved`), so a later
-outage gives a new event. The condition is absent if the `bindingRef` never failed to resolve.
-
-While audit is configured but not running (an enabled AuditConfig is invalid or cannot be loaded, or
-the controller has just started), step 3 waits for the first retry with a running audit pipeline.
-Until then the condition is missing, so an alert on the condition alone does not see the outage; the
-metric does. After a long audit outage the event can come almost 17 minutes after audit is back,
-because the retry backoff grows to that limit.
-Without an enabled AuditConfig, the condition is set at once and no event is sent.
-
-A session that ends during an outage keeps `BindingResolved=False`. An alert on this condition must
-also check that `status.state` is empty, `Pending` or `PendingApproval`.
+The log entry and the metric repeat with every retry. The audit event does not: each controller
+replica sends it at most once per hour for a session and reason, and again after a restart. An event
+counts only when the audit pipeline took it. If audit is not running yet or its queue is full, the
+next retry sends the event; the retry backoff grows to almost 17 minutes. A second outage of the same
+session within that hour gives no new event if the reason is the same; the log and the metric show it.
 
 The session's state is left untouched — it stays `Pending` or `PendingApproval`, so no access is
 granted and nothing is terminally failed. A transient apiserver error resolves itself on the next
-reconcile; a mistyped or deleted `bindingRef` keeps requeueing and stays visible in the condition,
-the log and the metric until the binding exists or the session ends. Sessions without a `bindingRef` are
+reconcile; a mistyped or deleted `bindingRef` keeps requeueing and stays visible in the log, the
+audit trail and the metric until an operator corrects it. Sessions without a `bindingRef` are
 unaffected and still auto-discover exactly as documented above.
 
 ### Template Matching Options

@@ -30,14 +30,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/cache"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/audit"
-	"github.com/telekom/k8s-breakglass/pkg/cluster"
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
 
@@ -126,11 +127,7 @@ func TestHandlePending_UnresolvableBindingRefDoesNotActivateWithoutApproval(t *t
 		}).
 		Build()
 
-	c := &DebugSessionController{
-		log:        zap.NewNop().Sugar(),
-		client:     fakeClient,
-		ccProvider: cluster.NewClientProvider(fakeClient, zap.NewNop().Sugar()),
-	}
+	c := NewDebugSessionController(zap.NewNop().Sugar(), fakeClient, nil)
 
 	res, err := c.handlePending(context.Background(), ds)
 
@@ -150,17 +147,13 @@ func TestHandlePending_UnresolvableBindingRefDoesNotActivateWithoutApproval(t *t
 	assert.NotEqual(t, breakglassv1alpha1.DebugSessionStateFailed, ds.Status.State,
 		"a transient lookup error must not terminally fail an emergency-access session")
 
-	// Only the BindingResolved condition was persisted: state and approval are untouched,
-	// so the next reconcile re-evaluates from scratch.
+	// Nothing was persisted, so the object on the API server is untouched and the next
+	// reconcile re-evaluates from scratch.
 	var stored breakglassv1alpha1.DebugSession
 	require.NoError(t, fakeClient.Get(context.Background(),
 		ctrlclient.ObjectKeyFromObject(ds), &stored))
 	assert.Empty(t, stored.Status.State)
 	assert.Nil(t, stored.Status.Approval)
-	condition := stored.GetCondition(string(breakglassv1alpha1.DebugSessionConditionBindingResolved))
-	require.NotNil(t, condition)
-	assert.Equal(t, metav1.ConditionFalse, condition.Status)
-	assert.Equal(t, "BindingLookupFailed", condition.Reason)
 }
 
 // TestHandlePending_NotFoundBindingRefIsAlsoIndeterminate covers a mistyped or deleted
@@ -177,11 +170,7 @@ func TestHandlePending_NotFoundBindingRefIsAlsoIndeterminate(t *testing.T) {
 		WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).
 		Build()
 
-	c := &DebugSessionController{
-		log:        zap.NewNop().Sugar(),
-		client:     fakeClient,
-		ccProvider: cluster.NewClientProvider(fakeClient, zap.NewNop().Sugar()),
-	}
+	c := NewDebugSessionController(zap.NewNop().Sugar(), fakeClient, nil)
 
 	_, err := c.handlePending(context.Background(), ds)
 	require.Error(t, err)
@@ -223,11 +212,7 @@ func TestHandlePendingApproval_UnresolvableBindingRefDoesNotActivate(t *testing.
 		}).
 		Build()
 
-	c := &DebugSessionController{
-		log:        zap.NewNop().Sugar(),
-		client:     fakeClient,
-		ccProvider: cluster.NewClientProvider(fakeClient, zap.NewNop().Sugar()),
-	}
+	c := NewDebugSessionController(zap.NewNop().Sugar(), fakeClient, nil)
 
 	_, err := c.handlePendingApproval(context.Background(), ds)
 	require.NoError(t, err)
@@ -251,11 +236,7 @@ func TestHandlePending_NoBindingRefStillAutoDiscovers(t *testing.T) {
 		WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).
 		Build()
 
-	c := &DebugSessionController{
-		log:        zap.NewNop().Sugar(),
-		client:     fakeClient,
-		ccProvider: cluster.NewClientProvider(fakeClient, zap.NewNop().Sugar()),
-	}
+	c := NewDebugSessionController(zap.NewNop().Sugar(), fakeClient, nil)
 
 	_, err := c.handlePending(context.Background(), ds)
 	// Activation may still fail later for unrelated reasons (no ClusterConfig in this
@@ -291,11 +272,7 @@ func TestHandlePending_ResolvableBindingRefUnchanged(t *testing.T) {
 		WithStatusSubresource(&breakglassv1alpha1.DebugSession{}).
 		Build()
 
-	c := &DebugSessionController{
-		log:        zap.NewNop().Sugar(),
-		client:     fakeClient,
-		ccProvider: cluster.NewClientProvider(fakeClient, zap.NewNop().Sugar()),
-	}
+	c := NewDebugSessionController(zap.NewNop().Sugar(), fakeClient, nil)
 
 	res, err := c.handlePending(context.Background(), ds)
 	require.NoError(t, err)
@@ -311,11 +288,7 @@ func TestHandlePending_ResolvableBindingRefUnchanged(t *testing.T) {
 func TestDeferOnUnresolvedBinding_ClassifiesReason(t *testing.T) {
 	scheme := unresolvedBindingScheme(t)
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-	c := &DebugSessionController{
-		log:        zap.NewNop().Sugar(),
-		client:     fakeClient,
-		ccProvider: cluster.NewClientProvider(fakeClient, zap.NewNop().Sugar()),
-	}
+	c := NewDebugSessionController(zap.NewNop().Sugar(), fakeClient, nil)
 
 	ds := sessionWithBindingRef("classify", "tmpl", "spoke-classify", "b")
 
@@ -333,7 +306,7 @@ func TestDeferOnUnresolvedBinding_ClassifiesReason(t *testing.T) {
 
 	notFound := apierrors.NewNotFound(
 		schema.GroupResource{Group: breakglassv1alpha1.GroupVersion.Group, Resource: "debugsessionclusterbindings"}, "b")
-	_, err := c.deferOnUnresolvedBinding(context.Background(), ds, notFound)
+	_, err := c.deferOnUnresolvedBinding(context.Background(), ds, noApproverTemplate("tmpl"), notFound)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, notFound)
 	assert.Equal(t, notFoundBefore+1, testutil.ToFloat64(
@@ -341,7 +314,7 @@ func TestDeferOnUnresolvedBinding_ClassifiesReason(t *testing.T) {
 		"a NotFound cause must be reported as %q", reasonNotFound)
 
 	transient := apierrors.NewServiceUnavailable("apiserver is restarting")
-	_, err = c.deferOnUnresolvedBinding(context.Background(), ds, transient)
+	_, err = c.deferOnUnresolvedBinding(context.Background(), ds, noApproverTemplate("tmpl"), transient)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, transient)
 	assert.Equal(t, lookupFailedBefore+1, testutil.ToFloat64(
@@ -351,130 +324,127 @@ func TestDeferOnUnresolvedBinding_ClassifiesReason(t *testing.T) {
 	// A nil BindingRef must not panic (defensive: the helper is only called when the
 	// ref is set, but it must stay safe if that ever changes).
 	ds.Spec.BindingRef = nil
-	_, err = c.deferOnUnresolvedBinding(context.Background(), ds, transient)
+	_, err = c.deferOnUnresolvedBinding(context.Background(), ds, noApproverTemplate("tmpl"), transient)
 	require.Error(t, err)
 }
 
-// TestHandlePending_AuditsUnresolvedBindingOncePerChange drives one session through two
-// outages. The event follows the stored BindingResolved condition; the metric counts every
-// reconcile. The missing pod template keeps the session Pending while the binding resolves.
-func TestHandlePending_AuditsUnresolvedBindingOncePerChange(t *testing.T) {
-	template := noApproverTemplate("audited-template")
-	template.Spec.PodTemplateRef = &breakglassv1alpha1.DebugPodTemplateReference{Name: "missing"}
-	ds := sessionWithBindingRef("audited", template.Name, "spoke-audited", "flapping")
-	binding := &breakglassv1alpha1.DebugSessionClusterBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "flapping", Namespace: unresolvedBindingNamespace},
+// TestHandlePending_LimitsUnresolvedBindingAudit: retries do not repeat the event within the
+// interval, and only an event that the audit pipeline took counts.
+func TestHandlePending_LimitsUnresolvedBindingAudit(t *testing.T) {
+	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "debugsessionclusterbindings"}, "missing")
+	setup := func(t *testing.T, template *breakglassv1alpha1.DebugSessionTemplate) (c *DebugSessionController, hub ctrlclient.Client, lookupErr *error, clock *clocktesting.FakeClock, reconcile func()) {
+		ds := sessionWithBindingRef("audited", template.Name, "spoke-audited", "missing")
+		ds.UID = "audited-uid"
+		lookupErr = new(error)
+		*lookupErr = notFound
+		templateReads := 0
+		hub = fake.NewClientBuilder().WithScheme(unresolvedBindingScheme(t)).WithObjects(ds, template).WithStatusSubresource(ds).
+			WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+				switch obj.(type) {
+				case *breakglassv1alpha1.DebugSessionClusterBinding:
+					return *lookupErr
+				case *breakglassv1alpha1.DebugSessionTemplate:
+					// The audit policy comes from the template that the reconcile
+					// has loaded: a second read would fail.
+					if templateReads++; templateReads > 1 {
+						return apierrors.NewServiceUnavailable("second template read")
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}}).Build()
+		clock = clocktesting.NewFakeClock(time.Now())
+		c = NewDebugSessionController(zap.NewNop().Sugar(), hub, nil)
+		c.bindingUnresolvedAudited = cache.NewLRUExpireCacheWithClock(16, clock)
+		reconcile = func() {
+			t.Helper()
+			templateReads = 0
+			live := &breakglassv1alpha1.DebugSession{}
+			require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
+			version := live.ResourceVersion
+			_, err := c.handlePending(t.Context(), live)
+			require.ErrorIs(t, err, *lookupErr, "the session is retried")
+			require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
+			require.Equal(t, version, live.ResourceVersion, "a retry must not write the session")
+		}
+		return c, hub, lookupErr, clock, reconcile
 	}
-	var lookupErr, writeErr error
-	hub := fake.NewClientBuilder().WithScheme(unresolvedBindingScheme(t)).WithObjects(ds, template, binding).
-		WithStatusSubresource(ds).WithInterceptorFuncs(interceptor.Funcs{
-		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
-			if _, ok := obj.(*breakglassv1alpha1.DebugSessionClusterBinding); ok && lookupErr != nil {
-				return lookupErr
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		SubResourcePatch: func(ctx context.Context, c ctrlclient.Client, name string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
-			if writeErr != nil {
-				return writeErr
-			}
-			return c.SubResource(name).Patch(ctx, obj, patch, opts...)
-		},
-	}).Build()
-	read := func() *breakglassv1alpha1.DebugSession {
-		live := &breakglassv1alpha1.DebugSession{}
-		require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
-		return live
+	newManager := func(sink audit.Sink) *audit.Manager {
+		return audit.NewManager(sink, audit.ManagerConfig{QueueSize: 16, WorkerCount: 1}, zap.NewNop())
 	}
-	// reconcile returns the reasons of the events that handling the session emits.
-	reconcile := func(session *breakglassv1alpha1.DebugSession) []any {
-		t.Helper()
-		sink := &cleanupAuditCaptureSink{}
-		manager := audit.NewManager(sink, audit.ManagerConfig{QueueSize: 8, WorkerCount: 1}, zap.NewNop())
-		_, err := NewDebugSessionController(zap.NewNop().Sugar(), hub, nil).WithAuditManager(manager).handlePending(t.Context(), session)
-		require.Error(t, err)
-		require.NoError(t, manager.Close())
-		reasons := []any{}
+	reasons := func(sink *cleanupAuditCaptureSink) []any {
+		got := []any{}
 		for _, event := range sink.Events() {
 			require.Equal(t, audit.EventDebugSessionBindingUnresolved, event.Type)
-			reasons = append(reasons, event.Details["reason"])
+			got = append(got, event.Details["reason"])
 		}
-		return reasons
+		return got
 	}
-	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "debugsessionclusterbindings"}, "flapping")
-	reconciles := metrics.DebugSessionBindingUnresolved.WithLabelValues("spoke-audited", "binding_not_found")
-	before := testutil.ToFloat64(reconciles)
 
-	require.Empty(t, reconcile(read()))
-	require.Empty(t, read().Status.Conditions, "a binding that never failed needs no condition")
-
-	lookupErr, writeErr = notFound, apierrors.NewServiceUnavailable("hub unavailable")
-	require.Empty(t, reconcile(read()), "a rejected write must not be audited")
-	writeErr = nil
-	stale := read()
-	require.Equal(t, []any{"binding_not_found"}, reconcile(read()))
-	require.Empty(t, reconcile(stale), "a replica with a stale session must not audit again")
-	recorded := read().ResourceVersion
-	require.Empty(t, reconcile(read()), "a retry must not audit again")
-	require.Equal(t, recorded, read().ResourceVersion, "a retry must not write the status")
-	require.InDelta(t, 4, testutil.ToFloat64(reconciles)-before, 0,
-		"the metric counts every reconcile")
-
-	lookupErr = apierrors.NewServiceUnavailable("apiserver is restarting")
-	require.Equal(t, []any{"binding_lookup_failed"}, reconcile(read()), "another reason is a change")
-
-	lookupErr = nil
-	require.Empty(t, reconcile(read()))
-	condition := read().GetCondition(string(breakglassv1alpha1.DebugSessionConditionBindingResolved))
-	require.NotNil(t, condition)
-	require.Equal(t, metav1.ConditionTrue, condition.Status)
-
-	lookupErr = notFound
-	require.Equal(t, []any{"binding_not_found"}, reconcile(read()), "a second outage is a new event")
-}
-
-// TestHandlePending_UnresolvedBindingWaitsForAudit: an outage found before the audit
-// pipeline runs is recorded, and so audited, by a later retry. Without an enabled
-// AuditConfig there is no pipeline to wait for, and the condition is recorded at once.
-func TestHandlePending_UnresolvedBindingWaitsForAudit(t *testing.T) {
-	logConfig := &breakglassv1alpha1.AuditConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "log"},
-		Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
-			Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
-		}}},
-	}
-	for name, configs := range map[string][]*breakglassv1alpha1.AuditConfig{
-		"audit enabled":    {logConfig},
-		"audit not in use": nil,
-	} {
-		t.Run(name, func(t *testing.T) {
-			template := noApproverTemplate("waiting-template")
-			ds := sessionWithBindingRef("waiting", template.Name, "spoke-waiting", "missing")
-			hub := fake.NewClientBuilder().WithScheme(unresolvedBindingScheme(t)).WithObjects(ds, template).WithStatusSubresource(ds).Build()
-			service := audit.NewService(hub, nil, zap.NewNop(), unresolvedBindingNamespace)
-			t.Cleanup(func() { _ = service.Close() })
-			c := NewDebugSessionController(zap.NewNop().Sugar(), hub, nil).WithAuditService(service)
-			reconcile := func() *metav1.Condition {
-				live := &breakglassv1alpha1.DebugSession{}
-				require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
-				_, err := c.handlePending(t.Context(), live)
-				require.Error(t, err, "the session is retried")
-				require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
-				return live.GetCondition(string(breakglassv1alpha1.DebugSessionConditionBindingResolved))
-			}
-
-			require.Nil(t, reconcile(), "the AuditConfigs are not loaded yet")
-			require.NoError(t, service.ReloadMultiple(t.Context(), configs))
-			condition := reconcile()
-			require.NotNil(t, condition)
-			require.Equal(t, metav1.ConditionFalse, condition.Status)
+	t.Run("one event per reason and interval", func(t *testing.T) {
+		c, _, lookupErr, clock, reconcile := setup(t, noApproverTemplate("limited"))
+		sink := &cleanupAuditCaptureSink{}
+		manager := newManager(sink)
+		c.WithAuditManager(manager)
+		unavailable := apierrors.NewServiceUnavailable("apiserver is restarting")
+		for range 3 {
+			*lookupErr = notFound
 			reconcile()
-			if configs == nil {
-				require.Nil(t, service.GetStats())
-				return
-			}
-			require.Eventually(t, func() bool { return service.GetStats().ProcessedEvents == 1 }, 5*time.Second, 10*time.Millisecond)
-			require.Never(t, func() bool { return service.GetStats().ProcessedEvents != 1 }, 100*time.Millisecond, 10*time.Millisecond)
-		})
-	}
+			*lookupErr = unavailable
+			reconcile()
+		}
+		clock.Step(bindingUnresolvedAuditInterval - time.Second)
+		reconcile()
+		clock.Step(2 * time.Second)
+		reconcile()
+		reconcile()
+		require.NoError(t, manager.Close())
+		require.Equal(t, []any{"binding_not_found", "binding_lookup_failed", "binding_lookup_failed"}, reasons(sink))
+	})
+
+	t.Run("an event that no pipeline took is retried", func(t *testing.T) {
+		c, _, _, _, reconcile := setup(t, noApproverTemplate("replaced"))
+		closed := newManager(&cleanupAuditCaptureSink{})
+		require.NoError(t, closed.Close())
+		c.WithAuditManager(closed)
+		reconcile()
+		sink := &cleanupAuditCaptureSink{}
+		manager := newManager(sink)
+		c.WithAuditManager(manager)
+		reconcile()
+		reconcile()
+		require.NoError(t, manager.Close())
+		require.Equal(t, []any{"binding_not_found"}, reasons(sink))
+	})
+
+	t.Run("the event waits for the AuditConfigs", func(t *testing.T) {
+		c, hub, _, _, reconcile := setup(t, noApproverTemplate("waiting"))
+		service := audit.NewService(hub, nil, zap.NewNop(), unresolvedBindingNamespace)
+		t.Cleanup(func() { _ = service.Close() })
+		c.WithAuditService(service)
+		reconcile() // nothing is loaded yet
+		require.NoError(t, service.ReloadMultiple(t.Context(), nil))
+		reconcile() // this replica still sees audit as disabled
+		require.NoError(t, service.ReloadMultiple(t.Context(), []*breakglassv1alpha1.AuditConfig{{
+			ObjectMeta: metav1.ObjectMeta{Name: "log"},
+			Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
+				Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
+			}}},
+		}}))
+		reconcile()
+		reconcile()
+		require.Eventually(t, func() bool { return service.GetStats().ProcessedEvents == 1 }, 5*time.Second, 10*time.Millisecond)
+		require.Never(t, func() bool { return service.GetStats().ProcessedEvents != 1 }, 100*time.Millisecond, 10*time.Millisecond)
+	})
+
+	t.Run("the template disables audit", func(t *testing.T) {
+		template := noApproverTemplate("silent")
+		template.Spec.Audit = &breakglassv1alpha1.DebugSessionAuditConfig{Enabled: false}
+		c, _, _, _, reconcile := setup(t, template)
+		sink := &cleanupAuditCaptureSink{}
+		manager := newManager(sink)
+		c.WithAuditManager(manager)
+		reconcile()
+		require.NoError(t, manager.Close())
+		require.Empty(t, sink.Events())
+	})
 }

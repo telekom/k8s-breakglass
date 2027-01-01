@@ -79,10 +79,6 @@ const (
 	// session has no tracked spoke resources left and cleanup is not failing;
 	// only then can the session object be deleted without orphaning resources.
 	DebugSessionConditionCleanupComplete DebugSessionConditionType = "CleanupComplete"
-	// DebugSessionConditionBindingResolved is False while an explicit
-	// spec.bindingRef cannot be resolved and True once it resolves again. It is
-	// absent on a session whose bindingRef never failed to resolve.
-	DebugSessionConditionBindingResolved DebugSessionConditionType = "BindingResolved"
 )
 
 // DebugSessionSpec defines the desired state of DebugSession.

@@ -6,7 +6,6 @@ package debug
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,8 +14,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,14 +29,23 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/metrics"
 )
 
-// Two replicas reconcile the same pending sessions, whose bindingRef does not
-// exist. Each outage gives one event, however often both replicas retry, and
-// the status write does not start a loop.
-func TestSSAEnvtestBindingUnresolvedEventOncePerOutageWithTwoManagers(t *testing.T) {
+// bindingBlindReader is the live reader of a replica that cannot find the binding.
+type bindingBlindReader struct{ client.Reader }
+
+func (r bindingBlindReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*breakglassv1alpha1.DebugSessionClusterBinding); ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: breakglassv1alpha1.GroupVersion.Group, Resource: "debugsessionclusterbindings"}, key.Name)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// Two replicas retry the same pending sessions. Each replica that cannot find the
+// binding sends one event per session, and no replica writes the session, also when
+// only one of them can read the binding.
+func TestSSAEnvtestBindingUnresolvedEventLimitWithTwoManagers(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
-	const sessions = 20
 	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	require.NoError(t, err)
@@ -45,141 +54,91 @@ func TestSSAEnvtestBindingUnresolvedEventOncePerOutageWithTwoManagers(t *testing
 	hub, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 
-	sink := &cleanupAuditCaptureSink{}
-	for range 2 {
-		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-			Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
-			Controller: config.Controller{SkipNameValidation: ptr.To(true)},
-		})
-		require.NoError(t, err)
-		auditManager := audit.NewManager(sink, audit.ManagerConfig{QueueSize: 1000, WorkerCount: 1}, zap.NewNop())
-		require.NoError(t, NewDebugSessionController(zap.NewNop().Sugar(), mgr.GetClient(), nil).
-			WithLiveReader(mgr.GetAPIReader()).WithAuditManager(auditManager).SetupWithManager(mgr))
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- mgr.Start(ctx) }()
-		t.Cleanup(func() {
-			cancel()
-			require.NoError(t, <-done)
-			require.NoError(t, auditManager.Close())
-		})
-		require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
-	}
-
-	// The pod template does not exist either, so a session stays Pending after
-	// its binding resolves and can lose the binding again.
+	// The pod template does not exist, so a session stays Pending although its
+	// binding resolves.
 	template := noApproverTemplate("two-managers")
 	template.Spec.Mode = breakglassv1alpha1.DebugSessionModeWorkload
 	template.Spec.PodTemplateRef = &breakglassv1alpha1.DebugPodTemplateReference{Name: "missing"}
 	require.NoError(t, hub.Create(t.Context(), template))
-	keys := make([]client.ObjectKey, sessions)
-	for i := range keys {
-		ds := sessionWithBindingRef(fmt.Sprintf("unresolved-%02d", i), template.Name, fmt.Sprintf("two-managers-%02d", i), "late-binding")
-		ds.Namespace, ds.Spec.BindingRef.Namespace = "default", "default"
-		require.NoError(t, hub.Create(t.Context(), ds))
-		keys[i] = client.ObjectKeyFromObject(ds)
-	}
-
-	reconciles := func(i int) int {
-		return int(testutil.ToFloat64(metrics.DebugSessionBindingUnresolved.WithLabelValues(fmt.Sprintf("two-managers-%02d", i), "binding_not_found")))
-	}
-	waitForReconciles := func(more int, triggers ...func()) {
-		t.Helper()
-		var from [sessions]int
-		for i := range from {
-			from[i] = reconciles(i)
-		}
-		for _, trigger := range triggers {
-			trigger()
-		}
-		require.Eventually(t, func() bool {
-			for i := range from {
-				if reconciles(i) < from[i]+more {
-					return false
-				}
-			}
-			return true
-		}, time.Minute, 20*time.Millisecond)
-	}
-	resourceVersions := func() (versions [sessions]string) {
-		for i, key := range keys {
-			var ds breakglassv1alpha1.DebugSession
-			require.NoError(t, hub.Get(t.Context(), key, &ds))
-			versions[i] = ds.ResourceVersion
-		}
-		return versions
-	}
-	waitForCondition := func(status metav1.ConditionStatus) {
-		t.Helper()
-		require.Eventually(t, func() bool {
-			for _, key := range keys {
-				var ds breakglassv1alpha1.DebugSession
-				if hub.Get(t.Context(), key, &ds) != nil {
-					return false
-				}
-				condition := ds.GetCondition(string(breakglassv1alpha1.DebugSessionConditionBindingResolved))
-				if condition == nil || condition.Status != status {
-					return false
-				}
-			}
-			return true
-		}, time.Minute, 20*time.Millisecond)
-	}
-	requireEventsPerSession := func(want int) {
-		t.Helper()
-		count := func() map[string]int {
-			got := map[string]int{}
-			for _, event := range sink.Events() {
-				if event.Type == audit.EventDebugSessionBindingUnresolved {
-					got[event.Target.Name]++
-				}
-			}
-			return got
-		}
-		expected := map[string]int{}
-		for _, key := range keys {
-			expected[key.Name] = want
-		}
-		// The event follows the condition write, and the audit queue is asynchronous.
-		require.Eventually(t, func() bool { return maps.Equal(expected, count()) }, time.Minute, 20*time.Millisecond,
-			"audit events per session: want %d each", want)
-	}
-
-	// The backoff is long by now; an unrelated change makes both replicas
-	// reconcile at once.
-	touchSessions := func(value string) {
-		t.Helper()
-		patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"touched":"`+value+`"}}}`))
-		for _, key := range keys {
-			ds := &breakglassv1alpha1.DebugSession{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
-			require.NoError(t, hub.Patch(t.Context(), ds, patch))
-		}
-	}
-
-	// Default backoff starts at 5ms and doubles, so this covers several retries
-	// of each replica.
-	waitForReconciles(16)
-	requireEventsPerSession(1)
-	waitForCondition(metav1.ConditionFalse)
-	settled := resourceVersions()
-	waitForReconciles(2)
-	require.Equal(t, settled, resourceVersions(), "retries must not write the status again")
-
-	binding := &breakglassv1alpha1.DebugSessionClusterBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "late-binding", Namespace: "default"},
+	require.NoError(t, hub.Create(t.Context(), &breakglassv1alpha1.DebugSessionClusterBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "binding", Namespace: "default"},
 		Spec: breakglassv1alpha1.DebugSessionClusterBindingSpec{
 			TemplateRef: &breakglassv1alpha1.TemplateReference{Name: template.Name}, Clusters: []string{"two-managers"},
 		},
-	}
-	require.NoError(t, hub.Create(t.Context(), binding))
-	touchSessions("resolved")
-	waitForCondition(metav1.ConditionTrue)
-	requireEventsPerSession(1)
+	}))
 
-	require.NoError(t, hub.Delete(t.Context(), binding))
-	touchSessions("lost")
-	waitForCondition(metav1.ConditionFalse)
-	requireEventsPerSession(2)
-	waitForReconciles(2, func() { touchSessions("still lost") })
-	requireEventsPerSession(2)
+	for name, blind := range map[string]int{"both-blind": 2, "one-blind": 1} {
+		t.Run(name, func(t *testing.T) {
+			const sessions = 10
+			versions := map[client.ObjectKey]string{}
+			for i := range sessions {
+				ds := sessionWithBindingRef(fmt.Sprintf("%s-%02d", name, i), template.Name, fmt.Sprintf("%s-%02d", name, i), "binding")
+				ds.Namespace, ds.Spec.BindingRef.Namespace = "default", "default"
+				require.NoError(t, hub.Create(t.Context(), ds))
+				versions[client.ObjectKeyFromObject(ds)] = ds.ResourceVersion
+				t.Cleanup(func() { require.NoError(t, hub.Delete(context.Background(), ds)) })
+			}
+
+			sink := &cleanupAuditCaptureSink{}
+			for replica := range 2 {
+				mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+					Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+					Controller: config.Controller{SkipNameValidation: ptr.To(true)},
+				})
+				require.NoError(t, err)
+				reader := mgr.GetAPIReader()
+				if replica < blind {
+					reader = bindingBlindReader{reader}
+				}
+				auditManager := audit.NewManager(sink, audit.ManagerConfig{QueueSize: 1000, WorkerCount: 1}, zap.NewNop())
+				require.NoError(t, NewDebugSessionController(zap.NewNop().Sugar(), mgr.GetClient(), nil).
+					WithLiveReader(reader).WithAuditManager(auditManager).SetupWithManager(mgr))
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- mgr.Start(ctx) }()
+				t.Cleanup(func() {
+					cancel()
+					require.NoError(t, <-done)
+					require.NoError(t, auditManager.Close())
+				})
+				require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
+			}
+
+			// The backoff starts at 5ms and doubles, so this covers about eight
+			// failed lookups of each blind replica.
+			require.Eventually(t, func() bool {
+				for key := range versions {
+					if testutil.ToFloat64(metrics.DebugSessionBindingUnresolved.WithLabelValues(key.Name, "binding_not_found")) < float64(8*blind) {
+						return false
+					}
+				}
+				return true
+			}, time.Minute, 20*time.Millisecond)
+
+			events := func() map[string]int {
+				got := map[string]int{}
+				for _, event := range sink.Events() {
+					if event.Type == audit.EventDebugSessionBindingUnresolved {
+						got[event.Target.Name]++
+					}
+				}
+				return got
+			}
+			// The audit queues are asynchronous.
+			require.Eventually(t, func() bool {
+				for key := range versions {
+					if events()[key.Name] < blind {
+						return false
+					}
+				}
+				return true
+			}, 10*time.Second, 20*time.Millisecond)
+			for key, version := range versions {
+				var ds breakglassv1alpha1.DebugSession
+				require.NoError(t, hub.Get(t.Context(), key, &ds))
+				require.Equal(t, version, ds.ResourceVersion, "retries must not write the session")
+				require.Equal(t, blind, events()[key.Name], "events for %s", key.Name)
+			}
+		})
+	}
 }

@@ -309,7 +309,7 @@ These capture access to non-API endpoints:
 - `debug_session.cleanup_failed` / `debug_session.cleanup_recovered` / `debug_session.cleanup_acknowledged` (from a DebugSessionCleanupAcknowledgement) (`cleanup_failed` is emitted once per distinct residual set, not per retry; see [DebugSession cleanup recovery](debug-session-cleanup.md))
 - `debug_session.attached` / `debug_session.terminated`
 - `debug_session.failed` / `debug_session.expired` / `debug_session.approval_timeout`
-- `debug_session.binding_unresolved` (emitted at most once per outage and reason, not per retry or replica; see [Explicit `bindingRef` failures](debug-session-cluster-binding.md#explicit-bindingref-failures-are-indeterminate-not-no-binding))
+- `debug_session.binding_unresolved` (each controller replica repeats it at most once per hour for a session and reason, not per retry; see [Explicit `bindingRef` failures](debug-session-cluster-binding.md#explicit-bindingref-failures-are-indeterminate-not-no-binding))
 - `debug_session.command` / `debug_session.file_access`
 - `debug_session.terminal_recording_started` / `debug_session.terminal_recording_finalized` / `debug_session.terminal_recording_failed` / `debug_session.terminal_recording_accessed` (see [terminal recording](terminal-recording.md#audit-events))
 
