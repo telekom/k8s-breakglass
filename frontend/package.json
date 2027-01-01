@@ -44,7 +44,7 @@
     "mock-api": "node --watch mock-api/server.mjs"
   },
   "dependencies": {
-    "@telekom/scale-components": "3.0.0-beta.162",
+    "@telekom/scale-components": "3.0.0-beta.163",
     "@telekom/scale-components-neutral": "3.0.0-beta.162",
     "axios": "^1.23.0",
     "humanize-duration": "^3.36.1",
