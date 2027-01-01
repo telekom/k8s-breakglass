@@ -88,6 +88,11 @@ func decodeTerminalFrames(ctx context.Context, body io.Reader, stdin io.Writer, 
 			return errTerminalInputFrame
 		}
 		if _, err := io.ReadFull(body, payload[:length]); err != nil {
+			if errors.Is(err, io.EOF) {
+				// The body ended after the header: a broken frame, not the end
+				// of the input.
+				err = io.ErrUnexpectedEOF
+			}
 			return fmt.Errorf("read terminal input frame: %w", err)
 		}
 		switch header[0] {

@@ -61,9 +61,10 @@ func TestDebugSessionTerminalRecordingRotationGraceE2E(t *testing.T) {
 		require.Equal(c, http.StatusOK, result.StatusCode, result.Body)
 		return result
 	}
-	// Every stream keeps stdin open until its output ends (drainOutput): the
-	// container runtime drops the output of a TTY exec once stdin is closed, so
-	// a short echo would lose its output most of the time.
+	// Every stream keeps its input open until its output ends (drainOutput), so
+	// the streams here do not depend on how the controller handles the end of
+	// the input. It keeps the runtime's stdin open after that end, so a short
+	// echo would not lose its output.
 	short := func(marker string) {
 		t.Helper()
 		// A concurrent generation publish can make an attempt fail retryably.

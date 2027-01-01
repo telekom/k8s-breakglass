@@ -141,7 +141,9 @@ The characters are recorded as input, and the recording alone does not tell them
 from a typed `0x04`. The `debug_session.terminal_recording_finalized` event does:
 `inputEndFrame` is the number of frames recorded when the client's input ended.
 The controller sent every input frame after that one; `controllerInputFrames`
-counts them. An event for a recording that was recovered after the controller
+counts them. Both count all recorded frames, while `frames` counts the published
+ones: after a failed incremental flush `inputEndFrame` can be larger than
+`frames`. An event for a recording that was recovered after the controller
 died has neither field.
 
 Consequences:

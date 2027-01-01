@@ -56,12 +56,14 @@ func TestDecodeFramedTerminalInput(t *testing.T) {
 		"bad json":     framed(t, resizeFrame(`nope`)),
 		"oversized":    bytes.NewBuffer([]byte{0, 0xff, 0xff, 0xff, 0xff}),
 		"truncated":    bytes.NewBuffer([]byte{0, 0, 0, 0, 4, 'a'}),
+		"no payload":   bytes.NewBuffer([]byte{0, 0, 0, 0, 4}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			aborted := make(chan error, 1)
 			stdin, _ := decodeFramedTerminalInput(context.Background(), body, func(err error) { aborted <- err })
 			_, err := io.ReadAll(stdin)
 			require.Error(t, err, "malformed input must fail the stream closed")
+			require.NotErrorIs(t, err, io.EOF, "malformed input is not the end of the input")
 			require.Error(t, <-aborted, "the stream owner is told to stop")
 		})
 	}
