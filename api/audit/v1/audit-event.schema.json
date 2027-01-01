@@ -1783,6 +1783,16 @@
           "description": "Recording size in bytes.",
           "minimum": 0
         },
+        "inputEndFrame": {
+          "type": "integer",
+          "description": "Frames recorded when the client ended its input; exec only, absent if the input did not end before the stream.",
+          "minimum": 0
+        },
+        "controllerInputFrames": {
+          "type": "integer",
+          "description": "Input frames after inputEndFrame: end-of-file characters that the controller sent, not the client.",
+          "minimum": 0
+        },
         "complete": {
           "type": "boolean",
           "description": "True when the stream ended normally and authority still held."

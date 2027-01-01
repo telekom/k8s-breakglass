@@ -82,7 +82,7 @@ share its correlation ID and never contain terminal bytes:
 | Event | When | Details |
 |---|---|---|
 | `debug_session.terminal_recording_started` | Evidence reserved, before target execution | `recordingId`, pod namespace/name/UID, container, operation, `formatVersion`, lease UID, generation, `retentionExpiresAt` |
-| `debug_session.terminal_recording_finalized` | Evidence published | the above plus `sha256`, `bytes`, `frames`, `complete`; for an aborted stream `abortReason` (`credential_changed`, `cluster_config_changed`, `target_changed`, `session_authority_changed`, `lease_changed`, `expired`, `client_disconnected`, `recording_limit`, `authority_check_failed`, `transport_failed`, `output_truncated`, `input_ended`, `stream_failed`) |
+| `debug_session.terminal_recording_finalized` | Evidence published | the above plus `sha256`, `bytes`, `frames`, `complete`; if the client ended the input of an exec, `inputEndFrame` and `controllerInputFrames`; for an aborted stream `abortReason` (`credential_changed`, `cluster_config_changed`, `target_changed`, `session_authority_changed`, `lease_changed`, `expired`, `client_disconnected`, `recording_limit`, `authority_check_failed`, `transport_failed`, `output_truncated`, `input_ended`, `stream_failed`) |
 | `debug_session.terminal_recording_failed` | Reservation or publication failed | `stage` (`reserve` or `finalize`) and the identifiers known at that point |
 | `debug_session.terminal_recording_accessed` | An authorized reader listed or replayed recordings | `access` (`list` or `replay`), `recordingIds` or `recordingId`, `sha256`, `bytes`; the actor is the reader |
 
@@ -137,21 +137,40 @@ not reach a command that is just exiting: input at that moment can end the
 connection before all output has passed. Should that still happen, the recording
 is incomplete with `output_truncated`.
 
-The characters are recorded as input. Consequences:
+The characters are recorded as input, and the recording alone does not tell them
+from a typed `0x04`. The `debug_session.terminal_recording_finalized` event does:
+`inputEndFrame` is the number of frames recorded when the client's input ended.
+The controller sent every input frame after that one; `controllerInputFrames`
+counts them. An event for a recording that was recovered after the controller
+died has neither field.
+
+Consequences:
 
 - A command that does not read its input runs to its end, and its output is
   delivered and recorded.
-- A program in raw mode receives `0x04` as a normal byte and may ignore it. If a
-  command prints nothing for 10 minutes after its input ended and after its last
-  output, the controller ends the stream. The recording is then incomplete with
-  `abortReason` `input_ended`. Keep the input open for a command that is silent
-  for longer. A command that keeps printing runs until the session expires
-  (`expired`).
+- A program in raw mode receives `0x04` as a normal byte and may ignore it. A
+  program that reads a fixed number of bytes from too short input gets `0x04` for
+  the missing ones, and the recording is complete.
+- If a command prints nothing for 10 minutes after its input ended and after its
+  last output, the controller ends the stream. The recording is then incomplete
+  with `abortReason` `input_ended`. Time in which the client does not accept
+  output, for example in a paused pager, does not count. The stream of a command
+  that keeps printing goes on until the session expires (`expired`).
 - Input always passes a terminal, not a pipe. Control characters in binary input
   act as such (`0x04` ends the input, `0x03` interrupts), and Linux cuts lines
   longer than 4095 bytes. Encode binary data, for example with `base64`.
 - A client that disconnects does not end its input; it ends the stream. The
   recording is incomplete (`client_disconnected` or `transport_failed`).
+
+Keep the input open for a command that is silent for longer than 10 minutes. With
+a named pipe that is open for reading and writing, the input never ends, and
+`bgctl` still returns when the command exits:
+
+```bash
+mkfifo keep-open
+bgctl debug terminal SESSION --pod NAMESPACE/POD -- ./long-job.sh 0<>keep-open
+rm keep-open
+```
 
 An attach is different: its terminal belongs to the main process of the
 container, which an end-of-file character could stop. The end of the input
@@ -286,8 +305,8 @@ The target's streaming server ends every exec and attach with a final status
 after the command and all of its output. A stream whose connection ends
 without that status (for example torn down while output was still in flight
 when the command exited) is published incomplete with `output_truncated`.
-An exec stream that the controller stops because its input has ended and it
-prints nothing (see [End of the input](#end-of-the-input)) is published
+An exec stream that the controller ends because its input has ended and the
+command prints nothing (see [End of the input](#end-of-the-input)) is published
 incomplete with `input_ended`.
 The shared artifact controller recovers ambiguous publication and performs
 exact-version cleanup without depending on the session status or its lifetime.

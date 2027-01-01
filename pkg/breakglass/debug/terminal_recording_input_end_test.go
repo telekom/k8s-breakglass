@@ -30,6 +30,7 @@ import (
 
 	breakglassv1alpha1 "github.com/telekom/k8s-breakglass/api/v1alpha1"
 	"github.com/telekom/k8s-breakglass/pkg/audit"
+	"github.com/telekom/k8s-breakglass/pkg/bgctl/recording"
 )
 
 // A terminal takes one end-of-file character as "hand over the open line" and
@@ -49,7 +50,7 @@ func TestTerminalInputEndClosesTheOpenLine(t *testing.T) {
 		} {
 			t.Run(name+"/"+source, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					inputEnd := newTerminalInputEnd(reader, time.Hour)
+					inputEnd := newTerminalInputEnd(reader, time.Hour, nil)
 					got := make([]byte, len(tt.want))
 					started := time.Now()
 					_, err := io.ReadFull(inputEnd, got)
@@ -66,7 +67,7 @@ func TestTerminalInputEndClosesTheOpenLine(t *testing.T) {
 // repeated while the command runs, at a falling rate.
 func TestTerminalInputEndRepeatsUntilClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		inputEnd := newTerminalInputEnd(strings.NewReader(""), time.Hour)
+		inputEnd := newTerminalInputEnd(strings.NewReader(""), time.Hour, nil)
 		started := time.Now()
 		buf := make([]byte, 16)
 		for _, at := range []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second} {
@@ -85,7 +86,7 @@ func TestTerminalInputEndRepeatsUntilClosed(t *testing.T) {
 
 func TestTerminalInputEndLimitCountsFromTheLastOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		inputEnd := newTerminalInputEnd(strings.NewReader(""), 10*time.Minute)
+		inputEnd := newTerminalInputEnd(strings.NewReader(""), 10*time.Minute, nil)
 		started := time.Now()
 		time.AfterFunc(6*time.Minute, func() { _, _ = inputEnd.watch(io.Discard).Write([]byte("still working")) })
 		_, err := io.Copy(io.Discard, inputEnd)
@@ -94,10 +95,28 @@ func TestTerminalInputEndLimitCountsFromTheLastOutput(t *testing.T) {
 	})
 }
 
+// A client that stops reading blocks the command's output; the command is not
+// silent, so the limit must not blame it.
+func TestTerminalInputEndLimitIgnoresBlockedOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inputEnd := newTerminalInputEnd(strings.NewReader(""), 10*time.Minute, nil)
+		started := time.Now()
+		go func() {
+			_, _ = inputEnd.watch(writerFunc(func(p []byte) (int, error) {
+				time.Sleep(35 * time.Minute)
+				return len(p), nil
+			})).Write([]byte("paused pager"))
+		}()
+		_, err := io.Copy(io.Discard, inputEnd)
+		require.ErrorIs(t, err, errTerminalInputEnded)
+		require.Equal(t, 45*time.Minute, time.Since(started))
+	})
+}
+
 // A disconnect or a malformed frame is not the end of input.
 func TestTerminalInputEndPassesErrorsOn(t *testing.T) {
 	broken := errors.New("unexpected end of body")
-	inputEnd := newTerminalInputEnd(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(broken)), time.Hour)
+	inputEnd := newTerminalInputEnd(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(broken)), time.Hour, nil)
 	got, err := io.ReadAll(inputEnd)
 	require.ErrorIs(t, err, broken)
 	require.Equal(t, "abc", string(got))
@@ -154,6 +173,15 @@ func TestTerminalRouteInputEnd(t *testing.T) {
 		abortReason     any
 	}{
 		{"exec keeps output printed after the input ended", "exec", late, "late", "completed", nil},
+		{"exec that keeps printing outlives the limit", "exec", func(_ context.Context, output io.Writer) error {
+			for range 30 {
+				time.Sleep(100 * time.Millisecond)
+				if _, err := output.Write([]byte(".")); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, strings.Repeat(".", 30), "completed", nil},
 		{"exec that never ends is stopped and says why", "exec", func(ctx context.Context, _ io.Writer) error {
 			<-ctx.Done()
 			return ctx.Err()
@@ -217,6 +245,33 @@ func TestTerminalRouteInputEnd(t *testing.T) {
 			}, 5*time.Second, 20*time.Millisecond)
 			require.Equal(t, tt.status == "completed", finalized.Details["complete"])
 			require.Equal(t, tt.abortReason, finalized.Details["abortReason"])
+			if tt.operation == "attach" {
+				require.NotContains(t, finalized.Details, "inputEndFrame")
+				return
+			}
+
+			// The event tells the client's input from the controller's.
+			replay, err := client.Get(fmt.Sprintf("%s/api/v1/debugSessions/session/terminal/%s?namespace=hub", server.URL, finalized.Details["recordingId"]))
+			require.NoError(t, err)
+			defer func() { _ = replay.Body.Close() }()
+			rec, err := recording.Parse(replay.Body)
+			require.NoError(t, err)
+			typed, sent := "", int64(0)
+			for i, frame := range rec.Frames {
+				switch {
+				case frame.Direction != recording.Input:
+				case int64(i) < finalized.Details["inputEndFrame"].(int64):
+					typed += string(frame.Payload)
+				default:
+					require.Equal(t, "\x04", string(frame.Payload))
+					sent++
+				}
+			}
+			require.Equal(t, "input\n", typed)
+			require.Equal(t, sent, finalized.Details["controllerInputFrames"])
+			if tt.abortReason != nil {
+				require.Positive(t, sent)
+			}
 		})
 	}
 }

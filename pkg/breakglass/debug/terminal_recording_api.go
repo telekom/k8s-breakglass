@@ -395,7 +395,7 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		defer func() { _ = decoded.Close() }()
 		input, sizes = decoded, queue
 	}
-	var output io.Writer = streamWriter
+	var inputEnd *terminalInputEnd
 	if operation == "exec" {
 		// An attach is different: its input belongs to the container's main
 		// process, and the end of the client's input detaches from it.
@@ -403,13 +403,16 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		if limit <= 0 {
 			limit = terminalInputEndLimit
 		}
-		inputEnd := newTerminalInputEnd(input, limit)
-		input, output = inputEnd, inputEnd.watch(streamWriter)
+		inputEnd = newTerminalInputEnd(input, limit, recorder.MarkInputEnd)
+		input = inputEnd
 	}
 	// Transport I/O is admitted on a live check at most maxAge old (#1761);
 	// a failed check ends the stream (#1760).
 	guardedInput := authorizedRecordingReader{ctx: apiCtx, reader: input, authorize: authority.Admit}
-	guardedOutput := authorizedRecordingWriter{ctx: apiCtx, writer: output, authorize: e2eTerminalOutputFault(authority.Admit)}
+	var guardedOutput io.Writer = authorizedRecordingWriter{ctx: apiCtx, writer: streamWriter, authorize: e2eTerminalOutputFault(authority.Admit)}
+	if inputEnd != nil {
+		guardedOutput = inputEnd.watch(guardedOutput)
+	}
 	responseControl := http.NewResponseController(ctx.Writer)
 	_ = responseControl.SetReadDeadline(binding.ExpiresAt)
 	_ = responseControl.SetWriteDeadline(binding.ExpiresAt)
@@ -453,6 +456,9 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 	if err == nil && published.Recording != nil {
 		// What was published, which after a failed flush is the committed prefix.
 		recordingDetails["frames"], recordingDetails["bytes"] = published.Recording.Frames, published.Size
+	}
+	if end, ended := recorder.InputEnd(); ended {
+		recordingDetails["inputEndFrame"], recordingDetails["controllerInputFrames"] = end.Frame, end.ControllerFrames
 	}
 	recordingDetails["complete"] = metadata.Complete
 	if streamErr != nil {

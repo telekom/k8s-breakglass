@@ -47,18 +47,22 @@ type terminalInputEnd struct {
 	limit  time.Duration
 
 	// Used only by Read.
+	onEnd    func() // called once, after the last input was passed on
 	lineOpen bool
 	ended    bool
 	next     time.Time
 
 	// active is when the input ended or the command last printed (unix nanos).
-	active    atomic.Int64
+	active atomic.Int64
+	// writing counts output writes in progress. A client that does not read
+	// blocks them, and with them the command: that is not a silent command.
+	writing   atomic.Int64
 	closeOnce sync.Once
 	closed    chan struct{}
 }
 
-func newTerminalInputEnd(reader io.Reader, limit time.Duration) *terminalInputEnd {
-	return &terminalInputEnd{reader: reader, repeat: terminalEOFRepeat, limit: limit, closed: make(chan struct{})}
+func newTerminalInputEnd(reader io.Reader, limit time.Duration, onEnd func()) *terminalInputEnd {
+	return &terminalInputEnd{reader: reader, repeat: terminalEOFRepeat, limit: limit, onEnd: onEnd, closed: make(chan struct{})}
 }
 
 func (r *terminalInputEnd) Read(p []byte) (int, error) {
@@ -82,8 +86,15 @@ func (r *terminalInputEnd) Read(p []byte) (int, error) {
 			return n, nil
 		}
 	}
+	if r.onEnd != nil {
+		r.onEnd()
+		r.onEnd = nil
+	}
 	for {
 		now := time.Now()
+		if r.writing.Load() > 0 {
+			r.active.Store(now.UnixNano())
+		}
 		deadline := time.Unix(0, r.active.Load()).Add(r.limit)
 		if !now.Before(deadline) {
 			return 0, errTerminalInputEnded
@@ -125,15 +136,19 @@ func (r *terminalInputEnd) Close() error {
 
 // watch returns w, noting every write as output of the command.
 func (r *terminalInputEnd) watch(w io.Writer) io.Writer {
-	return terminalOutputWatcher{Writer: w, active: &r.active}
+	return terminalOutputWatcher{Writer: w, end: r}
 }
 
 type terminalOutputWatcher struct {
 	io.Writer
-	active *atomic.Int64
+	end *terminalInputEnd
 }
 
 func (w terminalOutputWatcher) Write(p []byte) (int, error) {
-	w.active.Store(time.Now().UnixNano())
+	w.end.writing.Add(1)
+	defer func() {
+		w.end.active.Store(time.Now().UnixNano())
+		w.end.writing.Add(-1)
+	}()
 	return w.Writer.Write(p)
 }

@@ -165,9 +165,13 @@ func TestDebugSessionTerminalRecordingCompletenessE2E(t *testing.T) {
 			}, "61 62 04"},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				result := streamRecorded(t, ctx, requester, request(tt.command, tt.interact), 2*time.Minute)
+				r := request(tt.command, tt.interact)
+				result := streamRecorded(t, ctx, requester, r, 2*time.Minute)
 				require.Contains(t, result.Output, tt.want)
 				require.Equal(t, "completed", result.Status)
+				finalized := finalizedEvent(t, ctx, r.CorrelationID)
+				require.Contains(t, finalized.Details, "inputEndFrame")
+				require.Positive(t, finalized.Details["controllerInputFrames"], "the controller ended the input")
 				require.Equal(t, result.Output, replayOutput(t, ctx, requester, session, result.RecordingID), "the recording holds exactly the delivered output")
 			})
 		}
