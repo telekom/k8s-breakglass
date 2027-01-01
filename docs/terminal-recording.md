@@ -132,6 +132,11 @@ It sends the terminal's end-of-file character (`0x04`, Ctrl-D) instead:
 - again after 1, 3, 7, 15, ... seconds while the command runs, because each
   program that reads the terminal needs its own.
 
+The first one follows half a second after the end of the input, so that it does
+not reach a command that is just exiting: input at that moment can end the
+connection before all output has passed. Should that still happen, the recording
+is incomplete with `output_truncated`.
+
 The characters are recorded as input. Consequences:
 
 - A command that does not read its input runs to its end, and its output is

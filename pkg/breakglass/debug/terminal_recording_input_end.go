@@ -14,6 +14,12 @@ import (
 const (
 	// terminalEOF is the default end-of-file character of a terminal (Ctrl-D).
 	terminalEOF = 0x04
+	// terminalEOFDelay is the time between the end of the input and the first
+	// end-of-file character. Clients often end their input when they see the
+	// last output. Input that reaches a command while it exits can make the
+	// proxies on the way (API server, kubelet) close the connection before all
+	// output has passed, so give the command time to exit first.
+	terminalEOFDelay = 500 * time.Millisecond
 	// terminalEOFRepeat is the delay before the first repeat; it doubles.
 	terminalEOFRepeat = time.Second
 	// terminalInputEndLimit ends an exec stream whose input has ended and that
@@ -71,7 +77,7 @@ func (r *terminalInputEnd) Read(p []byte) (int, error) {
 		r.ended = true
 		now := time.Now()
 		r.active.Store(now.UnixNano())
-		r.next = now
+		r.next = now.Add(terminalEOFDelay)
 		if n > 0 {
 			return n, nil
 		}

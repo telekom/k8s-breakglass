@@ -55,7 +55,7 @@ func TestTerminalInputEndClosesTheOpenLine(t *testing.T) {
 					_, err := io.ReadFull(inputEnd, got)
 					require.NoError(t, err)
 					require.Equal(t, tt.want, string(got))
-					require.Zero(t, time.Since(started), "the end is sent at once")
+					require.Equal(t, terminalEOFDelay, time.Since(started), "a command that is about to exit gets no more input")
 				})
 			})
 		}
@@ -73,12 +73,12 @@ func TestTerminalInputEndRepeatsUntilClosed(t *testing.T) {
 			n, err := inputEnd.Read(buf)
 			require.NoError(t, err)
 			require.Equal(t, "\x04", string(buf[:n]))
-			require.Equal(t, at, time.Since(started))
+			require.Equal(t, terminalEOFDelay+at, time.Since(started))
 		}
 		time.AfterFunc(time.Second, func() { _ = inputEnd.Close() })
 		_, err := inputEnd.Read(buf)
 		require.ErrorIs(t, err, io.EOF, "the stream stopped")
-		require.Equal(t, 16*time.Second, time.Since(started))
+		require.Equal(t, terminalEOFDelay+16*time.Second, time.Since(started))
 		require.NoError(t, inputEnd.Close(), "closing twice is fine")
 	})
 }

@@ -172,6 +172,34 @@ func TestDebugSessionTerminalRecordingCompletenessE2E(t *testing.T) {
 			})
 		}
 
+		// Input that reaches a command while it exits can cut its last output.
+		t.Run("input ends as the command exits", func(t *testing.T) {
+			for range 30 {
+				r := request(`echo ready; read line; echo "got:$line"`, func(output <-chan string, stdin io.Writer) error {
+					seen, typed := "", false
+					for chunk := range output {
+						seen += chunk
+						if !typed && strings.Contains(seen, "ready") {
+							typed = true
+							if _, err := io.WriteString(stdin, "abc\n"); err != nil {
+								return err
+							}
+						}
+						if strings.Contains(seen, "got:abc") {
+							break
+						}
+					}
+					return nil
+				})
+				result := streamRecorded(t, ctx, requester, r, time.Minute)
+				if result.Status != "completed" {
+					finalizedEvent(t, ctx, r.CorrelationID) // logs the reason
+				}
+				require.Equal(t, "completed", result.Status)
+				require.Contains(t, result.Output, "got:abc")
+			}
+		})
+
 		t.Run("client disconnects afterwards", func(t *testing.T) {
 			streamCtx, disconnect := context.WithCancel(ctx)
 			defer disconnect()
