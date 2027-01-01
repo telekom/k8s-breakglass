@@ -15,6 +15,9 @@ an ownership epoch alone is never accepted as readiness. Claims are created
 only in the configured controller execution namespace. This is distinct from the narrated/demo recordings under
 `e2e/` and `docs/demos/`.
 
+A recording covers the terminal stream of the session, not every process that
+runs in the debug container.
+
 Recording uses the shared [diagnostic artifact backend](diagnostic-artifacts.md),
 including its administrator-configured local or S3 store, keyring, staging
 limits, and independent artifact controller. No separate recording environment
@@ -129,10 +132,10 @@ It sends the terminal's end-of-file character (`0x04`, Ctrl-D) instead:
 
 - once if the last line is finished, twice if it is not, because the first one
   then only hands over the unfinished line;
-- again after 1, 3, 7, 15, ... seconds while the command runs, because each
-  program that reads the terminal needs its own.
+- again after 1, 3, 7, 15, ... seconds while the command runs, later every 5
+  minutes, because each program that reads the terminal needs its own.
 
-The first one follows half a second after the end of the input, so that it does
+The first one follows half a second after the last input was passed on, so that it does
 not reach a command that is just exiting: input at that moment can end the
 connection before all output has passed. Should that still happen, the recording
 is incomplete with `output_truncated`.
@@ -141,10 +144,9 @@ The characters are recorded as input, and the recording alone does not tell them
 from a typed `0x04`. The `debug_session.terminal_recording_finalized` event does:
 `inputEndFrame` is the number of frames recorded when the client's input ended.
 The controller sent every input frame after that one; `controllerInputFrames`
-counts them. Both count all recorded frames, while `frames` counts the published
-ones: after a failed incremental flush `inputEndFrame` can be larger than
-`frames`. An event for a recording that was recovered after the controller
-died has neither field.
+counts them. An event has neither field if a failed incremental flush shortened
+the published recording, or if the recording was recovered after the controller
+died.
 
 Consequences:
 

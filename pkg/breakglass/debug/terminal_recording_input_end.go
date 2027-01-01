@@ -4,11 +4,14 @@
 package debug
 
 import (
+	"context"
 	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"k8s.io/client-go/tools/remotecommand"
 )
 
 const (
@@ -20,7 +23,9 @@ const (
 	// proxies on the way (API server, kubelet) close the connection before all
 	// output has passed, so give the command time to exit first.
 	terminalEOFDelay = 500 * time.Millisecond
-	// terminalEOFRepeat is the delay before the first repeat; it doubles.
+	// terminalEOFRepeat is the delay before the first repeat; it doubles up to
+	// half of the limit, so that a command that falls silent still gets one
+	// before the limit ends the stream.
 	terminalEOFRepeat = time.Second
 	// terminalInputEndLimit ends an exec stream whose input has ended and that
 	// has printed nothing for this long.
@@ -45,14 +50,18 @@ type terminalInputEnd struct {
 	reader io.Reader
 	repeat time.Duration
 	limit  time.Duration
+	onEnd  func()      // called once, after the last input was passed on
+	stop   func(error) // ends the stream when the limit is reached; set by watch
 
 	// Used only by Read.
-	onEnd    func() // called once, after the last input was passed on
 	lineOpen bool
-	ended    bool
+	ended    bool // the reader has reported the end
+	waiting  bool // the last input was passed on
 	next     time.Time
 
-	// active is when the input ended or the command last printed (unix nanos).
+	// active is when the input ended or the command last printed, as the time
+	// since start: the monotonic clock, which a clock correction does not move.
+	start  time.Time
 	active atomic.Int64
 	// writing counts output writes in progress. A client that does not read
 	// blocks them, and with them the command: that is not a silent command.
@@ -62,7 +71,7 @@ type terminalInputEnd struct {
 }
 
 func newTerminalInputEnd(reader io.Reader, limit time.Duration, onEnd func()) *terminalInputEnd {
-	return &terminalInputEnd{reader: reader, repeat: terminalEOFRepeat, limit: limit, onEnd: onEnd, closed: make(chan struct{})}
+	return &terminalInputEnd{reader: reader, repeat: terminalEOFRepeat, limit: limit, onEnd: onEnd, start: time.Now(), closed: make(chan struct{})}
 }
 
 func (r *terminalInputEnd) Read(p []byte) (int, error) {
@@ -79,51 +88,62 @@ func (r *terminalInputEnd) Read(p []byte) (int, error) {
 			return n, err
 		}
 		r.ended = true
-		now := time.Now()
-		r.active.Store(now.UnixNano())
-		r.next = now.Add(terminalEOFDelay)
 		if n > 0 {
 			return n, nil
 		}
 	}
-	if r.onEnd != nil {
+	if !r.waiting {
+		// The caller reads again only after it has passed on the last input,
+		// so the delay and the limit start here.
+		r.waiting = true
 		r.onEnd()
-		r.onEnd = nil
+		r.touch()
+		r.next = time.Now().Add(terminalEOFDelay)
+		go r.stopWhenSilent()
 	}
+	timer := time.NewTimer(time.Until(r.next))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-r.closed:
+		return 0, io.EOF
+	}
+	r.next = time.Now().Add(r.repeat)
+	r.repeat = min(2*r.repeat, r.limit/2)
+	p[0] = terminalEOF
+	if r.lineOpen && len(p) > 1 {
+		// The first one only hands over the unfinished line.
+		r.lineOpen = false
+		p[1] = terminalEOF
+		return 2, nil
+	}
+	return 1, nil
+}
+
+// stopWhenSilent ends the stream when the command has printed nothing for the
+// limit. It does not depend on Read: a command that does not read its input can
+// block the goroutine that reads here and writes to the command.
+func (r *terminalInputEnd) stopWhenSilent() {
 	for {
-		now := time.Now()
 		if r.writing.Load() > 0 {
-			r.active.Store(now.UnixNano())
+			r.touch()
 		}
-		deadline := time.Unix(0, r.active.Load()).Add(r.limit)
-		if !now.Before(deadline) {
-			return 0, errTerminalInputEnded
+		wait := r.limit - (time.Since(r.start) - time.Duration(r.active.Load()))
+		if wait <= 0 {
+			r.stop(errTerminalInputEnded)
+			return
 		}
-		if !now.Before(r.next) {
-			r.next = now.Add(r.repeat)
-			r.repeat *= 2
-			p[0] = terminalEOF
-			if r.lineOpen && len(p) > 1 {
-				// The first one only hands over the unfinished line.
-				r.lineOpen = false
-				p[1] = terminalEOF
-				return 2, nil
-			}
-			return 1, nil
-		}
-		wake := r.next
-		if deadline.Before(wake) {
-			wake = deadline
-		}
-		timer := time.NewTimer(time.Until(wake))
+		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
 		case <-r.closed:
 			timer.Stop()
-			return 0, io.EOF
+			return
 		}
 	}
 }
+
+func (r *terminalInputEnd) touch() { r.active.Store(int64(time.Since(r.start))) }
 
 // Close ends a waiting Read; the stream calls it when it stops.
 func (r *terminalInputEnd) Close() error {
@@ -134,20 +154,39 @@ func (r *terminalInputEnd) Close() error {
 	return nil
 }
 
-// watch returns w, noting every write as output of the command.
-func (r *terminalInputEnd) watch(w io.Writer) io.Writer {
-	return terminalOutputWatcher{Writer: w, end: r}
+// watch returns an executor whose output counts as activity of the command from
+// the moment it arrives, also while recording or delivering it blocks. The limit
+// ends its stream with errTerminalInputEnded.
+func (r *terminalInputEnd) watch(executor remotecommand.Executor) remotecommand.Executor {
+	return terminalOutputWatcher{Executor: executor, end: r}
 }
 
 type terminalOutputWatcher struct {
+	remotecommand.Executor
+	end *terminalInputEnd
+}
+
+func (w terminalOutputWatcher) StreamWithContext(ctx context.Context, options remotecommand.StreamOptions) error {
+	ctx, w.end.stop = context.WithCancelCause(ctx)
+	defer w.end.stop(nil)
+	// A terminal has one output stream.
+	options.Stdout = terminalWatchedWriter{Writer: options.Stdout, end: w.end}
+	err := w.Executor.StreamWithContext(ctx, options)
+	if errors.Is(context.Cause(ctx), errTerminalInputEnded) {
+		return errTerminalInputEnded
+	}
+	return err
+}
+
+type terminalWatchedWriter struct {
 	io.Writer
 	end *terminalInputEnd
 }
 
-func (w terminalOutputWatcher) Write(p []byte) (int, error) {
+func (w terminalWatchedWriter) Write(p []byte) (int, error) {
 	w.end.writing.Add(1)
 	defer func() {
-		w.end.active.Store(time.Now().UnixNano())
+		w.end.touch()
 		w.end.writing.Add(-1)
 	}()
 	return w.Writer.Write(p)

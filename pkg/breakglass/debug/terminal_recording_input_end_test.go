@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,18 @@ import (
 	"github.com/telekom/k8s-breakglass/pkg/bgctl/recording"
 )
 
+// newTestInputEnd returns an input end that closes itself at the limit, like the
+// stream does.
+func newTestInputEnd(reader io.Reader, limit time.Duration) *terminalInputEnd {
+	inputEnd := newTerminalInputEnd(reader, limit, func() {})
+	inputEnd.stop = func(error) { _ = inputEnd.Close() }
+	return inputEnd
+}
+
+func (r *terminalInputEnd) print(w io.Writer) {
+	_, _ = terminalWatchedWriter{Writer: w, end: r}.Write([]byte("output"))
+}
+
 // A terminal takes one end-of-file character as "hand over the open line" and
 // as the end of input only on an empty line.
 func TestTerminalInputEndClosesTheOpenLine(t *testing.T) {
@@ -50,7 +63,8 @@ func TestTerminalInputEndClosesTheOpenLine(t *testing.T) {
 		} {
 			t.Run(name+"/"+source, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					inputEnd := newTerminalInputEnd(reader, time.Hour, nil)
+					inputEnd := newTestInputEnd(reader, time.Hour)
+					defer func() { _ = inputEnd.Close() }()
 					got := make([]byte, len(tt.want))
 					started := time.Now()
 					_, err := io.ReadFull(inputEnd, got)
@@ -67,7 +81,7 @@ func TestTerminalInputEndClosesTheOpenLine(t *testing.T) {
 // repeated while the command runs, at a falling rate.
 func TestTerminalInputEndRepeatsUntilClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		inputEnd := newTerminalInputEnd(strings.NewReader(""), time.Hour, nil)
+		inputEnd := newTestInputEnd(strings.NewReader(""), time.Hour)
 		started := time.Now()
 		buf := make([]byte, 16)
 		for _, at := range []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second} {
@@ -86,11 +100,11 @@ func TestTerminalInputEndRepeatsUntilClosed(t *testing.T) {
 
 func TestTerminalInputEndLimitCountsFromTheLastOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		inputEnd := newTerminalInputEnd(strings.NewReader(""), 10*time.Minute, nil)
+		inputEnd := newTestInputEnd(strings.NewReader(""), 10*time.Minute)
 		started := time.Now()
-		time.AfterFunc(6*time.Minute, func() { _, _ = inputEnd.watch(io.Discard).Write([]byte("still working")) })
+		time.AfterFunc(6*time.Minute, func() { inputEnd.print(io.Discard) })
 		_, err := io.Copy(io.Discard, inputEnd)
-		require.ErrorIs(t, err, errTerminalInputEnded)
+		require.NoError(t, err)
 		require.Equal(t, 16*time.Minute, time.Since(started))
 	})
 }
@@ -99,24 +113,113 @@ func TestTerminalInputEndLimitCountsFromTheLastOutput(t *testing.T) {
 // silent, so the limit must not blame it.
 func TestTerminalInputEndLimitIgnoresBlockedOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		inputEnd := newTerminalInputEnd(strings.NewReader(""), 10*time.Minute, nil)
+		inputEnd := newTestInputEnd(strings.NewReader(""), 10*time.Minute)
 		started := time.Now()
 		go func() {
-			_, _ = inputEnd.watch(writerFunc(func(p []byte) (int, error) {
+			inputEnd.print(writerFunc(func(p []byte) (int, error) {
 				time.Sleep(35 * time.Minute)
 				return len(p), nil
-			})).Write([]byte("paused pager"))
+			}))
 		}()
 		_, err := io.Copy(io.Discard, inputEnd)
-		require.ErrorIs(t, err, errTerminalInputEnded)
+		require.NoError(t, err)
 		require.Equal(t, 45*time.Minute, time.Since(started))
+	})
+}
+
+type terminalExecutorFunc func(remotecommand.StreamOptions) error
+
+func (f terminalExecutorFunc) Stream(opts remotecommand.StreamOptions) error { return f(opts) }
+
+func (f terminalExecutorFunc) StreamWithContext(_ context.Context, opts remotecommand.StreamOptions) error {
+	return f(opts)
+}
+
+// Output that waits for the recording to be stored is output: the command is not
+// silent, and the limit must not stop it.
+func TestTerminalInputEndLimitIgnoresBlockedRecording(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := NewSegmentedTerminalRecorder(1<<20, 1, func([]byte, [sha256.Size]byte) error {
+			time.Sleep(35 * time.Minute)
+			return nil
+		})
+		inputEnd := newTerminalInputEnd(strings.NewReader(""), 10*time.Minute, recorder.MarkInputEnd)
+		defer func() { _ = inputEnd.Close() }()
+		executor := inputEnd.watch(terminalExecutorFunc(func(opts remotecommand.StreamOptions) error {
+			if _, err := opts.Stdin.Read(make([]byte, 1)); err != nil {
+				return err
+			}
+			time.Sleep(9 * time.Minute)
+			_, err := opts.Stdout.Write([]byte("output"))
+			return err
+		}))
+		_, err := StreamTerminal(t.Context(), executor, inputEnd, io.Discard, io.Discard, recorder)
+		require.NoError(t, err)
+	})
+}
+
+// A command that does not read its input can block the write of the end-of-file
+// character, and with it every later Read.
+func TestTerminalInputEndLimitDoesNotNeedReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inputEnd := newTestInputEnd(strings.NewReader(""), 10*time.Minute)
+		started := time.Now()
+		_, err := inputEnd.Read(make([]byte, 1))
+		require.NoError(t, err)
+		<-inputEnd.closed
+		require.Equal(t, 10*time.Minute, time.Since(started))
+	})
+}
+
+// The delay starts when the last input was passed on, not when it was read.
+func TestTerminalInputEndDelayStartsAfterTheLastInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inputEnd := newTestInputEnd(iotest.DataErrReader(strings.NewReader("abc\n")), time.Hour)
+		defer func() { _ = inputEnd.Close() }()
+		buf := make([]byte, 16)
+		n, err := inputEnd.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, "abc\n", string(buf[:n]))
+		time.Sleep(10 * time.Second) // recording or forwarding it takes long
+		passedOn := time.Now()
+		n, err = inputEnd.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, "\x04", string(buf[:n]))
+		require.Equal(t, terminalEOFDelay, time.Since(passedOn))
+	})
+}
+
+// A command that prints for a long time and only then reads its input gets an
+// end-of-file character before the limit.
+func TestTerminalInputEndRepeatsBeforeTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 10 * time.Minute
+		inputEnd := newTestInputEnd(strings.NewReader(""), limit)
+		started := time.Now()
+		go func() {
+			for time.Since(started) < 20*time.Minute {
+				inputEnd.print(io.Discard)
+				time.Sleep(time.Minute)
+			}
+		}()
+		var last time.Duration
+		for range 100 {
+			if _, err := inputEnd.Read(make([]byte, 1)); err != nil {
+				break
+			}
+			now := time.Since(started)
+			require.LessOrEqual(t, now-last, limit/2)
+			last = now
+		}
+		require.Greater(t, last, 20*time.Minute)
+		require.Less(t, time.Since(started), 31*time.Minute, "the limit still applies")
 	})
 }
 
 // A disconnect or a malformed frame is not the end of input.
 func TestTerminalInputEndPassesErrorsOn(t *testing.T) {
 	broken := errors.New("unexpected end of body")
-	inputEnd := newTerminalInputEnd(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(broken)), time.Hour, nil)
+	inputEnd := newTestInputEnd(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(broken)), time.Hour)
 	got, err := io.ReadAll(inputEnd)
 	require.ErrorIs(t, err, broken)
 	require.Equal(t, "abc", string(got))
@@ -148,6 +251,22 @@ func (e ttyRuntimeExecutor) StreamWithContext(ctx context.Context, opts remoteco
 		}
 	})
 	return e.run(ctx, output)
+}
+
+// blockedStdinExecutor runs a command that never reads: the write of its first
+// end-of-file character never returns.
+type blockedStdinExecutor struct{ ttyRuntimeExecutor }
+
+func (e blockedStdinExecutor) StreamWithContext(ctx context.Context, opts remotecommand.StreamOptions) error {
+	go func() {
+		_, _ = io.Copy(writerFunc(func(p []byte) (int, error) {
+			if p[0] == terminalEOF {
+				<-ctx.Done()
+			}
+			return len(p), nil
+		}), opts.Stdin)
+	}()
+	return e.run(ctx, opts.Stdout)
 }
 
 // readTerminal reads like a program on a terminal: up to the end-of-file character.
@@ -186,6 +305,10 @@ func TestTerminalRouteInputEnd(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}, "", "incomplete", "input_ended"},
+		{"exec that does not read its input is stopped too", "exec-blocked", func(ctx context.Context, _ io.Writer) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}, "", "incomplete", "input_ended"},
 		// The end-of-file character would reach the container's main process.
 		{"attach detaches when the input ends", "attach", late, "", "completed", nil},
 	} {
@@ -217,13 +340,16 @@ func TestTerminalRouteInputEnd(t *testing.T) {
 				return &rest.Config{}, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "target", Name: "pod", UID: types.UID("pod-uid")}}, "cluster-uid", nil
 			}
 			controller.terminalExecutorFactory = func(*rest.Config, string, string, string, string, []string) (remotecommand.Executor, error) {
+				if tt.operation == "exec-blocked" {
+					return blockedStdinExecutor{ttyRuntimeExecutor{run: tt.run}}, nil
+				}
 				return ttyRuntimeExecutor{run: tt.run}, nil
 			}
 			server := httptest.NewServer(debugSessionAPITestRouter(t, controller, "alice", "", nil))
 			defer server.Close()
 			client := &http.Client{Timeout: 20 * time.Second}
-			url := fmt.Sprintf("%s/api/v1/debugSessions/session/terminal?namespace=hub&podNamespace=target&podName=pod&operation=%s", server.URL, tt.operation)
-			if tt.operation == "exec" {
+			url := fmt.Sprintf("%s/api/v1/debugSessions/session/terminal?namespace=hub&podNamespace=target&podName=pod&operation=%s", server.URL, strings.TrimSuffix(tt.operation, "-blocked"))
+			if tt.operation != "attach" {
 				url += "&command=sh"
 			}
 			response, err := client.Post(url, "application/octet-stream", strings.NewReader("input\n"))

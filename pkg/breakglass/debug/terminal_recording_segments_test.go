@@ -228,6 +228,8 @@ func TestSegmentedRecordingFlushFailurePublishesCommittedPrefixAsIncomplete(t *t
 		if e.Type == audit.EventDebugSessionTerminalRecordingFinalized {
 			require.Equal(t, records[0].Recording.Frames, e.Details["frames"], "audit reports what was published")
 			require.Equal(t, records[0].Size, e.Details["bytes"])
+			require.NotContains(t, e.Details, "inputEndFrame", "it would name frames that were not published")
+			require.NotContains(t, e.Details, "controllerInputFrames")
 		}
 	}
 }

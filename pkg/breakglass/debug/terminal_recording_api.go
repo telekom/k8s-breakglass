@@ -395,7 +395,6 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		defer func() { _ = decoded.Close() }()
 		input, sizes = decoded, queue
 	}
-	var inputEnd *terminalInputEnd
 	if operation == "exec" {
 		// An attach is different: its input belongs to the container's main
 		// process, and the end of the client's input detaches from it.
@@ -403,16 +402,13 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		if limit <= 0 {
 			limit = terminalInputEndLimit
 		}
-		inputEnd = newTerminalInputEnd(input, limit, recorder.MarkInputEnd)
-		input = inputEnd
+		inputEnd := newTerminalInputEnd(input, limit, recorder.MarkInputEnd)
+		input, executor = inputEnd, inputEnd.watch(executor)
 	}
 	// Transport I/O is admitted on a live check at most maxAge old (#1761);
 	// a failed check ends the stream (#1760).
 	guardedInput := authorizedRecordingReader{ctx: apiCtx, reader: input, authorize: authority.Admit}
-	var guardedOutput io.Writer = authorizedRecordingWriter{ctx: apiCtx, writer: streamWriter, authorize: e2eTerminalOutputFault(authority.Admit)}
-	if inputEnd != nil {
-		guardedOutput = inputEnd.watch(guardedOutput)
-	}
+	guardedOutput := authorizedRecordingWriter{ctx: apiCtx, writer: streamWriter, authorize: e2eTerminalOutputFault(authority.Admit)}
 	responseControl := http.NewResponseController(ctx.Writer)
 	_ = responseControl.SetReadDeadline(binding.ExpiresAt)
 	_ = responseControl.SetWriteDeadline(binding.ExpiresAt)
@@ -457,7 +453,9 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		// What was published, which after a failed flush is the committed prefix.
 		recordingDetails["frames"], recordingDetails["bytes"] = published.Recording.Frames, published.Size
 	}
-	if end, ended := recorder.InputEnd(); ended {
+	// After a failed flush the published prefix can lack the frames that these
+	// fields count.
+	if end, ended := recorder.InputEnd(); ended && recordingDetails["frames"] == metadata.Frames {
 		recordingDetails["inputEndFrame"], recordingDetails["controllerInputFrames"] = end.Frame, end.ControllerFrames
 	}
 	recordingDetails["complete"] = metadata.Complete
