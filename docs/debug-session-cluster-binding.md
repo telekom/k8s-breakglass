@@ -763,6 +763,13 @@ Instead the reconciler:
 3. increments `breakglass_debug_session_binding_unresolved_total{cluster,reason}`, and
 4. returns the error so the session is **requeued with exponential backoff**.
 
+The log entry and the metric repeat with every retry. The audit event does not: each controller
+replica sends it at most once per hour for a session and reason, and again after a restart. An event
+counts only when the audit pipeline took it. If audit is not running yet or its queue is full, the
+next retry sends the event; the retry backoff grows to almost 17 minutes. An event that no retry could
+send before the outage ended is not counted in `breakglass_audit_events_dropped_total`. A second outage of the same
+session within that hour gives no new event if the reason is the same; the log and the metric show it.
+
 The session's state is left untouched — it stays `Pending` or `PendingApproval`, so no access is
 granted and nothing is terminally failed. A transient apiserver error resolves itself on the next
 reconcile; a mistyped or deleted `bindingRef` keeps requeueing and stays visible in the log, the

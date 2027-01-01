@@ -1200,13 +1200,13 @@ func (m *Manager) DebugSessionCleanupRecovered(ctx context.Context, sessionName,
 	})
 }
 
-// DebugSessionBindingUnresolved emits an audit event when a DebugSession names an
+// DebugSessionBindingUnresolvedEvent is the audit event for when a DebugSession names an
 // explicit BindingRef that could not be resolved. Because the binding carries the
 // approver configuration, this leaves the approval requirement indeterminate and the
 // session is NOT activated — it is requeued until the ref resolves or the reference
 // is corrected.
-func (m *Manager) DebugSessionBindingUnresolved(ctx context.Context, sessionName, namespace, cluster, bindingName, bindingNamespace, reason string) {
-	m.Emit(ctx, &Event{
+func DebugSessionBindingUnresolvedEvent(sessionName, namespace, cluster, bindingName, bindingNamespace, reason string) *Event {
+	return &Event{
 		Type:     EventDebugSessionBindingUnresolved,
 		Severity: SeverityWarning,
 		Actor:    Actor{User: "system"},
@@ -1224,7 +1224,7 @@ func (m *Manager) DebugSessionBindingUnresolved(ctx context.Context, sessionName
 		RequestContext: &RequestContext{
 			DebugSessionName: sessionName,
 		},
-	})
+	}
 }
 
 // DebugSessionPodFailed emits an audit event when a debug session pod fails.

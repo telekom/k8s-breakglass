@@ -49,6 +49,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -110,6 +111,9 @@ type DebugSessionController struct {
 	targetClients            ClientProviderInterface
 	auditService             *audit.Service
 	auditManager             *audit.Manager
+	// bindingUnresolvedAudited holds the unresolved-binding events of the last
+	// bindingUnresolvedAuditInterval; see deferOnUnresolvedBinding.
+	bindingUnresolvedAudited *cache.Expiring
 	mailService              breakglass.MailEnqueuer
 	auxiliaryMgr             *AuxiliaryResourceManager
 	brandingName             string
@@ -218,6 +222,9 @@ func NewDebugSessionController(log *zap.SugaredLogger, client ctrlclient.Client,
 		connectionLeases:     connectionLeases,
 		recordingConnections: NewTerminalRecordingConnectionProvider(connectionLeases),
 		auxiliaryMgr:         NewAuxiliaryResourceManager(log.Named("auxiliary"), client),
+		// Expired entries are removed, so this holds at most two small entries for
+		// each session that was stuck within the last interval.
+		bindingUnresolvedAudited: cache.NewExpiring(),
 	}
 	c.acknowledgementWebhookActive = c.cleanupAcknowledgementWebhookActive
 	return c
@@ -276,6 +283,16 @@ func (c *DebugSessionController) currentAuditManager() *audit.Manager {
 		return c.auditService.Manager()
 	}
 	return c.auditManager
+}
+
+// tryEmitAudit reports whether the audit pipeline took the event. The service hands an
+// event to the new manager if a reload replaces the old one meanwhile. The caller retries,
+// so a refused event is not counted as dropped.
+func (c *DebugSessionController) tryEmitAudit(ctx context.Context, event *audit.Event) bool {
+	if c.auditService != nil {
+		return c.auditService.TryEmitRetryable(ctx, event)
+	}
+	return c.auditManager != nil && c.auditManager.TryEmitRetryable(ctx, event)
 }
 
 // SetupWithManager sets up the controller with the Manager
@@ -557,7 +574,7 @@ func (c *DebugSessionController) handlePending(ctx context.Context, ds *breakgla
 	if ds.Spec.BindingRef != nil {
 		binding, err = c.getBinding(ctx, ds.Spec.BindingRef.Name, ds.Spec.BindingRef.Namespace)
 		if err != nil {
-			return c.deferOnUnresolvedBinding(ctx, ds, err)
+			return c.deferOnUnresolvedBinding(ctx, ds, template, err)
 		}
 	}
 	if binding == nil {
@@ -1851,6 +1868,15 @@ func (c *DebugSessionController) getBinding(ctx context.Context, name, namespace
 	return binding, nil
 }
 
+// bindingUnresolvedAuditInterval is the shortest time between two
+// debug_session.binding_unresolved events of one process for the same session and reason.
+const bindingUnresolvedAuditInterval = time.Hour
+
+type bindingUnresolvedKey struct {
+	session types.UID
+	reason  string
+}
+
 // deferOnUnresolvedBinding handles the case where a DebugSession names an explicit
 // BindingRef that cannot be resolved.
 //
@@ -1870,9 +1896,16 @@ func (c *DebugSessionController) getBinding(ctx context.Context, name, namespace
 // breakglass_debug_session_binding_unresolved_total metric; the existing approval-timeout
 // path still bounds how long a PendingApproval session can linger. No NEW lockout path is
 // introduced: every state that previously activated either still activates or is retried.
+//
+// Every retry would emit the audit event, so each process repeats it for a session and
+// reason only after bindingUnresolvedAuditInterval. This is kept in memory on purpose: a
+// limit in the status would need a claim that all replicas share, which loses the event if
+// its owner cannot send it. Here each replica sends its own event, and only an event that
+// the audit pipeline took counts.
 func (c *DebugSessionController) deferOnUnresolvedBinding(
 	ctx context.Context,
 	ds *breakglassv1alpha1.DebugSession,
+	template *breakglassv1alpha1.DebugSessionTemplate,
 	cause error,
 ) (ctrl.Result, error) {
 	bindingName, bindingNamespace := "", ""
@@ -1899,10 +1932,12 @@ func (c *DebugSessionController) deferOnUnresolvedBinding(
 
 	metrics.DebugSessionBindingUnresolved.WithLabelValues(ds.Spec.Cluster, reason).Inc()
 
-	if c.shouldEmitAudit(ctx, ds) {
-		if auditManager := c.currentAuditManager(); auditManager != nil {
-			auditManager.DebugSessionBindingUnresolved(ctx, ds.Name, ds.Namespace,
-				ds.Spec.Cluster, bindingName, bindingNamespace, reason)
+	// A pending session has no resolved template yet; the loaded one carries the audit policy.
+	if template.Spec.Audit == nil || template.Spec.Audit.Enabled {
+		key := bindingUnresolvedKey{ds.UID, reason}
+		if _, recent := c.bindingUnresolvedAudited.Get(key); !recent && c.tryEmitAudit(ctx,
+			audit.DebugSessionBindingUnresolvedEvent(ds.Name, ds.Namespace, ds.Spec.Cluster, bindingName, bindingNamespace, reason)) {
+			c.bindingUnresolvedAudited.Set(key, nil, bindingUnresolvedAuditInterval)
 		}
 	}
 

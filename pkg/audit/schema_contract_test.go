@@ -307,7 +307,7 @@ func TestAuditSchemaManagerEmittersProduceValidEvents(t *testing.T) {
 	m.DebugSessionCleanupFailed(ctx, "d", "ns", "c", nil)        // residuals: null
 	m.DebugSessionCleanupFailed(ctx, "d", "ns", "c", []string{}) // residuals: null as well
 	m.DebugSessionCleanupRecovered(ctx, "d", "ns", "c")
-	m.DebugSessionBindingUnresolved(ctx, "d", "ns", "c", "b", "bns", "missing")
+	m.Emit(ctx, DebugSessionBindingUnresolvedEvent("d", "ns", "c", "b", "bns", "missing"))
 	m.DebugSessionPodFailed(ctx, "d", "ns", "pod", "pns", "OOMKilled", "msg")
 	m.DebugSessionPodRestarted(ctx, "d", "ns", "pod", "pns", 3, "Error")
 	m.DebugSessionResourceDeployed(ctx, "d", "ns", "c", "ConfigMap", "x", "ns")
