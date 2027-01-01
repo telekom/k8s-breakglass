@@ -152,7 +152,7 @@ func TestDebugSessionTerminalRecordingLimitsE2E(t *testing.T) {
 	})
 
 	// keepOpen holds stdin open until the stream ends, like a user watching
-	// output: an exec whose TTY input ends at once may end before it ran.
+	// output.
 	keepOpen := func(output <-chan string, _ io.Writer) error {
 		for range output {
 		}
