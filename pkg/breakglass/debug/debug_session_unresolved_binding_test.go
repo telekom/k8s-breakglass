@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -430,4 +431,50 @@ func TestHandlePending_AuditsUnresolvedBindingOncePerChange(t *testing.T) {
 
 	lookupErr = notFound
 	require.Equal(t, []any{"binding_not_found"}, reconcile(read()), "a second outage is a new event")
+}
+
+// TestHandlePending_UnresolvedBindingWaitsForAudit: an outage found before the audit
+// pipeline runs is recorded, and so audited, by a later retry. Without an enabled
+// AuditConfig there is no pipeline to wait for, and the condition is recorded at once.
+func TestHandlePending_UnresolvedBindingWaitsForAudit(t *testing.T) {
+	logConfig := &breakglassv1alpha1.AuditConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "log"},
+		Spec: breakglassv1alpha1.AuditConfigSpec{Enabled: true, Sinks: []breakglassv1alpha1.AuditSinkConfig{{
+			Name: "log", Type: breakglassv1alpha1.AuditSinkTypeLog,
+		}}},
+	}
+	for name, configs := range map[string][]*breakglassv1alpha1.AuditConfig{
+		"audit enabled":    {logConfig},
+		"audit not in use": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			template := noApproverTemplate("waiting-template")
+			ds := sessionWithBindingRef("waiting", template.Name, "spoke-waiting", "missing")
+			hub := fake.NewClientBuilder().WithScheme(unresolvedBindingScheme(t)).WithObjects(ds, template).WithStatusSubresource(ds).Build()
+			service := audit.NewService(hub, nil, zap.NewNop(), unresolvedBindingNamespace)
+			t.Cleanup(func() { _ = service.Close() })
+			c := NewDebugSessionController(zap.NewNop().Sugar(), hub, nil).WithAuditService(service)
+			reconcile := func() *metav1.Condition {
+				live := &breakglassv1alpha1.DebugSession{}
+				require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
+				_, err := c.handlePending(t.Context(), live)
+				require.Error(t, err, "the session is retried")
+				require.NoError(t, hub.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ds), live))
+				return live.GetCondition(string(breakglassv1alpha1.DebugSessionConditionBindingResolved))
+			}
+
+			require.Nil(t, reconcile(), "the AuditConfigs are not loaded yet")
+			require.NoError(t, service.ReloadMultiple(t.Context(), configs))
+			condition := reconcile()
+			require.NotNil(t, condition)
+			require.Equal(t, metav1.ConditionFalse, condition.Status)
+			reconcile()
+			if configs == nil {
+				require.Nil(t, service.GetStats())
+				return
+			}
+			require.Eventually(t, func() bool { return service.GetStats().ProcessedEvents == 1 }, 5*time.Second, 10*time.Millisecond)
+			require.Never(t, func() bool { return service.GetStats().ProcessedEvents != 1 }, 100*time.Millisecond, 10*time.Millisecond)
+		})
+	}
 }

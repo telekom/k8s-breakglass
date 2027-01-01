@@ -766,9 +766,16 @@ Instead the reconciler:
 4. returns the error so the session is **requeued with exponential backoff**.
 
 The log entry and the metric repeat with every reconcile. The audit event does not: each outage
-gives one event per reason, also with several replicas and after a restart. When the binding
+gives at most one event per reason, also with several replicas and after a restart. When the binding
 resolves, the condition changes to `BindingResolved=True` (reason `BindingResolved`), so a later
 outage gives a new event. The condition is absent if the `bindingRef` never failed to resolve.
+
+While audit is configured but not running (an enabled AuditConfig is invalid or cannot be loaded, or
+the controller has just started), step 3 waits for the first retry with a running audit pipeline.
+Without an enabled AuditConfig, the condition is set at once and no event is sent.
+
+A session that ends during an outage keeps `BindingResolved=False`. An alert on this condition must
+also check that `status.state` is empty, `Pending` or `PendingApproval`.
 
 The session's state is left untouched — it stays `Pending` or `PendingApproval`, so no access is
 granted and nothing is terminally failed. A transient apiserver error resolves itself on the next

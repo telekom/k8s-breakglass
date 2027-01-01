@@ -1879,7 +1879,10 @@ func (c *DebugSessionController) getBinding(ctx context.Context, name, namespace
 // introduced: every state that previously activated either still activates or is retried.
 //
 // The audit event is emitted only by the replica whose status write changed the condition,
-// so an outage gives one event per reason and not one per retry and replica.
+// so an outage gives at most one event per reason and not one per retry and replica.
+// While audit is configured but not running (also right after a start, before the AuditConfigs
+// are loaded) the condition is not written, so that a later retry emits the event. Without an
+// enabled AuditConfig the state is "disabled" and the condition is written.
 func (c *DebugSessionController) deferOnUnresolvedBinding(
 	ctx context.Context,
 	ds *breakglassv1alpha1.DebugSession,
@@ -1909,7 +1912,11 @@ func (c *DebugSessionController) deferOnUnresolvedBinding(
 
 	metrics.DebugSessionBindingUnresolved.WithLabelValues(ds.Spec.Cluster, reason).Inc()
 
-	changed, statusErr := c.recordBindingResolution(ctx, ds, metav1.ConditionFalse, conditionReason)
+	var changed bool
+	var statusErr error
+	if c.auditService == nil || c.auditService.ConfigurationState() != audit.ConfigurationUnavailable {
+		changed, statusErr = c.recordBindingResolution(ctx, ds, metav1.ConditionFalse, conditionReason)
+	}
 	if statusErr != nil {
 		// The returned cause retries this write too. A conflict is normal here:
 		// another replica recorded the outage first.
