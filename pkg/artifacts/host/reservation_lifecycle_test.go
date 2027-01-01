@@ -303,6 +303,18 @@ func TestRegisteredCollectorAdmissionCreatesJobWithReservedToken(t *testing.T) {
 	server := rootapi.NewServer(zap.NewNop(), config.Config{Server: config.Server{AllowedOrigins: []string{"https://test.example"}}}, true, nil)
 	require.NoError(t, server.RegisterAll(controllers))
 	router := server.Handler()
+
+	// Artifact collection is a step-up action; without verified claims it must
+	// fail closed behind the authentication middleware.
+	stepUpServer := rootapi.NewServer(zap.NewNop(), config.Config{Server: config.Server{AllowedOrigins: []string{"https://test.example"}}, StepUp: config.StepUp{Enabled: true, MaxAuthAge: "5m", Actions: []string{"debugSession.collectArtifacts"}}}, true, nil)
+	defer stepUpServer.Close()
+	require.NoError(t, stepUpServer.RegisterAll(controllers))
+	stepUpRequest := httptest.NewRequest(http.MethodPost, "/api/debugSessionArtifacts/hub/session", strings.NewReader("{}"))
+	stepUpRequest.Header.Set("Authorization", "Bearer authenticated-test-user")
+	stepUpResponse := httptest.NewRecorder()
+	stepUpServer.Handler().ServeHTTP(stepUpResponse, stepUpRequest)
+	require.Equal(t, http.StatusUnauthorized, stepUpResponse.Code)
+
 	for _, endpoint := range []struct{ method, path string }{{http.MethodPost, "/api/debugSessionArtifacts/hub/session"}, {http.MethodGet, "/api/debugSessionArtifacts/hub/session"}, {http.MethodGet, "/api/debugSessionArtifacts/hub/session/artifact"}} {
 		for _, credential := range []string{"", "Bearer invalid"} {
 			request := httptest.NewRequest(endpoint.method, endpoint.path, nil)

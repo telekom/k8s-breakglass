@@ -35,6 +35,16 @@ The API uses standard HTTP status codes with the following conventions:
 | `429 Too Many Requests` | Rate limit exceeded | Request throttled due to rate limiting |
 | `500 Internal Server Error` | Server error | Unexpected server-side error |
 
+With [step-up authentication](configuration-reference.md#stepup-optional) enabled
+(off by default), the configured critical actions can also return:
+
+| Status Code | Header | When Returned | What to Do |
+|-------------|--------|---------------|------------|
+| `401 Unauthorized` | `WWW-Authenticate: Bearer error="insufficient_user_authentication", ...` with `max_age` and/or `acr_values` | The token is valid, but the authentication is too old or its `acr` is not accepted | Log in again with these values, then retry with the new token |
+| `428 Precondition Required` | `X-Breakglass-Step-Up-Challenge: <challenge>` | The request has no valid step-up challenge | Repeat the identical request (path, query and body) with this header within two minutes; each challenge works once |
+| `429 Too Many Requests` | `Retry-After: <seconds>` | The user has 100 pending challenges | Wait, then retry |
+| `503 Service Unavailable` | none | The replica holds 10,000 pending challenges in total | Retry later |
+
 **Key Principle:** All authentication/token issues return `401 Unauthorized`. Once authenticated, the API returns appropriate error codes (`403`, `400`, `404`, etc.) based on the specific issue.
 
 **Error Response Format:**

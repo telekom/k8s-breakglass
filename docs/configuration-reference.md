@@ -179,6 +179,38 @@ By default a live check is reused for at most one second, so revocation stops
 recorded terminal I/O within one second; see
 [revocation and in-flight output](terminal-recording.md#revocation-and-in-flight-output).
 
+### `stepUp` (Optional)
+
+Draft, disabled by default. Requires a fresh (and optionally stronger)
+authentication plus a single-use server challenge for critical API mutations
+(PSA PSM-14.47). See the [step-up design](design/step-up-authentication.md);
+the action list is pending confirmation by Platform IAM.
+
+```yaml
+stepUp:
+  enabled: true
+  maxAuthAge: 5m          # max age of the token's auth_time claim
+  requiredACR: ["gold"]   # optional: accepted acr claim values
+  actions: []             # empty = session.request, session.approve,
+                          # session.cancel, debugSession.create, debugSession.approve
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Turns step-up on. When off, nothing changes. |
+| `maxAuthAge` | unset | Go duration, at least `1s`. Tokens with an older or missing `auth_time` get `401` with `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="..."` (RFC 9470). |
+| `requiredACR` | unset | Accepted `acr` values; others get the same `401` with `acr_values`. On its own it does not check how old the authentication is. |
+| `actions` | proposed list | Action names from the catalogue in the design doc. Unknown names stop startup. |
+
+`enabled: true` needs `maxAuthAge` or `requiredACR`. `requiredACR` without
+`maxAuthAge` accepts an authentication of any age, so it does not meet the
+PSM-14.47 freshness requirement; the controller logs a warning at startup. A request that passes the
+check gets `428` with an `X-Breakglass-Step-Up-Challenge` header and must be
+repeated unchanged (same path, query and body) with that header. A user can have
+100 pending challenges; above that the API answers `429` with `Retry-After` until they expire
+after two minutes. At 10,000 pending challenges of all users it answers `503`. Challenges live in memory per replica: use session affinity when
+several API replicas run.
+
 ### `server`
 
 HTTP server configuration.
