@@ -105,7 +105,8 @@ func TestDebugSessionTerminalRecordingE2E(t *testing.T) {
 				t.Fatalf("unexpected frame direction %q", frame.Direction)
 			}
 		}
-		require.Equal(t, typed+"\n", input.String(), "typed input is recorded exactly")
+		// The controller's end-of-file characters follow if the input ended first.
+		require.Equal(t, typed+"\n", strings.TrimRight(input.String(), "\x04"), "typed input is recorded exactly")
 		require.Contains(t, output.String(), "recorded:"+typed, "emitted output is recorded")
 
 		var listing []helpers.TerminalRecordingListing
@@ -184,11 +185,7 @@ func TestDebugSessionTerminalRecordingE2E(t *testing.T) {
 		query := url.Values{"namespace": {session.Namespace}, "podNamespace": {pod.Namespace}, "podName": {pod.Name}, "operation": {"exec"}, "command": {"sh", "-c", "echo raw"}}
 		rawCtx, rawCancel := context.WithTimeout(ctx, time.Minute)
 		defer rawCancel()
-		// Keep the request body open while the command runs: a TTY exec whose
-		// input ends at once can end before the command printed anything.
-		rawInput, rawInputWriter := io.Pipe()
-		defer func() { _ = rawInputWriter.Close() }()
-		req, err := http.NewRequestWithContext(rawCtx, http.MethodPost, ingressURL+base+"?"+query.Encode(), rawInput)
+		req, err := http.NewRequestWithContext(rawCtx, http.MethodPost, ingressURL+base+"?"+query.Encode(), http.NoBody)
 		require.NoError(t, err)
 		req.Header.Set("Authorization", "Bearer "+requester.AuthToken)
 		resp, err := http.DefaultClient.Do(req)
@@ -196,7 +193,6 @@ func TestDebugSessionTerminalRecordingE2E(t *testing.T) {
 		rawBody, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
-		_ = rawInputWriter.Close()
 		require.Equal(t, http.StatusOK, resp.StatusCode, string(rawBody))
 		require.Contains(t, string(rawBody), "raw")
 		require.NotEmpty(t, resp.Header.Get("X-Breakglass-Recording-Pending-ID"), "the recording is named in a response header")
@@ -218,11 +214,6 @@ func TestDebugSessionTerminalRecordingE2E(t *testing.T) {
 			// the documented client-body-timeout keep the session open.
 			time.Sleep(70 * time.Second)
 			_, _ = io.WriteString(stdinWriter, "via-ingress\n")
-			// Closing a TTY's input at once can hang up the shell before its
-			// read consumed the line: keep it open until the reply arrived.
-			for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline) && !strings.Contains(out.String(), "got:via-ingress"); {
-				time.Sleep(100 * time.Millisecond)
-			}
 			_ = stdinWriter.Close()
 		}()
 		streamCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -587,8 +578,7 @@ func typeAfterOutput(input, until string) func(<-chan string, io.Writer) error {
 		if _, err := io.WriteString(stdin, input); err != nil {
 			return err
 		}
-		// Keep stdin open until the command answered: ending a TTY's stdin
-		// early can end the exec before the shell read the line.
+		// Keep stdin open until the command answered, as a user would.
 		var seen strings.Builder
 		timeout := time.After(time.Minute)
 		for {

@@ -395,6 +395,16 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		defer func() { _ = decoded.Close() }()
 		input, sizes = decoded, queue
 	}
+	if operation == "exec" {
+		// An attach is different: its input belongs to the container's main
+		// process, and the end of the client's input detaches from it.
+		limit := c.recordingInputEndLimit
+		if limit <= 0 {
+			limit = terminalInputEndLimit
+		}
+		inputEnd := newTerminalInputEnd(input, limit, recorder.MarkInputEnd)
+		input, executor = inputEnd, inputEnd.watch(executor)
+	}
 	// Transport I/O is admitted on a live check at most maxAge old (#1761);
 	// a failed check ends the stream (#1760).
 	guardedInput := authorizedRecordingReader{ctx: apiCtx, reader: input, authorize: authority.Admit}
@@ -442,6 +452,11 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 	if err == nil && published.Recording != nil {
 		// What was published, which after a failed flush is the committed prefix.
 		recordingDetails["frames"], recordingDetails["bytes"] = published.Recording.Frames, published.Size
+	}
+	// After a failed flush the published prefix can lack the frames that these
+	// fields count.
+	if end, ended := recorder.InputEnd(); ended && recordingDetails["frames"] == metadata.Frames {
+		recordingDetails["inputEndFrame"], recordingDetails["controllerInputFrames"] = end.Frame, end.ControllerFrames
 	}
 	recordingDetails["complete"] = metadata.Complete
 	if streamErr != nil {
@@ -538,6 +553,8 @@ func terminalRecordingAbortReason(err error) string {
 		return "authority_check_failed"
 	case errors.Is(err, errTerminalRecordingLimit):
 		return "recording_limit"
+	case errors.Is(err, errTerminalInputEnded):
+		return "input_ended"
 	case errors.Is(err, errTerminalOutputTruncated):
 		return "output_truncated"
 	case strings.Contains(message, "deliver terminal output") || strings.Contains(message, "read terminal input"):

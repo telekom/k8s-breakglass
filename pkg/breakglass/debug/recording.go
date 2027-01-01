@@ -83,6 +83,9 @@ type TerminalRecorder struct {
 	frames   int64
 	started  time.Time
 
+	// inputEnd is set by MarkInputEnd; see InputEnd.
+	inputEnd *TerminalInputEnd
+
 	// Opt-in incremental flush; flush == nil keeps the whole stream in memory.
 	flush        SegmentFlusher
 	segmentBytes int
@@ -127,6 +130,35 @@ func (r *TerminalRecorder) flushLocked(final bool) error {
 	r.flushed += int64(r.bytes.Len())
 	r.bytes.Reset()
 	return r.flushErr
+}
+
+// TerminalInputEnd tells the client's input from the end-of-file characters
+// that the controller sends after it.
+type TerminalInputEnd struct {
+	// Frame is the number of frames recorded when the client's input ended.
+	Frame int64
+	// ControllerFrames counts the input frames after Frame. The controller sent
+	// all of them.
+	ControllerFrames int64
+}
+
+// MarkInputEnd notes that the client's input has ended.
+func (r *TerminalRecorder) MarkInputEnd() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed && r.inputEnd == nil {
+		r.inputEnd = &TerminalInputEnd{Frame: r.frames}
+	}
+}
+
+// InputEnd reports where the client's input ended, if it did.
+func (r *TerminalRecorder) InputEnd() (TerminalInputEnd, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inputEnd == nil {
+		return TerminalInputEnd{}, false
+	}
+	return *r.inputEnd, true
 }
 
 // FlushError reports the first failed incremental flush, if any.
@@ -191,6 +223,9 @@ func (r *TerminalRecorder) Write(direction TerminalRecordingDirection, payload [
 	}
 	r.previous = sha256.Sum256(frame)
 	r.frames++
+	if direction == TerminalRecordingInput && r.inputEnd != nil {
+		r.inputEnd.ControllerFrames++
+	}
 	if r.flush != nil {
 		_, _ = r.digest.Write(frame)
 	}

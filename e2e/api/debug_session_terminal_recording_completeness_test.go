@@ -39,9 +39,10 @@ const failOutputAdmissionEnv = "BREAKGLASS_E2E_FAIL_TERMINAL_OUTPUT_ADMISSION"
 
 // TestDebugSessionTerminalRecordingCompletenessE2E checks #1760 and #1761 on a
 // real controller: a several-MiB stream whose command exits right after its
-// output is delivered and recorded byte for byte at a usable rate, and a
+// output is delivered and recorded byte for byte at a usable rate, a
 // revocation in the middle of continuous output cuts it within the documented
-// bound and publishes the recording incomplete.
+// bound and publishes the recording incomplete, and a client that ends its
+// input early still gets and records all output.
 func TestDebugSessionTerminalRecordingCompletenessE2E(t *testing.T) {
 	maxBytes, err := strconv.ParseInt(os.Getenv("E2E_RECORDING_MAX_BYTES"), 10, 64)
 	require.NoError(t, err, "run e2e/fixtures/artifacts/setup.sh first")
@@ -126,6 +127,98 @@ func TestDebugSessionTerminalRecordingCompletenessE2E(t *testing.T) {
 		require.Equal(t, false, finalized.Details["complete"])
 		require.Equal(t, "session_authority_changed", finalized.Details["abortReason"])
 	})
+
+	t.Run("input that ends before the command", func(t *testing.T) {
+		session, pod := recordedSession(t, ctx, s, requester, requesterUser.Groups, s.Cluster)
+		refreshToken(ctx, requester)
+		request := func(command string, interact func(<-chan string, io.Writer) error) helpers.TerminalStreamRequest {
+			return helpers.TerminalStreamRequest{
+				Session: session.Name, SessionNamespace: session.Namespace, PodNamespace: pod.Namespace, PodName: pod.Name,
+				Command: []string{"sh", "-c", command}, Interact: interact, CorrelationID: uuid.NewString(),
+			}
+		}
+		// Ends the input right after text, without waiting for output.
+		typed := func(text string) func(<-chan string, io.Writer) error {
+			return func(_ <-chan string, stdin io.Writer) error {
+				_, err := io.WriteString(stdin, text)
+				return err
+			}
+		}
+		for _, tt := range []struct {
+			name, command string
+			interact      func(<-chan string, io.Writer) error
+			want          string
+		}{
+			{"late output", "sleep 3; echo late-output", nil, "late-output"},
+			{"unfinished last line", `[ "$(cat)" = abc ] && echo read-all`, typed("abc"), "read-all"},
+			{"two readers", `a=$(cat); b=$(cat); echo "first=$a second=$b."`, typed("abc\n"), "first=abc second=."},
+			{"large piped input", "wc -c", typed(strings.Repeat("xxxxxxxxxxxxxxx\n", 4096)), "65536"},
+			{"raw mode", "stty raw -echo; echo ready; head -c 3 | od -An -tx1; echo raw-end", func(output <-chan string, stdin io.Writer) error {
+				seen := ""
+				for chunk := range output {
+					if seen += chunk; strings.Contains(seen, "ready") {
+						break
+					}
+				}
+				_, err := io.WriteString(stdin, "ab")
+				return err
+			}, "61 62 04"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				r := request(tt.command, tt.interact)
+				result := streamRecorded(t, ctx, requester, r, 2*time.Minute)
+				require.Contains(t, result.Output, tt.want)
+				require.Equal(t, "completed", result.Status)
+				finalized := finalizedEvent(t, ctx, r.CorrelationID)
+				require.Contains(t, finalized.Details, "inputEndFrame")
+				require.Positive(t, finalized.Details["controllerInputFrames"], "the controller ended the input")
+				require.Equal(t, result.Output, replayOutput(t, ctx, requester, session, result.RecordingID), "the recording holds exactly the delivered output")
+			})
+		}
+
+		// Input that reaches a command while it exits can cut its last output.
+		t.Run("input ends as the command exits", func(t *testing.T) {
+			for range 30 {
+				r := request(`echo ready; read line; echo "got:$line"`, func(output <-chan string, stdin io.Writer) error {
+					seen, typed := "", false
+					for chunk := range output {
+						seen += chunk
+						if !typed && strings.Contains(seen, "ready") {
+							typed = true
+							if _, err := io.WriteString(stdin, "abc\n"); err != nil {
+								return err
+							}
+						}
+						if strings.Contains(seen, "got:abc") {
+							break
+						}
+					}
+					return nil
+				})
+				result := streamRecorded(t, ctx, requester, r, time.Minute)
+				if result.Status != "completed" {
+					finalizedEvent(t, ctx, r.CorrelationID) // logs the reason
+				}
+				require.Equal(t, "completed", result.Status)
+				require.Contains(t, result.Output, "got:abc")
+			}
+		})
+
+		t.Run("client disconnects afterwards", func(t *testing.T) {
+			streamCtx, disconnect := context.WithCancel(ctx)
+			defer disconnect()
+			r := request("echo up; sleep 600", func(output <-chan string, _ io.Writer) error {
+				<-output
+				time.AfterFunc(3*time.Second, disconnect) // the input ends now
+				return nil
+			})
+			_, _ = requester.StreamRecordedTerminal(streamCtx, r) // cut by the client itself
+			require.ErrorIs(t, streamCtx.Err(), context.Canceled)
+			finalized := finalizedEvent(t, ctx, r.CorrelationID)
+			require.Equal(t, false, finalized.Details["complete"])
+			require.Contains(t, []any{"client_disconnected", "transport_failed"}, finalized.Details["abortReason"])
+		})
+	})
 }
 
 // TestDebugSessionTerminalRecordingAdmissionFaultE2E reproduces #1760 on a
@@ -181,7 +274,7 @@ func TestDebugSessionTerminalRecordingAdmissionFaultE2E(t *testing.T) {
 }
 
 // drainOutput keeps stdin open until the stream ends, like a user watching
-// output: a TTY exec whose input ends at once may end before it ran.
+// output.
 func drainOutput(output <-chan string, _ io.Writer) error {
 	for range output {
 	}

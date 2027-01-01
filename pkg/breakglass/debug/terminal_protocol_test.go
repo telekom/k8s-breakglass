@@ -56,12 +56,14 @@ func TestDecodeFramedTerminalInput(t *testing.T) {
 		"bad json":     framed(t, resizeFrame(`nope`)),
 		"oversized":    bytes.NewBuffer([]byte{0, 0xff, 0xff, 0xff, 0xff}),
 		"truncated":    bytes.NewBuffer([]byte{0, 0, 0, 0, 4, 'a'}),
+		"no payload":   bytes.NewBuffer([]byte{0, 0, 0, 0, 4}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			aborted := make(chan error, 1)
 			stdin, _ := decodeFramedTerminalInput(context.Background(), body, func(err error) { aborted <- err })
 			_, err := io.ReadAll(stdin)
 			require.Error(t, err, "malformed input must fail the stream closed")
+			require.NotErrorIs(t, err, io.EOF, "malformed input is not the end of the input")
 			require.Error(t, <-aborted, "the stream owner is told to stop")
 		})
 	}
@@ -82,7 +84,7 @@ func (e resizingTerminalExecutor) StreamWithContext(_ context.Context, options r
 		return io.ErrUnexpectedEOF
 	}
 	close(e.resized)
-	input, err := io.ReadAll(options.Stdin)
+	input, err := readTerminal(options.Stdin)
 	if err != nil {
 		return err
 	}
@@ -178,9 +180,10 @@ func TestTerminalRouteFramedProtocolRecordsResizeAndTiming(t *testing.T) {
 		directions = append(directions, frame.Direction)
 		require.EqualValues(t, TerminalRecordingFormatVersion, frame.Version)
 	}
-	require.Equal(t, "orio", string(directions), "output, resize, input, echo")
+	require.Equal(t, "oriio", string(directions), "output, resize, input, end of input, echo")
 	require.JSONEq(t, `{"width":132,"height":43}`, string(rec.Frames[1].Payload))
 	require.Equal(t, "typed", string(rec.Frames[2].Payload))
+	require.Equal(t, "\x04\x04", string(rec.Frames[3].Payload), "what the controller sends is recorded")
 	require.GreaterOrEqual(t, rec.Frames[2].Offset-rec.Frames[1].Offset, 100*time.Millisecond)
 
 	// A malformed frame must stop an executor that ignores stdin errors and
