@@ -82,7 +82,7 @@ share its correlation ID and never contain terminal bytes:
 | Event | When | Details |
 |---|---|---|
 | `debug_session.terminal_recording_started` | Evidence reserved, before target execution | `recordingId`, pod namespace/name/UID, container, operation, `formatVersion`, lease UID, generation, `retentionExpiresAt` |
-| `debug_session.terminal_recording_finalized` | Evidence published | the above plus `sha256`, `bytes`, `frames`, `complete`; for an aborted stream `abortReason` (`credential_changed`, `cluster_config_changed`, `target_changed`, `session_authority_changed`, `lease_changed`, `expired`, `client_disconnected`, `recording_limit`, `authority_check_failed`, `transport_failed`, `output_truncated`, `stream_failed`) |
+| `debug_session.terminal_recording_finalized` | Evidence published | the above plus `sha256`, `bytes`, `frames`, `complete`; for an aborted stream `abortReason` (`credential_changed`, `cluster_config_changed`, `target_changed`, `session_authority_changed`, `lease_changed`, `expired`, `client_disconnected`, `recording_limit`, `authority_check_failed`, `transport_failed`, `output_truncated`, `input_ended`, `stream_failed`) |
 | `debug_session.terminal_recording_failed` | Reservation or publication failed | `stage` (`reserve` or `finalize`) and the identifiers known at that point |
 | `debug_session.terminal_recording_accessed` | An authorized reader listed or replayed recordings | `access` (`list` or `replay`), `recordingIds` or `recordingId`, `sha256`, `bytes`; the actor is the reader |
 
@@ -118,6 +118,39 @@ stream. The request body of a terminal stream is bounded by the 512 MiB
 recording budget instead of the 1 MiB limit for JSON requests. Any other protocol value is rejected with `400` before evidence is
 reserved. The response body remains raw terminal output with recording
 trailers. `bgctl debug terminal` uses `framed.v1`.
+
+### End of the input
+
+A client may end its input before the command exits, for example with
+`echo ls | bgctl debug terminal`, or because it only wants to read output. For
+an exec the controller does not pass this end on: container runtimes end the
+output of a terminal together with its input, so later output would be missing.
+It sends the terminal's end-of-file character (`0x04`, Ctrl-D) instead:
+
+- once if the last line is finished, twice if it is not, because the first one
+  then only hands over the unfinished line;
+- again after 1, 3, 7, 15, ... seconds while the command runs, because each
+  program that reads the terminal needs its own.
+
+The characters are recorded as input. Consequences:
+
+- A command that does not read its input runs to its end, and its output is
+  delivered and recorded.
+- A program in raw mode receives `0x04` as a normal byte and may ignore it. If a
+  command prints nothing for 10 minutes after its input ended and after its last
+  output, the controller ends the stream. The recording is then incomplete with
+  `abortReason` `input_ended`. Keep the input open for a command that is silent
+  for longer. A command that keeps printing runs until the session expires
+  (`expired`).
+- Input always passes a terminal, not a pipe. Control characters in binary input
+  act as such (`0x04` ends the input, `0x03` interrupts), and Linux cuts lines
+  longer than 4095 bytes. Encode binary data, for example with `base64`.
+- A client that disconnects does not end its input; it ends the stream. The
+  recording is incomplete (`client_disconnected` or `transport_failed`).
+
+An attach is different: its terminal belongs to the main process of the
+container, which an end-of-file character could stop. The end of the input
+detaches the client, and the recording covers the time until then.
 
 ### Ingress and proxies
 
@@ -248,6 +281,9 @@ The target's streaming server ends every exec and attach with a final status
 after the command and all of its output. A stream whose connection ends
 without that status (for example torn down while output was still in flight
 when the command exited) is published incomplete with `output_truncated`.
+An exec stream that the controller stops because its input has ended and it
+prints nothing (see [End of the input](#end-of-the-input)) is published
+incomplete with `input_ended`.
 The shared artifact controller recovers ambiguous publication and performs
 exact-version cleanup without depending on the session status or its lifetime.
 Replay permits retained terminal sessions, but requires the original live session

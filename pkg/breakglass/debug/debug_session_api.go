@@ -91,6 +91,7 @@ type DebugSessionAPIController struct {
 	recordingMaxStreams     int32
 	recordingConnections    TerminalRecordingConnectionProvider
 	recordingRotationGrace  time.Duration
+	recordingInputEndLimit  time.Duration
 	terminalTargetResolver  terminalTargetResolver
 	terminalExecutorFactory terminalExecutorFactory
 }

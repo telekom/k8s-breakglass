@@ -319,7 +319,7 @@ func (e interactiveTerminalExecutor) StreamWithContext(_ context.Context, option
 	if _, err := io.WriteString(options.Stdout, "prompt"); err != nil {
 		return err
 	}
-	input, err := io.ReadAll(options.Stdin)
+	input, err := readTerminal(options.Stdin)
 	if err != nil {
 		return err
 	}
@@ -575,6 +575,7 @@ func TestTerminalRecordingAbortReason(t *testing.T) {
 		"authority_check_failed":              fmt.Errorf("terminal recording connection validation failed: %w", fmt.Errorf("get target pod: %w", context.DeadlineExceeded)),
 		"output_truncated":                    fmt.Errorf("stream terminal session: %w", errTerminalOutputTruncated),
 		"transport_failed":                    fmt.Errorf("stream terminal session: deliver terminal output: write: broken pipe"),
+		"input_ended":                         fmt.Errorf("stream terminal session: read terminal input: %w", errTerminalInputEnded),
 		"stream_failed":                       io.ErrUnexpectedEOF,
 	} {
 		want, _, _ = strings.Cut(want, " ")

@@ -395,10 +395,21 @@ func (c *DebugSessionAPIController) handleTerminalRecording(ctx *gin.Context) {
 		defer func() { _ = decoded.Close() }()
 		input, sizes = decoded, queue
 	}
+	var output io.Writer = streamWriter
+	if operation == "exec" {
+		// An attach is different: its input belongs to the container's main
+		// process, and the end of the client's input detaches from it.
+		limit := c.recordingInputEndLimit
+		if limit <= 0 {
+			limit = terminalInputEndLimit
+		}
+		inputEnd := newTerminalInputEnd(input, limit)
+		input, output = inputEnd, inputEnd.watch(streamWriter)
+	}
 	// Transport I/O is admitted on a live check at most maxAge old (#1761);
 	// a failed check ends the stream (#1760).
 	guardedInput := authorizedRecordingReader{ctx: apiCtx, reader: input, authorize: authority.Admit}
-	guardedOutput := authorizedRecordingWriter{ctx: apiCtx, writer: streamWriter, authorize: e2eTerminalOutputFault(authority.Admit)}
+	guardedOutput := authorizedRecordingWriter{ctx: apiCtx, writer: output, authorize: e2eTerminalOutputFault(authority.Admit)}
 	responseControl := http.NewResponseController(ctx.Writer)
 	_ = responseControl.SetReadDeadline(binding.ExpiresAt)
 	_ = responseControl.SetWriteDeadline(binding.ExpiresAt)
@@ -538,6 +549,8 @@ func terminalRecordingAbortReason(err error) string {
 		return "authority_check_failed"
 	case errors.Is(err, errTerminalRecordingLimit):
 		return "recording_limit"
+	case errors.Is(err, errTerminalInputEnded):
+		return "input_ended"
 	case errors.Is(err, errTerminalOutputTruncated):
 		return "output_truncated"
 	case strings.Contains(message, "deliver terminal output") || strings.Contains(message, "read terminal input"):
