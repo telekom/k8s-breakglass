@@ -8,4 +8,4 @@ section: Behaviour changes
   of closing the input, and the recording shows it as input. A command that then
   prints nothing for 10 minutes is stopped, and its recording is incomplete with
   the new `abortReason` `input_ended`. Keep the input open for commands that are
-  silent for longer.
+  silent for longer (#1939).
