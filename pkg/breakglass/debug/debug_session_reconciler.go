@@ -113,7 +113,7 @@ type DebugSessionController struct {
 	auditManager             *audit.Manager
 	// bindingUnresolvedAudited holds the unresolved-binding events of the last
 	// bindingUnresolvedAuditInterval; see deferOnUnresolvedBinding.
-	bindingUnresolvedAudited *cache.LRUExpireCache
+	bindingUnresolvedAudited *cache.Expiring
 	mailService              breakglass.MailEnqueuer
 	auxiliaryMgr             *AuxiliaryResourceManager
 	brandingName             string
@@ -222,9 +222,9 @@ func NewDebugSessionController(log *zap.SugaredLogger, client ctrlclient.Client,
 		connectionLeases:     connectionLeases,
 		recordingConnections: NewTerminalRecordingConnectionProvider(connectionLeases),
 		auxiliaryMgr:         NewAuxiliaryResourceManager(log.Named("auxiliary"), client),
-		// With more stuck sessions than this, the oldest entries are evicted and
-		// their events repeat with the retries.
-		bindingUnresolvedAudited: cache.NewLRUExpireCache(4096),
+		// Expired entries are removed, so this holds at most two small entries for
+		// each session that was stuck within the last interval.
+		bindingUnresolvedAudited: cache.NewExpiring(),
 	}
 	c.acknowledgementWebhookActive = c.cleanupAcknowledgementWebhookActive
 	return c
@@ -286,12 +286,13 @@ func (c *DebugSessionController) currentAuditManager() *audit.Manager {
 }
 
 // tryEmitAudit reports whether the audit pipeline took the event. The service hands an
-// event to the new manager if a reload replaces the old one meanwhile.
+// event to the new manager if a reload replaces the old one meanwhile. The caller retries,
+// so a refused event is not counted as dropped.
 func (c *DebugSessionController) tryEmitAudit(ctx context.Context, event *audit.Event) bool {
 	if c.auditService != nil {
-		return c.auditService.TryEmit(ctx, event)
+		return c.auditService.TryEmitRetryable(ctx, event)
 	}
-	return c.auditManager != nil && c.auditManager.TryEmit(ctx, event)
+	return c.auditManager != nil && c.auditManager.TryEmitRetryable(ctx, event)
 }
 
 // SetupWithManager sets up the controller with the Manager
@@ -1936,7 +1937,7 @@ func (c *DebugSessionController) deferOnUnresolvedBinding(
 		key := bindingUnresolvedKey{ds.UID, reason}
 		if _, recent := c.bindingUnresolvedAudited.Get(key); !recent && c.tryEmitAudit(ctx,
 			audit.DebugSessionBindingUnresolvedEvent(ds.Name, ds.Namespace, ds.Spec.Cluster, bindingName, bindingNamespace, reason)) {
-			c.bindingUnresolvedAudited.Add(key, nil, bindingUnresolvedAuditInterval)
+			c.bindingUnresolvedAudited.Set(key, nil, bindingUnresolvedAuditInterval)
 		}
 	}
 

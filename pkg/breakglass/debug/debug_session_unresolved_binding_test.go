@@ -19,6 +19,7 @@ package debug
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/cache"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -328,6 +330,17 @@ func TestDeferOnUnresolvedBinding_ClassifiesReason(t *testing.T) {
 	require.Error(t, err)
 }
 
+// blockedAuditSink holds every write until it is released.
+type blockedAuditSink struct {
+	cleanupAuditCaptureSink
+	release chan struct{}
+}
+
+func (s *blockedAuditSink) Write(context.Context, *audit.Event) error {
+	<-s.release
+	return nil
+}
+
 // TestHandlePending_LimitsUnresolvedBindingAudit: retries do not repeat the event within the
 // interval, and only an event that the audit pipeline took counts.
 func TestHandlePending_LimitsUnresolvedBindingAudit(t *testing.T) {
@@ -354,7 +367,7 @@ func TestHandlePending_LimitsUnresolvedBindingAudit(t *testing.T) {
 			}}).Build()
 		clock = clocktesting.NewFakeClock(time.Now())
 		c = NewDebugSessionController(zap.NewNop().Sugar(), hub, nil)
-		c.bindingUnresolvedAudited = cache.NewLRUExpireCacheWithClock(16, clock)
+		c.bindingUnresolvedAudited = cache.NewExpiringWithClock(clock)
 		reconcile = func() {
 			t.Helper()
 			templateReads = 0
@@ -414,6 +427,40 @@ func TestHandlePending_LimitsUnresolvedBindingAudit(t *testing.T) {
 		reconcile()
 		require.NoError(t, manager.Close())
 		require.Equal(t, []any{"binding_not_found"}, reasons(sink))
+	})
+
+	t.Run("many stuck sessions do not repeat the event", func(t *testing.T) {
+		const sessions = 5000
+		c, _, _, _, _ := setup(t, noApproverTemplate("many"))
+		sink := &cleanupAuditCaptureSink{}
+		manager := audit.NewManager(sink, audit.ManagerConfig{QueueSize: 2 * sessions, WorkerCount: 1}, zap.NewNop())
+		c.WithAuditManager(manager)
+		template := noApproverTemplate("many")
+		for range 2 {
+			for i := range sessions {
+				ds := sessionWithBindingRef("many", template.Name, "spoke-audited", "missing")
+				ds.UID = types.UID(strconv.Itoa(i))
+				_, err := c.deferOnUnresolvedBinding(t.Context(), ds, template, notFound)
+				require.Error(t, err)
+			}
+		}
+		require.NoError(t, manager.Close())
+		require.Len(t, sink.Events(), sessions)
+	})
+
+	t.Run("a refused event is not counted as dropped", func(t *testing.T) {
+		c, _, _, _, _ := setup(t, noApproverTemplate("full"))
+		sink := &blockedAuditSink{release: make(chan struct{})}
+		manager := audit.NewManager(sink, audit.ManagerConfig{QueueSize: 1, WorkerCount: 1}, zap.NewNop())
+		c.WithAuditManager(manager)
+		refused := false
+		for range 5 {
+			refused = refused || !c.tryEmitAudit(t.Context(), audit.DebugSessionBindingUnresolvedEvent("full", "ns", "c", "b", "ns", "binding_not_found"))
+		}
+		require.True(t, refused, "the queue is full")
+		require.Zero(t, manager.Stats().DroppedEvents)
+		close(sink.release)
+		require.NoError(t, manager.Close())
 	})
 
 	t.Run("the event waits for the AuditConfigs", func(t *testing.T) {
