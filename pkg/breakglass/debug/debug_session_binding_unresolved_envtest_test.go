@@ -6,6 +6,7 @@ package debug
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -126,17 +127,22 @@ func TestSSAEnvtestBindingUnresolvedEventOncePerOutageWithTwoManagers(t *testing
 	}
 	requireEventsPerSession := func(want int) {
 		t.Helper()
-		got := map[string]int{}
-		for _, event := range sink.Events() {
-			if event.Type == audit.EventDebugSessionBindingUnresolved {
-				got[event.Target.Name]++
+		count := func() map[string]int {
+			got := map[string]int{}
+			for _, event := range sink.Events() {
+				if event.Type == audit.EventDebugSessionBindingUnresolved {
+					got[event.Target.Name]++
+				}
 			}
+			return got
 		}
 		expected := map[string]int{}
 		for _, key := range keys {
 			expected[key.Name] = want
 		}
-		require.Equal(t, expected, got, "audit events per session")
+		// The event follows the condition write, and the audit queue is asynchronous.
+		require.Eventually(t, func() bool { return maps.Equal(expected, count()) }, time.Minute, 20*time.Millisecond,
+			"audit events per session: want %d each", want)
 	}
 
 	// The backoff is long by now; an unrelated change makes both replicas

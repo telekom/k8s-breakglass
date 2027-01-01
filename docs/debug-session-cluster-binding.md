@@ -772,6 +772,9 @@ outage gives a new event. The condition is absent if the `bindingRef` never fail
 
 While audit is configured but not running (an enabled AuditConfig is invalid or cannot be loaded, or
 the controller has just started), step 3 waits for the first retry with a running audit pipeline.
+Until then the condition is missing, so an alert on the condition alone does not see the outage; the
+metric does. After a long audit outage the event can come almost 17 minutes after audit is back,
+because the retry backoff grows to that limit.
 Without an enabled AuditConfig, the condition is set at once and no event is sent.
 
 A session that ends during an outage keeps `BindingResolved=False`. An alert on this condition must
