@@ -1,0 +1,97 @@
+{
+  "format": "projections.artifact",
+  "version": 3,
+  "comparators": [],
+  "runtimes": [],
+  "renderers": [],
+  "protocolVersion": 0,
+  "producer": {
+    "cli": "projections 0.13.0",
+    "action": "githubnext/projections@d35c5d66c0f418ff8912be4b4f6ef71fb8ca99cc"
+  },
+  "repository": {
+    "provider": "github",
+    "id": 823568229,
+    "owner": "telekom",
+    "name": "k8s-breakglass"
+  },
+  "run": {
+    "id": 53243904094,
+    "attempt": 1
+  },
+  "subject": {
+    "kind": "pull-request",
+    "number": 1943,
+    "base": "943f38a1fc151b98f5a338e3c7f2e6b9ac016ca3",
+    "head": "7603530b8391b1aefc6384b95badca69d0f25170",
+    "revision": "656c8d73cedfbaae7cf576c780a9eab729c4cb3b"
+  },
+  "trust": true,
+  "projections": [
+    {
+      "id": "api-go-dependencies",
+      "status": "extracted",
+      "path": "projections/api-go-dependencies.json",
+      "sha256": "633b15d2716e104f075af2ed73cdfcf4a64035b23103b47291a0d35acbbdc9c3",
+      "verification": {
+        "path": "verifications/api-go-dependencies.json",
+        "sha256": "7c02437d342a556e567c0b2d081a2d78447b0f8b093196c993449849c275e228",
+        "enforcement": "pass"
+      }
+    },
+    {
+      "id": "api-public-api",
+      "status": "extracted",
+      "path": "projections/api-public-api.json",
+      "sha256": "6d861737358245a1a349109b74965923636182109996c3a0736c634f779f6cf0"
+    },
+    {
+      "id": "authorization-flow",
+      "status": "extracted",
+      "path": "projections/authorization-flow.json",
+      "sha256": "4ca04ee7244bf5d8b1afd69162eb9f5b43dc924abb6b907e3a79ef4919e60ace"
+    },
+    {
+      "id": "controller-manifests",
+      "status": "extracted",
+      "path": "projections/controller-manifests.json",
+      "sha256": "31b19d978b6a56f3ce027304402fd7dd90962ab613c2defe39d4857a5e0ca2f4"
+    },
+    {
+      "id": "frontend-dependencies",
+      "status": "extracted",
+      "path": "projections/frontend-dependencies.json",
+      "sha256": "51faf37745ae4f1b79f5cd0b655660f17ac1fc9efe3d47bfd0d562a042e53737"
+    },
+    {
+      "id": "go-dependencies",
+      "status": "extracted",
+      "path": "projections/go-dependencies.json",
+      "sha256": "41141923f1f65ac14c25151d6cdcde0a68ed5d4466fda02ffe127be054b6d9c2"
+    },
+    {
+      "id": "helm-rendered",
+      "status": "extracted",
+      "path": "projections/helm-rendered.json",
+      "sha256": "9db9ebb7eeb3753f9cb361cb1f8407ae45839b4f2260780d13bc94cdb23d0c3d"
+    },
+    {
+      "id": "workflow-ci",
+      "status": "extracted",
+      "path": "projections/workflow-ci.json",
+      "sha256": "62673720923a890e5b8631fd13f80919ed883a39a2b9052c0e42e42a566b17ec"
+    },
+    {
+      "id": "workflow-release",
+      "status": "extracted",
+      "path": "projections/workflow-release.json",
+      "sha256": "3c5d672083bb87bd90a3d9d5533f33a551f40254a75db7ac74235e58ba48fc09"
+    },
+    {
+      "id": "workflow-utility-release",
+      "status": "extracted",
+      "path": "projections/workflow-utility-release.json",
+      "sha256": "6f88099560e7416d23d916d7873f964d0574ee1cc02910c014df1d4d09b69f81"
+    }
+  ]
+}
