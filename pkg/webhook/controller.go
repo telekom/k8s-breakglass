@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -1995,24 +1996,13 @@ func (wc *WebhookController) fetchNamespaceLabels(ctx context.Context, clusterNa
 	return ns.Labels, nil
 }
 
-// recordSessionActivity records activity for the named session using the buffered activity tracker.
-// It looks up the session's namespace from the provided sessions list and records the current time.
+// recordSessionActivity records activity for exactly this session (namespace, name and UID).
 // This is a non-blocking operation: activity is buffered and flushed periodically.
-func (wc *WebhookController) recordSessionActivity(sessions []breakglassv1alpha1.BreakglassSession, sessionName, clusterName, grantedGroup string) {
-	metrics.SessionActivityRequests.WithLabelValues(clusterName, grantedGroup).Inc()
+func (wc *WebhookController) recordSessionActivity(session sessionAuthorizationCandidate, clusterName string) {
+	metrics.SessionActivityRequests.WithLabelValues(clusterName, session.grantedGroup).Inc()
 
-	if wc.activityTracker == nil {
-		return
-	}
-
-	// Find the session namespace. This is a linear O(n) scan, but the sessions
-	// slice is per-user-per-cluster so typically contains 1-3 items, making a
-	// map lookup unnecessary overhead for the common case.
-	for i := range sessions {
-		if sessions[i].Name == sessionName {
-			wc.activityTracker.RecordActivity(sessions[i].Namespace, sessions[i].Name, sessions[i].UID, time.Now())
-			return
-		}
+	if wc.activityTracker != nil {
+		wc.activityTracker.RecordActivity(session.namespace, session.name, types.UID(session.uid), time.Now())
 	}
 }
 

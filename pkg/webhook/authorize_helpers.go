@@ -1063,7 +1063,7 @@ func (wc *WebhookController) sendAuthorizationResponse(c *gin.Context, s *author
 	// A request can need several sessions, so each live session that allowed it counts as used.
 	if s.allowed && sessionDerivedAllow {
 		for _, candidate := range s.allowedSessions {
-			wc.recordSessionActivity(s.sessions, candidate.name, s.clusterName, candidate.grantedGroup)
+			wc.recordSessionActivity(candidate, s.clusterName)
 		}
 	}
 
