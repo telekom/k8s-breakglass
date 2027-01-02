@@ -77,7 +77,6 @@ for _, session := range activeSessions {
     if canSingle, _ := wc.canDoFn(ctx, rc, groups, sar, clusterName); canSingle {
         // This session contributed — update LastUsedAt
         wc.updateLastUsed(ctx, session)
-        break // attribute to first matching session
     }
 }
 ```
@@ -87,7 +86,7 @@ for _, session := range activeSessions {
 | Approach | Accuracy | Extra SAR checks | Status writes |
 |----------|----------|------------------|---------------|
 | Skip attribution (update all active) | Low (over-counts) | O(1) combined check only | O(n) per request (one write per active session, debounced) |
-| Per-session RBAC re-check (proposed) | High (first match) | O(n) extra SAR checks | O(1) per request (update only the attributed session) |
+| Per-session RBAC re-check (proposed) | High (every session that allows the request) | O(n) extra SAR checks | One per contributing session and flush |
 | Async batch update | Medium | O(1) combined check only | O(n) per batch, off the webhook critical path |
 
 **Recommendation:** The implementation uses per-session attribution (re-check each session individually) with buffered writes via the `ActivityTracker`. Activity is recorded in-memory and flushed to the API server every 30 seconds using `t-caas-go-library/pkg/patch.Status` with `retry.DefaultRetry`. The helper sends a resource-version-bound optimistic merge patch, avoiding hot-path latency while still providing per-session granularity. Competing replicas trigger a fresh read and recomputation, preserving summed activity counts and the newest activity timestamp.
@@ -213,7 +212,7 @@ Add `IdleExpired` to the status tag mapping and session state options in the fro
 The implementation differs from the original proposal in the following ways:
 
 - **Field naming:** `lastUsedAt` was renamed to `lastActivity` (with `activityCount`) to better reflect the buffered activity tracking model.
-- **Attribution approach:** Activity is tracked per matching session only: the webhook attributes activity to the specific session returned by `authorizeViaSessions` (first matching session). Activity is recorded via a buffered `ActivityTracker` with 30s flush interval.
+- **Attribution approach:** After the final live check, the webhook records activity for every session that allows the request. If no session allows it alone (the request needs the groups of several sessions), all active sessions count as used. Activity is recorded via a buffered `ActivityTracker` with 30s flush interval.
 - **Optimistic concurrency:** Status updates use retry-on-conflict merge-patches to safely handle concurrent flushes from multiple replicas.
 - **Re-queue on failure:** Failed flushes are re-queued with merge logic (latest timestamp, summed counts) up to 5 retries instead of simple fire-and-forget.
 - **Idle baseline:** The idle expiry controller uses `lastActivity` only; sessions where `lastActivity` is nil (no activity recorded yet) are skipped to avoid false positives (the design proposed a fallback chain through `actualStartTime` > `approvedAt`).

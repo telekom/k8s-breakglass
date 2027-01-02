@@ -99,13 +99,9 @@ type authorizeState struct {
 	allowedSessions        []sessionAuthorizationCandidate
 	sessionDerivedRBAC     bool
 	auditTarget            audit.Target
-	// sessionActivity fields are populated during authorization but recorded only
-	// after the final live authorization fence has passed.
-	sessionActivityName  string
-	sessionActivityGroup string
-	reason               string
-	escals               []breakglassv1alpha1.BreakglassEscalation
-	sessionSARSkipErr    error
+	reason                 string
+	escals                 []breakglassv1alpha1.BreakglassEscalation
+	sessionSARSkipErr      error
 }
 
 type sessionAuthorizationCandidate struct {
@@ -745,12 +741,6 @@ func (wc *WebhookController) resolveSessionAuthorization(c *gin.Context, s *auth
 			s.reqLog.Infow("Final accepted impersonated group",
 				"username", username, "cluster", s.clusterName,
 				"sessionGroup", system.RedactGroupName(grp), "session", sesName, "impersonationGroup", system.RedactGroupName(impersonated))
-
-			// Defer session activity until sendAuthorizationResponse has passed the
-			// final live expiry/revocation fence. A request that crosses the expiry
-			// boundary must not create an allow-side effect.
-			s.sessionActivityName = sesName
-			s.sessionActivityGroup = grp
 		}
 	}
 	s.phases.EndPhase(PhaseSessionSARs) // End session_sars phase
@@ -1070,14 +1060,11 @@ func (wc *WebhookController) sendAuthorizationResponse(c *gin.Context, s *author
 	// All allow-side effects are deliberately after the final live fence and
 	// response. This includes audit/impersonation accounting and idle activity.
 	wc.noteImpersonationOutcome(s)
-	if s.allowed && s.allowSource == "session" && s.sessionActivityName != "" {
-		// If the first SAR winner expired during the request, attribute activity
-		// to the first candidate that survived the final live fence instead.
-		if len(s.allowedSessions) > 0 {
-			s.sessionActivityName = s.allowedSessions[0].name
-			s.sessionActivityGroup = s.allowedSessions[0].grantedGroup
+	// A request can need several sessions, so each live session that allowed it counts as used.
+	if s.allowed && sessionDerivedAllow {
+		for _, candidate := range s.allowedSessions {
+			wc.recordSessionActivity(candidate, s.clusterName)
 		}
-		wc.recordSessionActivity(s.sessions, s.sessionActivityName, s.clusterName, s.sessionActivityGroup)
 	}
 
 	if s.allowed {

@@ -210,6 +210,8 @@ Maximum idle time before a session is automatically expired. Sessions are consid
 > controller skips sessions without activity data. See the
 > [configuration reference](configuration-reference.md) for details.
 
+Only new requests count as activity. An open `exec`, `port-forward`, log follow or watch makes one request at the start, so a user who works in one long shell counts as idle.
+
 ```yaml
 idleTimeout: "1h"    # Expire after 1 hour of inactivity
 idleTimeout: "30m"   # Expire after 30 minutes of inactivity

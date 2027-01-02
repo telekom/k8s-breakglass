@@ -330,16 +330,8 @@ func TestActivityTracker_Options(t *testing.T) {
 }
 
 func TestRecordSessionActivity(t *testing.T) {
-	sessions := []breakglassv1alpha1.BreakglassSession{
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "ses-1", Namespace: "ns-1"},
-			Spec:       breakglassv1alpha1.BreakglassSessionSpec{Cluster: "cluster-1"},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "ses-2", Namespace: "ns-2"},
-			Spec:       breakglassv1alpha1.BreakglassSessionSpec{Cluster: "cluster-2"},
-		},
-	}
+	first := sessionAuthorizationCandidate{namespace: "ns-1", name: "same-name", uid: "uid-1", grantedGroup: "group-1"}
+	second := sessionAuthorizationCandidate{namespace: "ns-2", name: "same-name", uid: "uid-2", grantedGroup: "group-2"}
 
 	scheme := newTestActivityScheme()
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -353,21 +345,22 @@ func TestRecordSessionActivity(t *testing.T) {
 		activityTracker: tracker,
 	}
 
-	t.Run("records activity for matching session", func(t *testing.T) {
-		wc.recordSessionActivity(sessions, "ses-1", "cluster-1", "group-1")
-		assert.Equal(t, 1, tracker.Pending())
-	})
-
-	t.Run("no-op when session name not found", func(t *testing.T) {
-		initialPending := tracker.Pending()
-		wc.recordSessionActivity(sessions, "non-existent", "cluster-1", "group-1")
-		assert.Equal(t, initialPending, tracker.Pending(), "Should not add entry for unknown session")
+	t.Run("keeps sessions with the same name in different namespaces apart", func(t *testing.T) {
+		wc.recordSessionActivity(first, "cluster-1")
+		wc.recordSessionActivity(second, "cluster-1")
+		assert.Equal(t, 2, tracker.Pending())
+		for _, want := range []sessionAuthorizationCandidate{first, second} {
+			entry := tracker.entries[types.NamespacedName{Namespace: want.namespace, Name: want.name}]
+			require.NotNil(t, entry)
+			assert.Equal(t, types.UID(want.uid), entry.uid)
+			assert.Equal(t, int64(1), entry.count)
+		}
 	})
 
 	t.Run("no-op when tracker is nil", func(t *testing.T) {
 		wcNoTracker := &WebhookController{}
 		// Should not panic
-		wcNoTracker.recordSessionActivity(sessions, "ses-1", "cluster-1", "group-1")
+		wcNoTracker.recordSessionActivity(first, "cluster-1")
 	})
 }
 
