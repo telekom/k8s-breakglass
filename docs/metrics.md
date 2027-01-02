@@ -75,7 +75,7 @@ Activity tracking records when sessions are actively used by the authorization w
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-----------|
-| `breakglass_session_activity_requests_total` | Counter | `cluster`, `granted_group` | Authorization requests that matched a breakglass session (bounded by granted group, not session name) |
+| `breakglass_session_activity_requests_total` | Counter | `cluster`, `granted_group` | Authorization requests that matched a breakglass session (bounded by granted group, not session name). A request that several sessions allow counts once per session |
 | `breakglass_session_activity_flushes_total` | Counter | — | Activity tracker flush cycles completed |
 | `breakglass_session_activity_flush_errors_total` | Counter | — | Failed activity status updates during flush |
 | `breakglass_session_activity_dropped_total` | Counter | — | Activity entries dropped due to tracker capacity limit |

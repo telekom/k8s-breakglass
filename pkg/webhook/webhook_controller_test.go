@@ -396,7 +396,6 @@ func TestSendAuthorizationResponseFinalFenceSuppressesAllowSideEffects(t *testin
 			namespace: session.Namespace, name: session.Name, uid: string(session.UID),
 			user: session.Spec.User, cluster: session.Spec.Cluster, grantedGroup: session.Spec.GrantedGroup,
 		}},
-		sessionActivityName: session.Name, sessionActivityGroup: session.Spec.GrantedGroup,
 		impersonation: &impersonation.Request{
 			Verb: impersonation.ParsedVerb{Kind: impersonation.VerbKindIdentity, Mode: impersonation.ModeUserInfo},
 		},
@@ -586,7 +585,6 @@ func TestSendAuthorizationResponseWritesBeforeAllowAccounting(t *testing.T) {
 			namespace: session.Namespace, name: session.Name, uid: string(session.UID),
 			user: session.Spec.User, cluster: session.Spec.Cluster, grantedGroup: session.Spec.GrantedGroup,
 		}},
-		sessionActivityName: session.Name, sessionActivityGroup: session.Spec.GrantedGroup,
 		reqLog: logger.Sugar(), sar: authorization.SubjectAccessReview{},
 	}
 	w := &observingResponseWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func() {
