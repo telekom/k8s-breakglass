@@ -7,4 +7,4 @@ section: Behaviour changes
   no activity was recorded for them, so `idleTimeout` had no effect. An open
   `exec`, `port-forward` or watch makes no new request: a user who works in one
   long shell counts as idle and needs a new approval after the session ends.
-  Check your `idleTimeout` values before the upgrade (#PRNUM).
+  Check your `idleTimeout` values before the upgrade (#1943).
